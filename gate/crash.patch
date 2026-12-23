@@ -5,7 +5,7 @@ shows: notes/stories/notes.tsv:8: notes_read crashed on GET /notes/:id {"id":9}
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -15,11 +15,7 @@
+@@ -24,11 +24,7 @@
  }
  
  notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {

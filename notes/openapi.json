@@ -9,7 +9,7 @@
     "/notes": {
       "get": {
         "operationId": "Notes_list",
-        "description": "Every note whose title contains q, or every note.",
+        "description": "Notes whose title contains q, or all of them, in the order they were made.\n`limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.",
         "parameters": [
           {
             "name": "q",
@@ -17,6 +17,27 @@
             "required": false,
             "schema": {
               "type": "string"
+            },
+            "explode": false
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Hetianxia.Id"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "maximum": 100
             },
             "explode": false
           }

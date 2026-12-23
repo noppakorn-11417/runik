@@ -16,4 +16,4 @@ shows: +hetianxia.now
 +
  // read copies one row into the memory of the turn.
  read :: proc(cap: ^Cap($Row, $Allowed), id: Id) -> (row: Row, found: bool) where (.Read in Allowed) {
- 	stored := visible(cap._turn, cap._rows, id)
+ 	rows := ask(cap, {verb = .Read, id = id})

@@ -19,10 +19,13 @@ model Note {
 
 @route("/notes")
 interface Notes {
-  /** Every note whose title contains q, or every note. */
+  /**
+   * Notes whose title contains q, or all of them, in the order they were made.
+   * `limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.
+   */
   @get
   @reads(Note)
-  list(@query q?: string): Note[];
+  list(@query q?: string, @query after?: Id, @query @minValue(1) @maxValue(100) limit?: int32): Note[];
 
   @get
   @reads(Note)

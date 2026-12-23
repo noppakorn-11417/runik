@@ -1,0 +1,19 @@
+# A page continues after the last note of the page before, and the page after the end is empty.
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
+2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?
+2026-12-23T09:00:02Z	-	POST /notes	{"title":"goat milk"}	200	{"id":3,"title":"goat milk","body":""}	?
+2026-12-23T09:00:03Z	-	POST /notes	{"title":"bread"}	200	{"id":4,"title":"bread","body":""}	?
+2026-12-23T09:00:04Z	-	POST /notes	{"title":"oat milk"}	200	{"id":5,"title":"oat milk","body":""}	?
+2026-12-23T09:00:05Z	-	GET /notes	{"limit":2}	200	[{"id":1,"title":"eggs","body":""},{"id":2,"title":"milk","body":""}]	-
+2026-12-23T09:00:06Z	-	GET /notes	{"after":2,"limit":2}	200	[{"id":3,"title":"goat milk","body":""},{"id":4,"title":"bread","body":""}]	-
+2026-12-23T09:00:07Z	-	GET /notes	{"after":4,"limit":2}	200	[{"id":5,"title":"oat milk","body":""}]	-
+2026-12-23T09:00:08Z	-	GET /notes	{"after":5,"limit":2}	200	[]	-
+
+# A search skips what does not match and still fills its page.
+2026-12-23T09:00:09Z	-	GET /notes	{"q":"milk","limit":2}	200	[{"id":2,"title":"milk","body":""},{"id":3,"title":"goat milk","body":""}]	-
+2026-12-23T09:00:10Z	-	GET /notes	{"q":"milk","after":3,"limit":2}	200	[{"id":5,"title":"oat milk","body":""}]	-
+2026-12-23T09:00:11Z	-	GET /notes	{"q":"bread","limit":1}	200	[{"id":4,"title":"bread","body":""}]	-
+
+# The note that a page follows may be gone.
+2026-12-23T09:00:12Z	-	DELETE /notes/:id	{"id":2}	204	-	[["drop","notes",2]]
+2026-12-23T09:00:13Z	-	GET /notes	{"after":2,"limit":1}	200	[{"id":3,"title":"goat milk","body":""}]	-

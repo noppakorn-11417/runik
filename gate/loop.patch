@@ -1,15 +1,15 @@
 A handler never ends.
 
 expect: stories FAILED
-shows: notes/stories/notes.tsv:4: notes_list GET /notes {} is still running after 2s
+shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still running after 2s
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -6,6 +6,7 @@
- notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
- 	q := input.q.? or_else ""
+@@ -8,6 +8,7 @@
+ 	after := input.after.? or_else 0
+ 	limit := int(input.limit.? or_else 50)
  	found: [dynamic]Note
 +	for i := 0; i >= 0; {}
- 	for note in hetianxia.find(&caps.notes) {
- 		if strings.contains(note.title, q) {
- 			append(&found, note)
+ 	for len(found) < limit {
+ 		page := hetianxia.find(&caps.notes, after = after, limit = limit)
+ 		for note in page {

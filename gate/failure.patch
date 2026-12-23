@@ -1,11 +1,11 @@
 A handler fails in a way that its contract does not mention.
 
 expect: compile FAILED
-shows: notes/notes.odin:22: the contract does not let this operation fail with Title_Taken
+shows: notes/notes.odin:31: the contract does not let this operation fail with Title_Taken
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -19,7 +19,7 @@
+@@ -28,7 +28,7 @@
  	if !found {
  		return {}, Not_Found{"no such note"}
  	}

@@ -27,7 +27,7 @@ The difference is largest where nothing else takes time. On Linux, with the jour
 
 There is more to pay than speed:
 
-- An operation that goes through a whole table fails once the table is too big for the limits. `GET /notes` does at about 60,000 notes.
+- An operation that goes through a whole table fails once the table is too big for the limits. Listing every note did at about 60,000 notes, so `GET /notes` gives a page now. A search that finds nothing still looks at all of them.
 - The program is 28 MB, and somebody has to update wasmtime when it gets a security fix.
 
 ## What else there was

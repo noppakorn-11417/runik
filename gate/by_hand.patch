@@ -5,7 +5,7 @@ shows: notes/contract.gen.odin: it changed since a human accepted it
 
 --- a/notes/contract.gen.odin
 +++ b/notes/contract.gen.odin
-@@ -27,7 +27,7 @@
+@@ -30,7 +30,7 @@
  Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
  Notes_Read_Caps :: struct {
  	now:   hetianxia.Time,

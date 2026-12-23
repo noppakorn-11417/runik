@@ -5,10 +5,19 @@ import "core:strings"
 
 notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 	q := input.q.? or_else ""
+	after := input.after.? or_else 0
+	limit := int(input.limit.? or_else 50)
 	found: [dynamic]Note
-	for note in hetianxia.find(&caps.notes) {
-		if strings.contains(note.title, q) {
-			append(&found, note)
+	for len(found) < limit {
+		page := hetianxia.find(&caps.notes, after = after, limit = limit)
+		for note in page {
+			after = note.id
+			if len(found) < limit && strings.contains(note.title, q) {
+				append(&found, note)
+			}
+		}
+		if len(page) < limit {
+			break
 		}
 	}
 	return found[:]

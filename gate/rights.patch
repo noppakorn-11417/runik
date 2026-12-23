@@ -1,11 +1,11 @@
 A handler changes a table that its contract only lets it read.
 
 expect: compile FAILED
-shows: notes/notes.odin:22: the contract does not let this operation update Note
+shows: notes/notes.odin:31: the contract does not let this operation update Note
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -19,6 +19,7 @@
+@@ -28,6 +28,7 @@
  	if !found {
  		return {}, Not_Found{"no such note"}
  	}

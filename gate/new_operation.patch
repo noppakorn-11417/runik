@@ -25,9 +25,9 @@ shows: notes/stories: no story shows GET /count succeeding
 +}
 +
  // GET /notes
- // Every note whose title contains q, or every note.
- Notes_List :: #type proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note
-@@ -71,6 +83,7 @@
+ // Notes whose title contains q, or all of them, in the order they were made.
+ // `limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.
+@@ -74,6 +86,7 @@
  
  contract :: proc(app: ^hetianxia.App) {
  	hetianxia.table(app, "notes", Note)
@@ -53,7 +53,7 @@ shows: notes/stories: no story shows GET /count succeeding
 +
  @route("/notes")
  interface Notes {
-   /** Every note whose title contains q, or every note. */
+   /**
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
 @@ -3,6 +3,10 @@
@@ -66,7 +66,7 @@ shows: notes/stories: no story shows GET /count succeeding
 +
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
  	q := input.q.? or_else ""
- 	found: [dynamic]Note
+ 	after := input.after.? or_else 0
 --- a/notes/openapi.json
 +++ b/notes/openapi.json
 @@ -6,6 +6,25 @@
@@ -95,7 +95,7 @@ shows: notes/stories: no story shows GET /count succeeding
      "/notes": {
        "get": {
          "operationId": "Notes_list",
-@@ -258,6 +277,21 @@
+@@ -279,6 +298,21 @@
    },
    "components": {
      "schemas": {

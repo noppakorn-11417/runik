@@ -13,14 +13,17 @@ Not_Found :: distinct hetianxia.Failure(404)
 Title_Taken :: distinct hetianxia.Failure(409)
 
 // GET /notes
-// Every note whose title contains q, or every note.
+// Notes whose title contains q, or all of them, in the order they were made.
+// `limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.
 Notes_List :: #type proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note
 Notes_List_Caps :: struct {
 	now:   hetianxia.Time,
 	notes: hetianxia.Cap(Note, {.Read}),
 }
 Notes_List_Request :: struct {
-	q: Maybe(string),
+	q:     Maybe(string),
+	after: Maybe(hetianxia.Id),
+	limit: Maybe(i32) `rule:"min=1 max=100"`,
 }
 
 // GET /notes/:id

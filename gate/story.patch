@@ -5,7 +5,7 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -36,7 +36,7 @@
+@@ -45,7 +45,7 @@
  			return {}, Title_Taken{"another note has this title"}
  		}
  	}
