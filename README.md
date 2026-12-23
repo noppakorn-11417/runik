@@ -83,10 +83,12 @@ To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afte
 | 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
 | 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Done |
 | 2 | Users, ownership of data and calls to other services | Next |
+| Later | The same protection for handlers in plain Odin, without the cost of WebAssembly. For now, safety comes before speed ([why](docs/adr/0001-handlers-in-webassembly.md)) | Planned |
 
 ## Documentation
 
 - [SPEC.md](SPEC.md): what happens to a request, and what is guaranteed (in Thai)
+- [docs/adr](docs/adr): decisions, what they cost, and when to look at them again
 
 ## License
 
