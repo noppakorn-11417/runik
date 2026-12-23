@@ -29,7 +29,8 @@ WORK_LIMIT :: 200_000_000
 
 // The pool wipes this much of the memory of an instance itself before the next one gets it, and has the
 // kernel replace the rest, which takes a lock that every thread waits for. It is enough for the stack and
-// what a usual turn touches after it. On Linux this makes 12 threads do 1.7 times as much.
+// what a usual turn touches after it. On Linux this makes 12 threads do 1.7 times as much. The table of
+// procedures is wiped here too: one page that the kernel replaces interrupts every other core.
 @(private = "file")
 POOL_WIPES :: 320 * mem.Kilobyte
 
@@ -104,6 +105,7 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 	wasmtime.pooling_allocation_config_total_tables_set(pool, at_once)
 	wasmtime.pooling_allocation_config_max_memory_size_set(pool, MEMORY_LIMIT)
 	wasmtime.pooling_allocation_config_linear_memory_keep_resident_set(pool, POOL_WIPES)
+	wasmtime.pooling_allocation_config_table_keep_resident_set(pool, POOL_WIPES)
 	wasmtime.config_memory_reservation_set(config, MEMORY_LIMIT)
 	wasmtime.config_memory_guard_size_set(config, 64 * mem.Kilobyte)
 	wasmtime.pooling_allocation_strategy_set(config, pool)

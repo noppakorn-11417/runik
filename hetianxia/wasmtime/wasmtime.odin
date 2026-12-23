@@ -127,6 +127,7 @@ foreign lib {
 	pooling_allocation_config_total_tables_set :: proc(pool: ^Pool, count: u32) ---
 	pooling_allocation_config_max_memory_size_set :: proc(pool: ^Pool, size: uint) ---
 	pooling_allocation_config_linear_memory_keep_resident_set :: proc(pool: ^Pool, size: uint) ---
+	pooling_allocation_config_table_keep_resident_set :: proc(pool: ^Pool, size: uint) ---
 	pooling_allocation_strategy_set :: proc(config: ^Config, pool: ^Pool) ---
 
 	module_new :: proc(engine: ^Engine, wasm: [^]byte, size: uint, out: ^^Module) -> ^Error ---
