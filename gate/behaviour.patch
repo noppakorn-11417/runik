@@ -1,0 +1,15 @@
+The behaviour changes while the signature stays the same.
+
+expect: 6_examples WAITS
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -12,7 +12,7 @@
+ list_notes :: proc(notes: vow.Table(Note), search: Search) -> []Note {
+ 	found: [dynamic]Note
+ 	for note in vow.all(notes) {
+-		if strings.contains(note.title, q) {
++		if strings.contains(note.title, q) || len(note.body) > 0 {
+ 			append(&found, note)
+ 		}
+ 	}

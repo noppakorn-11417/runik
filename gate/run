@@ -1,0 +1,34 @@
+#!/bin/sh
+# Shows that ./check catches each kind of bad change, and at which step.
+# Every gate/*.patch is applied to a copy of the project. Its header names the steps that must
+# complain, no more and no fewer, and a text a reader of the output must see.
+cd "$(dirname "$0")/.." || exit 1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failed=0
+
+for change in gate/*.patch; do
+	copy="$work/project"
+	rm -rf "$copy"
+	mkdir "$copy"
+	cp -R vow notes tools check vocabulary.txt "$copy/"
+	ln -s "$PWD/.odin" "$copy/.odin"
+	if ! patch -s -p1 -d "$copy" <"$change"; then
+		echo "FAILED $change does not apply"
+		failed=1
+		continue
+	fi
+
+	"$copy/check" >"$work/out" 2>&1
+	want=$(sed -n 's/^expect: //p' "$change")
+	got=$(sed -nE 's/^([0-9]_[a-z]+ (WAITS|FAILED)).*/\1/p' "$work/out" | paste -sd, - | sed 's/,/, /g')
+	shows=$(sed -n 's/^shows: //p' "$change")
+	if [ "$got" = "$want" ] && grep -qF -- "$shows" "$work/out"; then
+		echo "ok     $change: $got"
+	else
+		echo "FAILED $change: wanted $want, got ${got:-nothing}"
+		sed 's/^/    /' "$work/out"
+		failed=1
+	fi
+done
+exit $failed

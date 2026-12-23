@@ -1,0 +1,17 @@
+A handler writes to the store behind the framework's back.
+
+expect: 1_lint FAILED, 6_examples FAILED
+shows: list_notes: it changed the store without returning an effect
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -11,6 +11,9 @@
+ 
+ list_notes :: proc(notes: vow.Table(Note), search: Search) -> []Note {
+ 	found: [dynamic]Note
++	for entry in notes._rows.list {
++		(^Note)(entry.row).body = "seen"
++	}
+ 	for note in vow.all(notes) {
+ 		if strings.contains(note.title, q) {
+ 			append(&found, note)

@@ -1,0 +1,29 @@
+# Postgres for this project. ./serve starts it, and makes the password in .env the first time.
+#
+#   docker compose up -d --wait              start
+#   docker compose exec db psql -U notes     open a prompt
+#   docker compose down                      stop, the data stays in the volume
+
+# The name of the volume with the data starts with this. Without it Compose would use the name of the
+# folder, so renaming the folder would seem to lose the data.
+name: vow
+
+services:
+  db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_DB: notes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?put it in .env, see the top of compose.yaml}
+    ports:
+      - "127.0.0.1:5434:5432" # only this machine can connect
+    volumes:
+      - db:/var/lib/postgresql # since Postgres 18 the data directory is below this path
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "notes", "-d", "notes"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  db:

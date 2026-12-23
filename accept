@@ -1,0 +1,25 @@
+#!/bin/sh
+# For a human. Shows what ./check is waiting for and, on "yes", makes it the accepted version.
+# The question on the terminal prevents an accident, not an agent that wants to get past it. What
+# protects the accepted files is reading their diff in version control.
+cd "$(dirname "$0")" || exit 1
+
+./check
+case $? in
+0)
+	echo "nothing to accept"
+	exit 0
+	;;
+2) ;;
+*)
+	echo "fix what FAILED first"
+	exit 1
+	;;
+esac
+
+printf 'Accept the differences above? Type yes: ' >/dev/tty
+read -r answer </dev/tty
+[ "$answer" = yes ] || exit 1
+cp build/manifest.txt build/examples.txt notes/
+cp build/vocabulary.txt .
+echo accepted

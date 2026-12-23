@@ -1,0 +1,19 @@
+The framework gains a word.
+
+expect: 5_vocabulary WAITS
+shows: +vow.now
+
+--- a/vow/words.odin
++++ b/vow/words.odin
+@@ -62,6 +62,11 @@
+ 	return route_of(pattern, handler, name, loc)
+ }
+ 
++// now is the time of day.
++now :: proc() -> i64 {
++	return 0
++}
++
+ // run is the whole main procedure of an app.
+ run :: proc(routes: ..Route) {
+ 	os.exit(command(routes, os.args[1:]))

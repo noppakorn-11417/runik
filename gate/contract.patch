@@ -1,0 +1,16 @@
+The contract grows: a handler gains a refusal that nothing demonstrates.
+
+expect: 4_manifest WAITS, 6_examples FAILED
+shows: no example shows GET /notes/:id answering 403
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -19,7 +19,7 @@
+ 	return found[:]
+ }
+ 
+-get_note :: proc(notes: vow.Table(Note), ref: Ref) -> (Note, union {vow.Not_Found}) {
++get_note :: proc(notes: vow.Table(Note), ref: Ref) -> (Note, union {vow.Not_Found, vow.Forbidden}) {
+ 	note, found := vow.get(notes, ref.id)
+ 	if !found {
+ 		return {}, vow.Not_Found("no such note")

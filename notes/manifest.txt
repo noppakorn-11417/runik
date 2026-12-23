@@ -1,0 +1,35 @@
+GET /notes                                    list_notes
+  in    q: Maybe(string)
+  need  read Note
+  out   []Note
+  err   400 Invalid
+
+GET /notes/:id                                get_note
+  in    id: Id  (path)
+  need  read Note
+  out   Note
+  err   400 Invalid, 404 Not_Found
+
+POST /notes                                   create_note
+  in    title: string  required max=80
+        body: Maybe(string)
+  need  fresh Note id
+  out   Note
+  fx    put Note
+  err   400 Invalid
+
+PATCH /notes/:id                              retitle_note
+  in    id: Id  (path)
+        title: string  required max=80
+  need  read Note
+  out   Note
+  fx    put Note
+  err   400 Invalid, 404 Not_Found, 409 Conflict
+
+DELETE /notes/:id                             delete_note
+  in    id: Id  (path)
+  fx    del Note
+  err   400 Invalid
+
+types
+  Note { id: Id, title: string, body: string }

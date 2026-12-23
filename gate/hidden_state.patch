@@ -1,0 +1,22 @@
+A handler remembers something outside the tables, so replay gives another answer.
+
+expect: 1_lint FAILED, 6_examples FAILED
+shows: now       200 {"id":1,"title":"milk","body":"many"}
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -27,8 +27,14 @@
+ 	return note, nil
+ }
+ 
++created: int
++
+ create_note :: proc(draft: Draft, fresh: vow.Fresh(Note)) -> (Note, vow.Put(Note)) {
+ 	note := Note{fresh.id, draft.title, draft.body.? or_else ""}
++	created += 1
++	if created > 2 {
++		note.body = "many"
++	}
+ 	return note, {note}
+ }
+ 

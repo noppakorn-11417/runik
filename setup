@@ -1,0 +1,33 @@
+#!/bin/sh
+# Builds the pinned Odin compiler into .odin/.
+# Needs git, clang and LLVM 17 to 22 (macOS: brew install llvm@22).
+#
+# The pin is a commit because core:http/server is not in release dev-2026-12:
+# it was merged on 2026-12-05. Nightly downloads are deleted after about a week.
+set -eu
+cd "$(dirname "$0")"
+
+commit=a0f85adaeb7ba85b7c0aed902172cf5cf9023076
+
+if [ -z "${LLVM_CONFIG:-}" ]; then
+	if command -v brew >/dev/null; then
+		LLVM_CONFIG="$(brew --prefix llvm@22)/bin/llvm-config"
+	else
+		LLVM_CONFIG="$(command -v llvm-config)"
+	fi
+fi
+export LLVM_CONFIG
+
+if [ ! -x .odin/odin ] || [ "$(git -C .odin rev-parse HEAD)" != "$commit" ]; then
+	rm -rf .odin
+	git init -q .odin
+	git -C .odin fetch -q --depth 1 https://github.com/odin-lang/Odin.git "$commit"
+	git -C .odin -c advice.detachedHead=false checkout -q FETCH_HEAD
+	(cd .odin && ./build_odin.sh release)
+fi
+
+# The AddressSanitizer runtime has to come from the LLVM the compiler was built
+# with. Apple's clang ships a different one and the link fails.
+ln -sf "$("$LLVM_CONFIG" --bindir)/clang" .odin/clang
+
+.odin/odin version

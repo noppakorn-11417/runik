@@ -1,0 +1,20 @@
+A handler runs past the end of a slice. The compiler and the lint allow it.
+
+expect: 6_examples FAILED
+shows: vow: get_note failed on GET /notes/:id {"id":9}
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -20,11 +20,7 @@
+ }
+ 
+ get_note :: proc(notes: vow.Table(Note), ref: Ref) -> (Note, union {vow.Not_Found}) {
+-	note, found := vow.get(notes, ref.id)
+-	if !found {
+-		return {}, vow.Not_Found("no such note")
+-	}
+-	return note, nil
++	return vow.all(notes)[ref.id - 1], nil
+ }
+ 
+ create_note :: proc(draft: Draft, fresh: vow.Fresh(Note)) -> (Note, vow.Put(Note)) {
