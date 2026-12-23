@@ -2,8 +2,10 @@
 package hetianxia
 
 import "core:fmt"
+import http "core:http/server"
 import "core:os"
 import "core:strconv"
+import "core:terminal"
 
 // run is the whole main procedure of an app.
 run :: proc(contract: proc(app: ^App)) {
@@ -72,5 +74,10 @@ serve_command :: proc(contract: proc(app: ^App), port_text: string) -> (problem:
 	if problem = open(&app, contract, store, module_inside()); problem != "" {
 		return
 	}
-	return serve(&app, port)
+	return serve(&app, port, proc(server: ^http.Server) {
+		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
+			return http.shutdown_async((^http.Server)(server))
+		}, server)
+		fmt.printfln("http://127.0.0.1:%d", server.endpoint.port)
+	})
 }

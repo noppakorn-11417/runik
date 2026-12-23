@@ -171,46 +171,45 @@ disconnect :: proc(db: ^Database) {
 	}
 }
 
-// save commits what a turn wrote, the ids it used and its journal line, all or nothing.
+// save commits what some turns wrote, the ids they used and their journal lines, all or nothing. `latest`
+// is the last one that succeeded, nil when none did. It knows what all of them together changed.
 @(private)
-save :: proc(t: ^Turn) -> (refusal: Outcome, ok: bool) {
-	db := &t.app.database
+save :: proc(app: ^App, turns: []Turn, latest: ^Turn) -> enum {
+		Saved,
+		Refused,
+		Lost, // whether it is saved
+	} {
+	db := &app.database
 	b := strings.builder_make()
-	for effect in t.effects {
-		if effect.row != nil {
-			write_put(&b, db, effect)
-		} else {
-			fmt.sbprintf(&b, `delete from %s where "id" = %d;`, table_name(effect.rows), i64(effect.id))
-		}
-	}
-	if len(t.effects) > 0 { // else the turn failed, and its ids are free again
-		for rows in t.app.tables {
-			if next, used := t.next[rows]; used {
+	if latest != nil {
+		for rows in app.tables {
+			write_changes(&b, db, rows, latest.changed[rows][:])
+			if next, used := latest.next[rows]; used {
 				fmt.sbprintf(&b, "insert into hetianxia_ids values (%s, %d) on conflict (name) do update set next = excluded.next;", literal(db, rows.name), i64(next))
 			}
 		}
 	}
-	write_journal_insert(&b, db, t)
+	write_journal_insert(&b, db, turns)
 
 	_, err := sql(db, strings.to_string(b))
 	switch {
 	case err.message == "":
-		return {}, true
+		return .Saved
 	case err.lost:
 		db.lost = true
 		fmt.eprintln("hetianxia: lost the database:", err.message)
-		return refuse(503, "unavailable", "the database did not answer, so the change may not be saved"), false
+		return .Lost
 	}
 	fmt.eprintln("hetianxia: the database refused a change:", err.message)
-	return refuse(503, "unavailable", "the database refused the change"), false
+	return .Refused
 }
 
-// save_line keeps only the journal line, for a turn that failed without writing.
+// save_lines keeps only journal lines, for turns that wrote nothing.
 @(private)
-save_line :: proc(t: ^Turn) -> (ok: bool) {
+save_lines :: proc(app: ^App, turns: []Turn) -> (ok: bool) {
 	b := strings.builder_make()
-	write_journal_insert(&b, &t.app.database, t)
-	_, err := sql(&t.app.database, strings.to_string(b))
+	write_journal_insert(&b, &app.database, turns)
+	_, err := sql(&app.database, strings.to_string(b))
 	return err.message == ""
 }
 
@@ -345,22 +344,42 @@ load :: proc(app: ^App) -> (problem: string) {
 	return ""
 }
 
-// write_put hands Postgres the JSON of the row and lets it fill the columns by name.
+// write_changes hands Postgres the rows as JSON and lets it fill the columns by name. Every row comes up
+// once, however often it changed.
 @(private = "file")
-write_put :: proc(b: ^strings.Builder, db: ^Database, effect: Effect) {
-	table := table_name(effect.rows)
-	fmt.sbprintf(b, `insert into %s select * from jsonb_populate_record(null::%s, %s) on conflict ("id") do update set `, table, table, literal(db, effect.json))
-	fields := fields_of(effect.rows)
-	for i in 0 ..< fields.field_count {
-		name := json_name(fields, i)
-		fmt.sbprintf(b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", name, name)
+write_changes :: proc(b: ^strings.Builder, db: ^Database, rows: ^Rows, changed: []Entry) {
+	table := table_name(rows)
+	puts, drops := strings.builder_make(), strings.builder_make()
+	for entry in changed {
+		if entry.row != nil {
+			json, _ := to_json({entry.row, rows.type})
+			fmt.sbprintf(&puts, "%s%s", "," if len(puts.buf) > 0 else "[", json)
+		} else {
+			fmt.sbprintf(&drops, "%s%d", "," if len(drops.buf) > 0 else "", i64(entry.id))
+		}
 	}
-	strings.write_byte(b, ';')
+	if len(drops.buf) > 0 {
+		fmt.sbprintf(b, `delete from %s where "id" in (%s);`, table, strings.to_string(drops))
+	}
+	if len(puts.buf) > 0 {
+		strings.write_byte(&puts, ']')
+		fmt.sbprintf(b, `insert into %s select * from jsonb_populate_recordset(null::%s, %s) on conflict ("id") do update set `, table, table, literal(db, strings.to_string(puts)))
+		fields := fields_of(rows)
+		for i in 0 ..< fields.field_count {
+			name := json_name(fields, i)
+			fmt.sbprintf(b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", name, name)
+		}
+		strings.write_byte(b, ';')
+	}
 }
 
 @(private = "file")
-write_journal_insert :: proc(b: ^strings.Builder, db: ^Database, t: ^Turn) {
-	fmt.sbprintf(b, "insert into hetianxia_journal (line) values (%s);", literal(db, line_of(t)))
+write_journal_insert :: proc(b: ^strings.Builder, db: ^Database, turns: []Turn) {
+	strings.write_string(b, "insert into hetianxia_journal (line) values ")
+	for &t, i in turns {
+		fmt.sbprintf(b, "%s(%s)", "," if i > 0 else "", literal(db, line_of(&t)))
+	}
+	strings.write_byte(b, ';')
 }
 
 @(private = "file")

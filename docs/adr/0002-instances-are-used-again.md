@@ -40,4 +40,4 @@ Measured over HTTP on Linux, in Docker on an Apple silicon Mac. The server has f
 
 ## What this means for plain Odin
 
-ADR 1 wants to come back to native handlers once they are clearly faster than WebAssembly. What is left to win is 1.2 times for one note, 1.4 times for a page, and nothing for writes. So that can wait. Saving several requests in one commit would do more: writes are the slowest thing the framework does.
+ADR 1 wants to come back to native handlers once they are clearly faster than WebAssembly. What is left to win is 1.2 times for one note, 1.4 times for a page, and nothing for writes. So that can wait. Saving several requests in one commit does more, which is [ADR 3](0003-writes-are-saved-together.md).

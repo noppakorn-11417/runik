@@ -8,6 +8,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 App :: struct {
 	routes:       [dynamic]Route,
@@ -100,27 +101,52 @@ close :: proc(app: ^App) {
 	disconnect(&app.database)
 }
 
-// call finds the route for a request and runs one turn.
-// The outcome lives in context.allocator, which is the memory of the turn.
+// call answers one request. The outcome lives in context.allocator, which is the memory of the turn.
 call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Route) {
 	context.temp_allocator = context.allocator
+	asked, fits := read_request(app, method, target, body)
+	switch {
+	case !fits:
+	case asked.route.writes:
+		write_turns(app, {&asked})
+	case:
+		read_turn(app, &asked)
+	}
+	return asked.out, asked.route
+}
 
+// Asked is a request on its way to an answer.
+@(private)
+Asked :: struct {
+	route:  ^Route,
+	input:  rawptr,
+	memory: runtime.Allocator, // what the turn allocates from
+	out:    Outcome,
+}
+
+// read_request finds the operation for a request and puts its input together. When there is none, or the
+// input does not fit, it answers at once.
+@(private)
+read_request :: proc(app: ^App, method, target, body: string) -> (asked: Asked, fits: bool) {
+	asked.memory = context.allocator
 	path, _, query := strings.partition(target, "?")
 	allow: string
-	r, allow = match(app.routes[:], method, path)
-	if r == nil {
+	asked.route, allow = match(app.routes[:], method, path)
+	if asked.route == nil {
 		if allow == "" {
-			return refuse(404, "not_found", "no such route"), nil
+			asked.out = refuse(404, "not_found", "no such route")
+			return
 		}
-		out = refuse(405, "method_not_allowed", method)
-		out.allow = allow
-		return out, nil
+		asked.out = refuse(405, "method_not_allowed", method)
+		asked.out.allow = allow
+		return
 	}
-	input, problem := bind(r, path, query, body)
-	if problem != "" {
-		return refuse(400, "invalid", problem), r
+	problem: string
+	if asked.input, problem = bind(asked.route, path, query, body); problem != "" {
+		asked.out = refuse(400, "invalid", problem)
+		return
 	}
-	return turn(app, r, input), r
+	return asked, true
 }
 
 // match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
@@ -155,56 +181,130 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 	return
 }
 
-// turn performs one live request, then saves and applies what it wrote.
+// read_turn performs a request that cannot change anything. Any number of them run at the same time.
 @(private)
-turn :: proc(app: ^App, r: ^Route, input: rawptr) -> Outcome {
-	if r.writes {
-		sync.lock(&app.writer)
-	}
-	defer if r.writes {
-		sync.unlock(&app.writer)
-	}
-	has_database := app.database.url != ""
-	if r.writes && app.database.lost {
-		if problem := connect(app); problem != "" {
-			fmt.eprintln("hetianxia: still without the database:", problem)
-			return refuse(503, "unavailable", "the database cannot be reached")
-		}
-	}
-
+read_turn :: proc(app: ^App, asked: ^Asked) {
 	t := Turn {
 		app   = app,
-		route = r,
+		route = asked.route,
 		now   = time_now(),
 	}
-	{
-		sync.shared_guard(&app.lock)
-		perform(&t, input)
-		t.out.now = t.now
+	sync.shared_guard(&app.lock)
+	perform(&t, asked.input)
+	t.out.now = t.now
+	asked.out = t.out
 
-		// The line of a read goes in the journal file before a write can change what it saw. A database
-		// only gets the reads that failed: the rest would cost a trip each, and loading does not need them.
-		if !r.writes && (!has_database || t.out.fault != "") && !record(&t) {
-			return refuse(503, "unavailable", "the journal cannot be written")
+	// The line of a read goes in the journal file before a write can change what it saw. A database only
+	// gets the reads that failed: the rest would cost a trip each, and loading does not need them.
+	if (app.database.url == "" || t.out.fault != "") && !record(app, {t}) {
+		asked.out = refuse(503, "unavailable", "the journal cannot be written")
+	}
+}
+
+// Turns that wait to be saved together take no longer than this, or the first would wait for the last.
+@(private = "file")
+TOGETHER_FOR :: 5 * time.Millisecond
+@(private = "file")
+TOGETHER_BYTES :: 16 * 1024 * 1024
+
+// write_turns performs requests that may change something, one after the other, and saves them together:
+// to save takes longer than to perform, and saving many takes hardly longer than saving one. Each sees what
+// the ones before it wrote. Nobody else does, and nobody gets an answer, before all of it is saved.
+//
+// It returns how many it answered, from the first. That is not all of them when they take too long.
+@(private)
+write_turns :: proc(app: ^App, asked: []^Asked) -> (done: int) {
+	sync.guard(&app.writer)
+	return write_while_alone(app, asked)
+}
+
+@(private = "file")
+write_while_alone :: proc(app: ^App, asked: []^Asked) -> (done: int) {
+	answer_all :: proc(asked: []^Asked, message: string) -> int {
+		for one in asked {
+			context.allocator = one.memory
+			one.out = refuse(503, "unavailable", message)
+		}
+		return len(asked)
+	}
+
+	if app.database.lost {
+		if problem := connect(app); problem != "" {
+			fmt.eprintln("hetianxia: still without the database:", problem)
+			return answer_all(asked, "the database cannot be reached")
 		}
 	}
-	if !r.writes {
-		return t.out
+
+	turns := make([]Turn, len(asked))
+	begun := time.tick_now()
+	bytes := 0
+	latest: ^Turn // that succeeded
+	{
+		sync.shared_guard(&app.lock)
+		for one in asked {
+			t := &turns[done]
+			done += 1
+			context.allocator, context.temp_allocator = one.memory, one.memory
+			t^ = {
+				app   = app,
+				route = one.route,
+				now   = time_now(),
+			}
+			go_on_from(t, latest)
+			perform(t, one.input)
+			t.out.now = t.now
+			if t.out.fault == "" && t.failure == nil {
+				latest = t
+			}
+			bytes += len(t.input) + len(t.out.response) + len(t.out.writes)
+			if bytes > TOGETHER_BYTES || time.tick_since(begun) > TOGETHER_FOR {
+				break
+			}
+		}
 	}
+	turns = turns[:done]
 
 	// Saving comes first: if it fails, nothing has changed yet. Readers do not wait for the database.
-	// They keep seeing the state before this turn, and no other turn can write meanwhile.
-	if has_database {
-		if refusal, saved := save(&t); !saved {
-			return refusal
+	// They keep seeing the state before these turns, and no other turn can write meanwhile.
+	if app.database.url != "" {
+		switch save(app, turns, latest) {
+		case .Saved:
+		case .Lost:
+			return answer_all(asked[:done], "the database did not answer, so the change may not be saved")
+		case .Refused:
+			if done == 1 {
+				return answer_all(asked[:1], "the database refused the change")
+			}
+			// One of them is to blame. The others may have built on it, so each starts again, on its own.
+			for i in 0 ..< done {
+				write_while_alone(app, asked[i:][:1])
+			}
+			return
 		}
 	}
 	sync.guard(&app.lock)
-	if !has_database && !record(&t) {
-		return refuse(503, "unavailable", "the journal cannot be written")
+	if app.database.url == "" && !record(app, turns) {
+		return answer_all(asked[:done], "the journal cannot be written")
 	}
-	apply(app, t.effects[:])
-	return t.out
+	for &t, i in turns {
+		apply(app, t.effects[:])
+		asked[i].out = t.out
+	}
+	return
+}
+
+// go_on_from lets a turn start where another one ended that is not saved yet.
+@(private = "file")
+go_on_from :: proc(t, before: ^Turn) {
+	if before == nil {
+		return
+	}
+	for rows, changed in before.changed {
+		t.changed[rows] = slice.clone_to_dynamic(changed[:])
+	}
+	for rows, id in before.next {
+		t.next[rows] = id
+	}
 }
 
 // perform is the one seam. HTTP, tests, stories and replay all come through here:
@@ -242,7 +342,7 @@ perform :: proc(t: ^Turn, input: rawptr) {
 		t := (^Turn)(context.user_ptr)
 		fail(t, fmt.aprintf("%s: %s", prefix, message))
 		if t.at == "" {
-			record(t)
+			record(t.app, {t^})
 		} else {
 			fmt.eprintf("%s: ", t.at)
 		}

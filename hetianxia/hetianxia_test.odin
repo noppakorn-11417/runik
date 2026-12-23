@@ -2,8 +2,12 @@
 package hetianxia
 
 import "core:fmt"
+import http "core:http/server"
+import "core:math/rand"
+import "core:net"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -614,6 +618,124 @@ journal_order_is_the_order_of_writes :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	text, _ := os.read_entire_file(path, context.allocator)
 	testing.expect_value(t, replay(test_contract, path, string(text)), 0)
+}
+
+// Turns that are saved together answer and write exactly what they do one by one.
+@(test)
+together_is_the_same_as_one_by_one :: proc(t: ^testing.T) {
+	paths := [2]string{temp_path("alone"), temp_path("together")}
+	defer for path in paths {
+		os.remove(path)
+	}
+	alone, together: App
+	expect_open(t, &alone, paths[0])
+	expect_open(t, &together, paths[1])
+	for _ in 0 ..< 60 {
+		memory: Memory
+		defer free_memory(&memory)
+		context.allocator = allocator_of(&memory)
+		requests := make([][3]string, 1 + rand.int_max(20))
+		asked := make([]Asked, len(requests))
+		waiting := make([]^Asked, len(requests))
+		for &request, i in requests {
+			// The last two fail in the middle of their writes, one on purpose and one by mistake.
+			request = rand.choice([][3]string {
+				{"POST", "/items", fmt.aprintf(`{{"name":"%c"}}`, rune('a' + rand.int_max(3)))},
+				{"POST", "/items", `{"name":"a","tags":[{"text":"ไข่"}]}`},
+				{"DELETE", fmt.aprintf("/items/%d", 1 + rand.int_max(200)), ""},
+				{"POST", "/juggle", ""},
+				{"POST", "/half", ""},
+				{"POST", "/missing", ""},
+			})
+			asked[i], _ = read_request(&together, request.x, request.y, request.z)
+			waiting[i] = &asked[i]
+		}
+		for len(waiting) > 0 {
+			waiting = waiting[write_turns(&together, waiting):]
+		}
+		for request, i in requests {
+			out, _ := call(&alone, request.x, request.y, request.z)
+			got := asked[i].out
+			testing.expectf(t, got.status == out.status && got.response == out.response && got.writes == out.writes && got.fault == out.fault, "%v\n  alone     %v\n  together  %v", request, out, got)
+		}
+		testing.expect_value(t, dump_of(&together), dump_of(&alone))
+	}
+	close(&alone)
+	close(&together)
+
+	context.allocator = context.temp_allocator
+	lines: [2][]string
+	for path, i in paths {
+		text, _ := os.read_entire_file(path, context.allocator)
+		lines[i] = strings.split_lines(string(text))
+	}
+	testing.expect_value(t, len(lines[0]), len(lines[1]))
+	for line, i in lines[0] {
+		_, _, left := strings.partition(line, "\t")
+		_, _, right := strings.partition(lines[1][i], "\t")
+		testing.expect_value(t, right, left)
+	}
+}
+
+// Many clients at once, over HTTP. Everyone gets the answer to his own request, and every row is there once.
+@(test)
+many_clients_write_over_http :: proc(t: ^testing.T) {
+	CLIENTS, EACH :: 12, 50
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+		wrong:   int,
+	}
+	@(static) running: Running
+	expect_open(t, &running.app)
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+
+	clients: [CLIENTS]^thread.Thread
+	for &client, i in clients {
+		client = thread.create_and_start_with_poly_data(i, proc(me: int) {
+			defer free_all(context.temp_allocator)
+			context.allocator = context.temp_allocator
+			socket, err := net.dial_tcp(net.IP4_Loopback, running.server.endpoint.port)
+			fmt.assertf(err == nil, "%v", err)
+			defer net.close(socket)
+			for i in 0 ..< EACH {
+				body := fmt.aprintf(`{{"name":"%d-%d"}}`, me, i)
+				net.send_tcp(socket, transmute([]byte)fmt.aprintf("POST /items HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+				answer: [1024]byte
+				got := 0
+				for !strings.has_suffix(string(answer[:got]), "}") {
+					n, recv_err := net.recv_tcp(socket, answer[got:])
+					if n == 0 || recv_err != nil {
+						break
+					}
+					got += n
+				}
+				if !strings.has_prefix(string(answer[:got]), "HTTP/1.1 200") || !strings.contains(string(answer[:got]), fmt.aprintf(`"name":"%d-%d"`, me, i)) {
+					sync.atomic_add(&running.wrong, 1)
+				}
+			}
+		})
+	}
+	for client in clients {
+		thread.join(client)
+		thread.destroy(client)
+	}
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	testing.expect_value(t, running.wrong, 0)
+	rows := rows_of(&running.app, Item)
+	testing.expect_value(t, len(rows.list), CLIENTS * EACH)
+	testing.expect_value(t, rows.next, CLIENTS * EACH + 1)
+	close(&running.app)
 }
 
 // Readers must not wait for a turn that is still writing, and must not see half of it.

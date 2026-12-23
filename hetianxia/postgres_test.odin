@@ -208,6 +208,52 @@ postgres_refusal_changes_nothing :: proc(t: ^testing.T) {
 }
 
 @(test)
+postgres_saves_turns_together :: proc(t: ^testing.T) {
+	admin: Database
+	url, ok := schema_for(t, "together", &admin)
+	if !ok {return}
+	defer disconnect(&admin)
+	app: App
+	expect_open(t, &app, url)
+	defer close(&app)
+
+	expect_all :: proc(t: ^testing.T, app: ^App, requests: [][2]string, statuses: []int, loc := #caller_location) {
+		memory: Memory
+		defer free_memory(&memory)
+		context.allocator = allocator_of(&memory)
+		asked := make([]Asked, len(requests))
+		waiting := make([]^Asked, len(requests))
+		for request, i in requests {
+			method, _, target := strings.partition(request.x, " ")
+			asked[i], _ = read_request(app, method, target, request.y)
+			waiting[i] = &asked[i]
+		}
+		testing.expect_value(t, write_turns(app, waiting), len(requests), loc)
+		for one, i in asked {
+			testing.expect_value(t, one.out.status, statuses[i], loc)
+		}
+	}
+	B :: `{"customer":"b","lines":[],"state":"open","paid":false,"total":0,"placed":"1970-01-01T00:00:00Z"}`
+
+	// The fourth one changes and drops rows that the first ones only just made.
+	expect_all(t, &app, {{"POST /orders", SMALL}, {"POST /refused", ""}, {"POST /orders", B}, {"POST /swap/1", ""}, {"POST /orders", SMALL}}, {200, 409, 200, 200, 200})
+	testing.expect_value(t, tell(t, &admin, `select string_agg(id || customer, ' ' order by id), count(distinct xmin::text) from "order"`), "2b 3new 4a 1")
+	testing.expect_value(t, tell(t, &admin, `select count(*), count(distinct xmin::text), min(xmin::text) = (select min(xmin::text) from "order") from hetianxia_journal`), "5 1 t")
+
+	// Only the one that Postgres refuses fails, and the next one gets its id.
+	tell(t, &admin, `alter table "order" add constraint no_b check (customer <> 'b') not valid`)
+	expect_all(t, &app, {{"POST /orders", SMALL}, {"POST /orders", B}, {"POST /orders", SMALL}}, {200, 503, 200})
+	testing.expect_value(t, tell(t, &admin, `select string_agg(id || customer, ' ' order by id) from "order"`), "2b 3new 4a 5a 6a")
+
+	state := dump_of(&app)
+	tell(t, &admin, `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted and objid = (hashtextextended('hetianxia together', 0) & 4294967295)::bigint::oid`)
+	expect_all(t, &app, {{"POST /orders", SMALL}, {"DELETE /orders/2", ""}}, {503, 503})
+	testing.expect_value(t, dump_of(&app), state)
+	expect_all(t, &app, {{"DELETE /orders/2", ""}, {"POST /orders", SMALL}}, {204, 200})
+	testing.expect_value(t, tell(t, &admin, `select string_agg(id || customer, ' ' order by id) from "order"`), "3new 4a 5a 6a 7a")
+}
+
+@(test)
 postgres_lost_connection :: proc(t: ^testing.T) {
 	admin: Database
 	url, ok := schema_for(t, "lost", &admin)

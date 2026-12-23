@@ -136,24 +136,27 @@ read_effects :: proc(app: ^App, text: string) -> (effects: []Effect, problem: st
 	return list[:], r.problem
 }
 
-// record adds the line of a turn to the journal. On failure a journal file is left as it was.
+// record adds the lines of some turns to the journal, all or none. A journal file is left as it was when
+// that fails.
 @(private)
-record :: proc(t: ^Turn) -> (ok: bool) {
-	app := t.app
+record :: proc(app: ^App, turns: []Turn) -> (ok: bool) {
 	if app.database.url != "" {
-		return save_line(t)
+		return save_lines(app, turns)
 	}
 	if app.journal == nil {
 		return true
 	}
-	line := fmt.aprintf("%s\n", line_of(t))
+	b := strings.builder_make()
+	for &t in turns {
+		fmt.sbprintln(&b, line_of(&t))
+	}
 
 	sync.guard(&app.journal_lock)
-	if _, err := os.write_string(app.journal, line); err != nil {
+	if _, err := os.write(app.journal, b.buf[:]); err != nil {
 		os.truncate(app.journal, app.journal_end)
 		return false
 	}
-	app.journal_end += i64(len(line))
+	app.journal_end += i64(len(b.buf))
 	return true
 }
 
