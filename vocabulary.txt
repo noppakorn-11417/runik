@@ -1,21 +1,12 @@
-# Every outside name a feature may use. ./check builds this from vow/words.odin
+# Every outside name a handler may use. ./check builds this from vow/words.odin
 # and tools/lint/lint.odin. A change needs ./accept.
-rule:max
-rule:min
-rule:required
-vow.Conflict
-vow.Del
-vow.Forbidden
-vow.Fresh
 vow.Id
-vow.Invalid
-vow.Not_Found
-vow.Put
-vow.Table
-vow.all
-vow.get
-vow.route
-vow.run
+vow.Time
+vow.create
+vow.drop
+vow.find
+vow.read
+vow.update
 core:fmt.aprintf
 core:fmt.tprintf
 core:math.ceil

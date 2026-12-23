@@ -8,29 +8,29 @@ import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
-// bind reads a request into the request struct of its route. Every field has one place: the path when
-// the pattern names it, else the body, or the query for a method that has no body. Something in any
-// other place is refused, because ignoring it would hide a mistake of the client.
+// bind reads a request into the input of its operation. Every field has one place: the path when the
+// pattern names it, else the body, or the query for a method that has no body. Something in any other
+// place is refused, because ignoring it would hide a mistake of the client.
 @(private)
-bind :: proc(r: ^Route, path, query, body: string) -> (request: rawptr, problem: string) {
+bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
-	request = new_value(type)
+	input = new_value(type)
 	given := make([]bool, fields.field_count)
 	reader: Reader
-	if read_parts(&reader, r, fields, request, given, path, query, body) && nothing_missing(&reader, fields, given) {
-		return request, broken_rule({request, type.id})
+	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, given) {
+		return input, broken_rule({input, type.id})
 	}
 	return nil, reader.problem
 }
 
-// read_request reads a request the journal wrote as one JSON object.
+// from_request_json reads an input that a journal or a story has as one JSON object.
 @(private)
-read_request :: proc(r: ^Route, text: string) -> (request: rawptr, problem: string) {
+from_request_json :: proc(r: ^Route, text: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
-	request, problem = from_json(text, type)
+	input, problem = from_json(text, type)
 	if problem == "" {
-		problem = broken_rule({request, type.id})
+		problem = broken_rule({input, type.id})
 	}
 	return
 }
@@ -38,16 +38,16 @@ read_request :: proc(r: ^Route, text: string) -> (request: rawptr, problem: stri
 @(private)
 request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 	Nothing :: struct {}
-	return type_info_of(r.request.type if r.request.type != nil else typeid_of(Nothing))
+	return type_info_of(r.input if r.input != nil else typeid_of(Nothing))
 }
 
 @(private = "file")
-read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, request: rawptr, given: []bool, path, query, body: string) -> bool {
+read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query, body: string) -> bool {
 	names, values := r.path, path
 	for name in strings.split_iterator(&names, "/") {
 		value, _ := strings.split_iterator(&values, "/")
 		if strings.has_prefix(name, ":") {
-			read_url_part(reader, fields, request, given, name[1:], value) or_return
+			read_url_part(reader, fields, input, given, name[1:], value) or_return
 		}
 	}
 
@@ -61,7 +61,7 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		if !start_reading(reader, body) || reader.tokens.curr_token.kind != .Open_Brace {
 			return wrong(reader, "the body is not a JSON object")
 		}
-		return read_fields(reader, fields, request, given)
+		return read_fields(reader, fields, input, given)
 	}
 	if strings.trim_space(body) != "" {
 		return wrong(reader, "this route takes no body")
@@ -70,14 +70,14 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 	for pair in strings.split_iterator(&pairs, "&") {
 		if pair != "" {
 			name, _, value := strings.partition(pair, "=")
-			read_url_part(reader, fields, request, given, name, value) or_return
+			read_url_part(reader, fields, input, given, name, value) or_return
 		}
 	}
 	return true
 }
 
 @(private = "file")
-read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, request: rawptr, given: []bool, encoded_name, encoded_text: string) -> bool {
+read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, encoded_name, encoded_text: string) -> bool {
 	name, name_ok := net.percent_decode(encoded_name)
 	text, text_ok := net.percent_decode(encoded_text)
 	if !name_ok || !text_ok {
@@ -85,14 +85,15 @@ read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, reques
 	}
 	append(&reader.path, name)
 	i := claim(reader, fields, name, given) or_return
-	read_url_text(reader, text, fields.types[i], rawptr(uintptr(request) + fields.offsets[i])) or_return
+	read_url_text(reader, text, fields.types[i], rawptr(uintptr(input) + fields.offsets[i])) or_return
 	pop(&reader.path)
 	return true
 }
 
+// Limits are what a field may demand, as in `rule:"min=1 max=80"`. Text is measured in characters, a list
+// in elements.
 @(private)
 Limits :: struct {
-	required: bool,
 	min, max: Maybe(f64),
 }
 
@@ -101,22 +102,16 @@ limits_of :: proc(tag: reflect.Struct_Tag) -> (limits: Limits, problem: string) 
 	text := reflect.struct_tag_get(tag, "rule")
 	for word in strings.fields_iterator(&text) {
 		name, _, number := strings.partition(word, "=")
-		rule, known := reflect.enum_from_name(Rule, name)
-		if !known {
-			return limits, fmt.aprintf("rule %q is not one of required, min and max", name)
-		}
-		if rule == .required {
-			limits.required = true
-			continue
-		}
 		limit, is_number := strconv.parse_f64(number)
-		if !is_number {
+		switch {
+		case !is_number:
 			return limits, fmt.aprintf("rule %q needs a number", word)
-		}
-		if rule == .min {
+		case name == "min":
 			limits.min = limit
-		} else {
+		case name == "max":
 			limits.max = limit
+		case:
+			return limits, fmt.aprintf("rule %q is neither min nor max", name)
 		}
 	}
 	return limits, ""
@@ -135,16 +130,14 @@ broken_rule :: proc(value: any) -> (problem: string) {
 			if limits, _ := limits_of(reflect.Struct_Tag(t.tags[i])); limits != {} {
 				size, _ := measure(field)
 				switch {
-				case limits.required && size == 0:
-					return fmt.aprintf("%s: required", t.names[i])
 				case limits.min != nil && size < limits.min.?:
-					return fmt.aprintf("%s: min=%v", t.names[i], limits.min.?)
+					return fmt.aprintf("%s: min=%v", json_name(t, i), limits.min.?)
 				case limits.max != nil && size > limits.max.?:
-					return fmt.aprintf("%s: max=%v", t.names[i], limits.max.?)
+					return fmt.aprintf("%s: max=%v", json_name(t, i), limits.max.?)
 				}
 			}
 			if problem = broken_rule(field); problem != "" {
-				return fmt.aprintf("%s.%s", t.names[i], problem)
+				return fmt.aprintf("%s.%s", json_name(t, i), problem)
 			}
 		}
 	case ^runtime.Type_Info_Slice:

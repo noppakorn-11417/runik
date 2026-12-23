@@ -1,9 +1,9 @@
-// lint holds feature files to a part of Odin where memory bugs, hidden state and answers that change
-// between runs cannot be written. It lists what is allowed. Anything it does not name is an error, so
-// a new language feature starts out forbidden.
+// lint holds handlers to a part of Odin where memory bugs, hidden state and answers that change between
+// runs cannot be written. It lists what is allowed. Anything it does not name is an error, so a new
+// feature of the language starts out forbidden.
 //
-//	lint words            print the words a feature may use: vocabulary.txt
-//	lint <dir>            check every file of a feature package against vocabulary.txt
+//	lint words            print the words a handler may use: vocabulary.txt
+//	lint <dir>            check every file of an app against vocabulary.txt, except what is generated
 package lint
 
 import "core:fmt"
@@ -15,7 +15,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 
-// Procedures of core a feature may call. Each gives the same result for the same arguments, takes
+// Procedures of core a handler may call. Each gives the same result for the same arguments, takes
 // memory only from context.allocator, and neither takes nor returns a pointer.
 CORE := []string {
 	"core:fmt.aprintf",
@@ -62,7 +62,7 @@ CORE := []string {
 	"core:unicode/utf8.rune_count_in_string",
 }
 
-// Names of the language itself. Everything else a feature mentions must be declared by the feature.
+// Names of the language itself. Everything else a handler mentions must be declared by the app.
 LANGUAGE := []string {
 	"bool", "byte", "rune", "string",
 	"int", "i8", "i16", "i32", "i64",
@@ -73,16 +73,16 @@ LANGUAGE := []string {
 	"append", "inject_at", "ordered_remove", "unordered_remove", "pop",
 }
 
-// Builtins that take a dynamic array by address. This is the only use of `&` besides `for &x in xs`.
+// Builtins that take a dynamic array by address. The other uses of `&` are `for &x in xs` and what an
+// operation may do with a table, as in vow.read(&caps.notes, id).
 GROWS := []string{"append", "inject_at", "ordered_remove", "unordered_remove", "pop"}
 
 Lint :: struct {
 	words:     []string,
 	builtins:  map[string]bool, // every builtin of the language, allowed or not
-	declared:  map[string]bool, // every name the feature declares
+	declared:  map[string]bool, // every name the app declares, in what is generated too
 	imports:   map[string]string, // of the current file, name to path
 	addresses: map[^ast.Node]bool, // the `&x` nodes that are allowed
-	in_main:   bool,
 	errors:    int,
 }
 
@@ -109,19 +109,12 @@ main :: proc() {
 }
 
 print_words :: proc() {
-	fmt.println("# Every outside name a feature may use. ./check builds this from vow/words.odin")
+	fmt.println("# Every outside name a handler may use. ./check builds this from vow/words.odin")
 	fmt.println("# and tools/lint/lint.odin. A change needs ./accept.")
 	words: [dynamic]string
 	for decl in parse("vow/words.odin").decls {
 		value := decl.derived.(^ast.Value_Decl) or_continue
-		name := value.names[0].derived.(^ast.Ident).name
-		if enumeration, is_enum := value.values[0].derived.(^ast.Enum_Type); is_enum {
-			for field in enumeration.fields {
-				append(&words, fmt.aprintf("%s:%s", strings.to_lower(name), field.derived.(^ast.Ident).name))
-			}
-		} else {
-			append(&words, fmt.aprintf("vow.%s", name))
-		}
+		append(&words, fmt.aprintf("vow.%s", value.names[0].derived.(^ast.Ident).name))
 	}
 	slice.sort(words[:])
 	for word in words {
@@ -149,7 +142,7 @@ parse :: proc(path: string) -> ^ast.File {
 	return file
 }
 
-// A feature that reuses the name of a builtin could hide a call to it, so those names are reserved.
+// An app that reuses the name of a builtin could hide a call to it, so those names are reserved.
 // base:builtin documents them in a file that is not valid Odin; base:runtime marks its own.
 collect_builtins :: proc(l: ^Lint) {
 	collect :: proc(l: ^Lint, path: string, is_marked: bool) {
@@ -249,9 +242,12 @@ check_package :: proc(l: ^Lint, dir: string) {
 	}
 
 	for file in files {
+		if strings.has_suffix(file.fullpath, ".gen.odin") {
+			continue
+		}
 		clear(&l.imports)
 		for tag in file.tags {
-			complain(l, tag.pos, "a feature has no file tags")
+			complain(l, tag.pos, "a handler has no file tags")
 		}
 		for decl in file.decls {
 			check_decl(l, decl)
@@ -272,15 +268,13 @@ check_decl :: proc(l: ^Lint, decl: ^ast.Stmt) {
 			known ||= strings.has_prefix(word, path) && strings.has_prefix(word[len(path):], ".")
 		}
 		if !known {
-			complain(l, d.pos, "a feature cannot import %s", path)
+			complain(l, d.pos, "a handler cannot import %s", path)
 		}
 		l.imports[d.name.text if d.name.text != "" else name] = path
 	case ^ast.Value_Decl:
 		if d.is_mutable {
-			complain(l, d.pos, "a feature has no global variables: state lives in tables")
+			complain(l, d.pos, "a handler has no global variables: state lives in tables")
 		}
-		name, _ := d.names[0].derived.(^ast.Ident)
-		l.in_main = name != nil && name.name == "main"
 		check(l, d)
 	case:
 		check(l, decl)
@@ -301,7 +295,7 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		return nil
 	}
 	if node.state_flags != {} {
-		complain(l, node.pos, "a feature cannot switch checks off")
+		complain(l, node.pos, "a handler cannot switch checks off")
 	}
 
 	#partial switch n in node.derived {
@@ -313,7 +307,7 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 
 	case ^ast.Value_Decl:
 		if len(n.attributes) > 0 {
-			complain(l, n.pos, "a feature has no attributes")
+			complain(l, n.pos, "a handler has no attributes")
 			return nil
 		}
 	case ^ast.Enum_Type:
@@ -325,12 +319,12 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		return nil
 	case ^ast.Proc_Lit:
 		if n.body == nil || n.tags != {} {
-			complain(l, n.pos, "a feature cannot switch checks off or call foreign code")
+			complain(l, n.pos, "a handler cannot switch checks off or call foreign code")
 			return nil
 		}
 	case ^ast.Struct_Type:
 		if n.is_raw_union || n.is_packed || n.align != nil {
-			complain(l, n.pos, "a feature cannot control the layout of a struct")
+			complain(l, n.pos, "a handler cannot control the layout of a struct")
 		}
 	case ^ast.Range_Stmt:
 		for val in n.vals {
@@ -339,12 +333,22 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			}
 		}
 	case ^ast.Call_Expr:
-		if callee, ok := n.expr.derived.(^ast.Ident); ok && len(n.args) > 0 && slice.contains(GROWS, callee.name) {
+		if len(n.args) == 0 {
+			break
+		}
+		if callee, ok := n.expr.derived.(^ast.Ident); ok && slice.contains(GROWS, callee.name) {
 			l.addresses[n.args[0]] = true
+		}
+		if callee, ok := n.expr.derived.(^ast.Selector_Expr); ok {
+			pkg, is_ident := callee.expr.derived.(^ast.Ident)
+			_, is_field := address_of(n.args[0]).derived.(^ast.Selector_Expr)
+			if is_ident && is_field && l.imports[pkg.name] == "vow" {
+				l.addresses[n.args[0]] = true
+			}
 		}
 	case ^ast.Unary_Expr:
 		if n.op.kind == .And && !l.addresses[n] {
-			complain(l, n.pos, "a feature has no pointers: & is only for append(&xs, x) and for &x in xs")
+			complain(l, n.pos, "a handler has no pointers: & is only for vow.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs")
 		}
 	case ^ast.Selector_Expr:
 		if strings.has_prefix(n.field.name, "_") {
@@ -354,9 +358,6 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			word := fmt.tprintf("%s.%s", l.imports[pkg.name], n.field.name)
 			if !slice.contains(l.words, word) {
 				complain(l, n.pos, "%s is not in vocabulary.txt", word)
-			}
-			if word == "vow.run" && !l.in_main {
-				complain(l, n.pos, "only main calls vow.run")
 			}
 			return nil
 		}
@@ -371,15 +372,20 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		switch {
 		case slice.contains(LANGUAGE, n.name) || n.name in l.imports:
 		case l.builtins[n.name]:
-			complain(l, n.pos, "%s is a builtin a feature may not use, or name something after", n.name)
+			complain(l, n.pos, "%s is a builtin a handler may not use, or name something after", n.name)
 		case !l.declared[n.name]:
-			complain(l, n.pos, "%s is not available to a feature", n.name)
+			complain(l, n.pos, "%s is not available to a handler", n.name)
 		}
 
 	case ^ast.Map_Type:
-		complain(l, n.pos, "a feature has no map: its order changes between runs, so replay would differ")
-	case ^ast.Pointer_Type, ^ast.Multi_Pointer_Type, ^ast.Deref_Expr:
-		complain(l, node.pos, "a feature has no pointers")
+		complain(l, n.pos, "a handler has no map: its order changes between runs, so replay would differ")
+	case ^ast.Pointer_Type:
+		if elem, ok := n.elem.derived.(^ast.Ident); !ok || !strings.has_suffix(elem.name, "_Caps") {
+			complain(l, node.pos, "a handler has no pointers besides its caps")
+		}
+		return nil
+	case ^ast.Multi_Pointer_Type, ^ast.Deref_Expr:
+		complain(l, node.pos, "a handler has no pointers besides its caps")
 		return nil
 	case ^ast.Implicit:
 		complain(l, n.pos, "%s belongs to the framework", n.tok.text)

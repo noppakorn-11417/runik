@@ -1,15 +1,16 @@
-The behaviour changes while the signature stays the same.
+The types fit and the behaviour is wrong: a rename loses the body.
 
-expect: 6_examples WAITS
+expect: stories FAILED
+shows: notes/stories/rename.tsv:4: PATCH /notes/:id
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -12,7 +12,7 @@
- list_notes :: proc(notes: vow.Table(Note), search: Search) -> []Note {
- 	found: [dynamic]Note
- 	for note in vow.all(notes) {
--		if strings.contains(note.title, q) {
-+		if strings.contains(note.title, q) || len(note.body) > 0 {
- 			append(&found, note)
+@@ -36,7 +36,7 @@
+ 			return {}, Title_Taken{"another note has this title"}
  		}
  	}
+-	note.title = input.title
++	note = Note{id = note.id, title = input.title}
+ 	vow.update(&caps.notes, note)
+ 	return note, nil
+ }

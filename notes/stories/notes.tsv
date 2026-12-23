@@ -1,0 +1,14 @@
+# Notes are added, listed, read and deleted.
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"milk","body":"2 bottles"}	200	{"id":1,"title":"milk","body":"2 bottles"}	[["put","notes",{"id":1,"title":"milk","body":"2 bottles"}]]
+2026-12-23T09:00:01Z	-	POST /notes	{"title":"eggs"}	200	{"id":2,"title":"eggs","body":""}	?
+2026-12-23T09:00:02Z	-	GET /notes	{}	200	[{"id":1,"title":"milk","body":"2 bottles"},{"id":2,"title":"eggs","body":""}]	-
+2026-12-23T09:00:03Z	-	GET /notes	{"q":"mil"}	200	[{"id":1,"title":"milk","body":"2 bottles"}]	-
+2026-12-23T09:00:04Z	-	GET /notes	{"q":"bread"}	200	[]	-
+2026-12-23T09:00:05Z	-	GET /notes/:id	{"id":2}	200	{"id":2,"title":"eggs","body":""}	-
+2026-12-23T09:00:06Z	-	GET /notes/:id	{"id":9}	404	{"error":"not_found","message":"no such note"}	-
+
+# Deleting twice is fine, and the number of a deleted note is not used again.
+2026-12-23T09:00:07Z	-	DELETE /notes/:id	{"id":2}	204	-	[["drop","notes",2]]
+2026-12-23T09:00:08Z	-	DELETE /notes/:id	{"id":2}	204	-	-
+2026-12-23T09:00:09Z	-	POST /notes	{"title":"tea"}	200	{"id":3,"title":"tea","body":""}	?
+2026-12-23T09:00:10Z	-	GET /notes	{}	200	[{"id":1,"title":"milk","body":"2 bottles"},{"id":3,"title":"tea","body":""}]	-

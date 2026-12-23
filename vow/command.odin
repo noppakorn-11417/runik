@@ -6,52 +6,52 @@ import "core:strconv"
 
 @(private)
 USAGE :: `usage:
-  serve [port]       answer HTTP on 127.0.0.1 (default port 8080). The state is in the Postgres that
-                     DATABASE_URL names, or in journal.tsv when it is not set
-  replay <journal>   run today's handlers on a recorded journal and print the differences
-  contract           print what every signature promises
-  examples <file>    run the requests in a file and print what each one did`
+  serve [port]      answer HTTP on 127.0.0.1 (default port 8080). The state is in the Postgres that
+                    DATABASE_URL names, or in journal.tsv when it is not set
+  replay <file>     run today's handlers on a journal or a story and print the differences
+  stories <dir>     run every story in a directory, and check that together they show every way an
+                    operation can end`
 
 @(private)
-command :: proc(routes: []Route, args: []string) -> (exit_code: int) {
+command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	context.allocator = store_allocator()
 	name := args[0] if len(args) > 0 else ""
 	argument := args[1] if len(args) > 1 else ""
 
-	if name == "examples" && argument != "" {
-		return 0 if examples(routes, argument) == 0 else 1
-	}
-
-	store := ""
-	if name == "serve" {
-		store = os.get_env("DATABASE_URL", context.allocator)
-		if store == "" {
-			store = "journal.tsv"
-		}
-	}
-
-	app: App
-	problem := open(&app, routes, store)
-	defer close(&app)
+	problem := USAGE
 	switch {
-	case problem != "":
 	case name == "serve":
-		port, ok := strconv.parse_int(argument if argument != "" else "8080")
-		if !ok {
-			problem = fmt.aprintf("%q is not a port", argument)
-		} else {
-			problem = serve(&app, port)
-		}
-	case name == "contract":
-		fmt.print(contract(&app))
+		problem = serve_command(contract, argument if argument != "" else "8080")
+	case name == "stories" && argument != "":
+		return 0 if stories(contract, argument) == 0 else 1
 	case name == "replay" && argument != "":
-		return 0 if replay(&app, argument) == 0 else 1
-	case:
-		problem = USAGE
+		text, err := os.read_entire_file(argument, context.allocator)
+		if err == nil {
+			return 0 if replay(contract, argument, string(text)) == 0 else 1
+		}
+		problem = fmt.aprintf("cannot read %s: %v", argument, err)
 	}
 	if problem != "" {
 		fmt.eprintln(problem)
 		return 1
 	}
 	return 0
+}
+
+@(private = "file")
+serve_command :: proc(contract: proc(app: ^App), port_text: string) -> (problem: string) {
+	port, ok := strconv.parse_int(port_text)
+	if !ok {
+		return fmt.aprintf("%q is not a port", port_text)
+	}
+	store := os.get_env("DATABASE_URL", context.allocator)
+	if store == "" {
+		store = "journal.tsv"
+	}
+	app: App
+	defer close(&app)
+	if problem = open(&app, contract, store); problem != "" {
+		return
+	}
+	return serve(&app, port)
 }

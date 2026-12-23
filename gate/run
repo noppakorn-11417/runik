@@ -7,12 +7,19 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
 
+./check >/dev/null
+[ $? = 1 ] && { echo "./check has to pass before anything is broken on purpose"; exit 1; }
+
 for change in gate/*.patch; do
 	copy="$work/project"
 	rm -rf "$copy"
-	mkdir "$copy"
-	cp -R vow notes tools check vocabulary.txt "$copy/"
-	ln -s "$PWD/.odin" "$copy/.odin"
+	mkdir -p "$copy/build"
+	cp -R vow vow-tsp notes tools check setup package.json compose.yaml vocabulary.txt "$copy/"
+	# With these the copy skips the tests of the framework, unless the change touches it.
+	cp -p build/lint build/check build/tests_passed "$copy/build/"
+	for shared in .odin .env node_modules; do
+		[ -e "$shared" ] && ln -s "$PWD/$shared" "$copy/$shared"
+	done
 	if ! patch -s -p1 -d "$copy" <"$change"; then
 		echo "FAILED $change does not apply"
 		failed=1
@@ -21,7 +28,7 @@ for change in gate/*.patch; do
 
 	"$copy/check" >"$work/out" 2>&1
 	want=$(sed -n 's/^expect: //p' "$change")
-	got=$(sed -nE 's/^([0-9]_[a-z]+ (WAITS|FAILED)).*/\1/p' "$work/out" | paste -sd, - | sed 's/,/, /g')
+	got=$(sed -nE 's/^([a-z]+) +(WAITS|FAILED).*/\1 \2/p' "$work/out" | paste -sd, - | sed 's/,/, /g')
 	shows=$(sed -n 's/^shows: //p' "$change")
 	if [ "$got" = "$want" ] && grep -qF -- "$shows" "$work/out"; then
 		echo "ok     $change: $got"

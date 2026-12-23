@@ -1,10 +1,15 @@
 #!/bin/sh
-# For a human. Shows what ./check is waiting for and, on "yes", makes it the accepted version.
+# For a human. Shows how the contract, the stories and the vocabulary differ from what was accepted
+# before and, on "yes", accepts them as they are now.
+#
+#   ./accept [app]     default notes
+#
 # The question on the terminal prevents an accident, not an agent that wants to get past it. What
 # protects the accepted files is reading their diff in version control.
 cd "$(dirname "$0")" || exit 1
+app=${1:-notes}
 
-./check
+./check "$app"
 case $? in
 0)
 	echo "nothing to accept"
@@ -17,9 +22,28 @@ case $? in
 	;;
 esac
 
-printf 'Accept the differences above? Type yes: ' >/dev/tty
+files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/stories/*)"
+for file in $files; do
+	before=$(sed -n "s|^\([0-9a-f]*\) $file\$|\1|p" "$app/accepted.txt" 2>/dev/null)
+	[ "$before" = "$(git hash-object "$file")" ] && continue
+	# contract.gen.odin only repeats what contract.tsp says, and ./check has compared the two.
+	[ "$file" = "$app/contract.gen.odin" ] && continue
+	printf '\n== %s\n' "$file"
+	if [ -n "$before" ] && git cat-file -e "$before" 2>/dev/null; then
+		git cat-file -p "$before" | diff -U2 -L before -L now - "$file"
+	else
+		cat "$file"
+	fi
+done
+
+printf '\nAccept all of this? Type yes: ' >/dev/tty
 read -r answer </dev/tty
 [ "$answer" = yes ] || exit 1
-cp build/manifest.txt build/examples.txt notes/
-cp build/vocabulary.txt .
+build/lint words >vocabulary.txt
+{
+	echo "# What a human accepted, by the git hash of each file. ./accept writes this."
+	for file in $files; do
+		echo "$(git hash-object -w "$file") $file"
+	done
+} >"$app/accepted.txt"
 echo accepted

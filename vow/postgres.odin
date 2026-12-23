@@ -11,8 +11,8 @@ import "core:sync"
 
 // Postgres as the store. The tables are the truth and memory is a copy for reading.
 //
-//	one table per row type      a column per field; slices and structs are jsonb
-//	vow_ids (name, next)        the id vow.Fresh hands out next
+//	the tables of the contract  a column per field; lists and models are jsonb
+//	vow_ids (name, next)        the id the next new row of a table gets
 //	vow_journal (n, at, line)   the journal line of every turn that could write, and of every fault
 //
 // A turn is one transaction, and memory changes only after it is committed. That holds as long as one
@@ -132,7 +132,7 @@ open_tables :: proc(app: ^App) -> (problem: string) {
 	if problem = dial(db); problem != "" {
 		return
 	}
-	locked, err := sql(db, "set client_min_messages = warning; set client_encoding = 'UTF8'; select pg_try_advisory_lock(hashtextextended('vow ' || current_schema(), 0))")
+	locked, err := sql(db, "set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC'; select pg_try_advisory_lock(hashtextextended('vow ' || current_schema(), 0))")
 	if err.message == "" && locked[0][0] != "t" {
 		return "another app is using this database"
 	}
@@ -162,30 +162,23 @@ disconnect :: proc(db: ^Database) {
 	}
 }
 
-// save commits the effects of a turn, the ids it used and its journal line, all or nothing.
+// save commits what a turn wrote, the ids it used and its journal line, all or nothing.
 @(private)
 save :: proc(t: ^Turn) -> (refusal: Outcome, ok: bool) {
 	db := &t.app.database
 	b := strings.builder_make()
 	for effect in t.effects {
-		if effect.kind == .Put {
+		if effect.row != nil {
 			write_put(&b, db, effect)
 		} else {
 			fmt.sbprintf(&b, `delete from %s where "id" = %d;`, table_name(effect.rows), i64(effect.id))
 		}
 	}
-	for rows in t.app.tables {
-		next := rows.next
-		if id, used := t.inputs.fresh[rows.name]; used {
-			next = max(next, id + 1)
-		}
-		for effect in t.effects {
-			if effect.rows == rows && effect.kind == .Put {
-				next = max(next, effect.id + 1)
+	if len(t.effects) > 0 { // else the turn failed, and its ids are free again
+		for rows in t.app.tables {
+			if next, used := t.next[rows]; used {
+				fmt.sbprintf(&b, "insert into vow_ids values (%s, %d) on conflict (name) do update set next = excluded.next;", literal(db, rows.name), i64(next))
 			}
-		}
-		if next != rows.next {
-			fmt.sbprintf(&b, "insert into vow_ids values (%s, %d) on conflict (name) do update set next = excluded.next;", literal(db, rows.name), i64(next))
 		}
 	}
 	write_journal_insert(&b, db, t)
@@ -197,10 +190,10 @@ save :: proc(t: ^Turn) -> (refusal: Outcome, ok: bool) {
 	case err.lost:
 		db.lost = true
 		fmt.eprintln("vow: lost the database:", err.message)
-		return refuse(503, "Unavailable", "the database did not answer, so the change may not be saved"), false
+		return refuse(503, "unavailable", "the database did not answer, so the change may not be saved"), false
 	}
 	fmt.eprintln("vow: the database refused a change:", err.message)
-	return refuse(503, "Unavailable", "the database refused the change"), false
+	return refuse(503, "unavailable", "the database refused the change"), false
 }
 
 // save_line keeps only the journal line, for a turn that failed without writing.
@@ -226,13 +219,13 @@ load_libpq :: proc() {
 	}
 }
 
-// fit_table creates the table of a row type, or adds the columns its new fields need. A column the type
+// fit_table creates a table, or adds the columns that new fields of its row type need. A column the type
 // no longer has could hold data somebody wants, so that is left for a human.
 @(private = "file")
 fit_table :: proc(db: ^Database, rows: ^Rows) -> (problem: string) {
 	fields := fields_of(rows)
 	table := table_name(rows)
-	existing, err := sql(db, fmt.aprintf("select column_name, data_type, is_nullable from information_schema.columns where table_schema = current_schema() and table_name = %s", literal(db, strings.to_lower(rows.name))))
+	existing, err := sql(db, fmt.aprintf("select column_name, data_type, is_nullable from information_schema.columns where table_schema = current_schema() and table_name = %s", literal(db, rows.name)))
 	if err.message != "" {
 		return err.message
 	}
@@ -242,7 +235,7 @@ fit_table :: proc(db: ^Database, rows: ^Rows) -> (problem: string) {
 	for column in existing {
 		known := false
 		for i in 0 ..< fields.field_count {
-			if fields.names[i] != column[0] {
+			if json_name(fields, i) != column[0] {
 				continue
 			}
 			known, present[i] = true, true
@@ -257,7 +250,7 @@ fit_table :: proc(db: ^Database, rows: ^Rows) -> (problem: string) {
 			}
 		}
 		if !known {
-			return fmt.aprintf("table %s has a column %s that %s does not: rename or drop the column, or put the field back", table, column[0], rows.name)
+			return fmt.aprintf("table %s has a column %s that %v does not: rename or drop the column, or put the field back", table, column[0], rows.type)
 		}
 	}
 
@@ -273,7 +266,7 @@ fit_table :: proc(db: ^Database, rows: ^Rows) -> (problem: string) {
 		} else if i > 0 {
 			strings.write_string(&b, ", ")
 		}
-		fmt.sbprintf(&b, `"%s" %s`, fields.names[i], column_type(fields.types[i]))
+		fmt.sbprintf(&b, `"%s" %s`, json_name(fields, i), column_type(fields.types[i]))
 		if fields.names[i] == "id" {
 			strings.write_string(&b, " primary key")
 		} else if !is_maybe(fields.types[i]) {
@@ -320,7 +313,7 @@ load :: proc(app: ^App) -> (problem: string) {
 			if row_problem != "" {
 				return fmt.aprintf("cannot read a row of table %s: %s: %s", table_name(&rows), row_problem, line[0])
 			}
-			apply(app, {}, {{kind = .Put, rows = &rows, id = (^Id)(uintptr(row) + rows.id_at)^, row = row}})
+			apply(app, {{rows = &rows, id = (^Id)(uintptr(row) + rows.id_at)^, row = row}})
 		}
 	}
 	ids, err := sql(db, "select name, next from vow_ids")
@@ -350,7 +343,8 @@ write_put :: proc(b: ^strings.Builder, db: ^Database, effect: Effect) {
 	fmt.sbprintf(b, `insert into %s select * from jsonb_populate_record(null::%s, %s) on conflict ("id") do update set `, table, table, literal(db, effect.json))
 	fields := fields_of(effect.rows)
 	for i in 0 ..< fields.field_count {
-		fmt.sbprintf(b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", fields.names[i], fields.names[i])
+		name := json_name(fields, i)
+		fmt.sbprintf(b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", name, name)
 	}
 	strings.write_byte(b, ';')
 }
@@ -373,14 +367,17 @@ fields_of :: proc(rows: ^Rows) -> ^runtime.Type_Info_Struct {
 	return runtime.type_info_base(type_info_of(rows.type)).variant.(^runtime.Type_Info_Struct)
 }
 
-// The quotes allow row types such as User and Order, whose names are SQL keywords.
+// The quotes allow names that are keywords of SQL, such as user and order.
 @(private = "file")
 table_name :: proc(rows: ^Rows) -> string {
-	return fmt.aprintf(`"%s"`, strings.to_lower(rows.name))
+	return fmt.aprintf(`"%s"`, rows.name)
 }
 
 @(private = "file")
 column_type :: proc(type: ^runtime.Type_Info) -> string {
+	if plain_type(type).id == Time {
+		return "timestamp with time zone"
+	}
 	#partial switch _ in runtime.type_info_base(plain_type(type)).variant {
 	case ^runtime.Type_Info_Integer:
 		return "bigint"

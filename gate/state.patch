@@ -1,17 +1,17 @@
-A handler writes to the store behind the framework's back.
+A handler writes to the store behind the back of the framework.
 
-expect: 1_lint FAILED, 6_examples FAILED
-shows: list_notes: it changed the store without returning an effect
+expect: lint FAILED, stories FAILED
+shows: notes_list: it changed the store without its caps
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -11,6 +11,9 @@
- 
- list_notes :: proc(notes: vow.Table(Note), search: Search) -> []Note {
+@@ -6,6 +6,9 @@
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
+ 	q := input.q.? or_else ""
  	found: [dynamic]Note
-+	for entry in notes._rows.list {
++	for entry in caps.notes._rows.list {
 +		(^Note)(entry.row).body = "seen"
 +	}
- 	for note in vow.all(notes) {
+ 	for note in vow.find(&caps.notes) {
  		if strings.contains(note.title, q) {
  			append(&found, note)

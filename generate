@@ -1,0 +1,11 @@
+#!/bin/sh
+# Turns the contract.tsp of an app into contract.gen.odin and openapi.json next to it.
+#
+#   ./generate [app]     default notes
+#
+# Needs Node 20 or newer. Building and running an app do not, because the result is in version control.
+set -eu
+cd "$(dirname "$0")"
+app=${1:-notes}
+[ -d node_modules ] || npm ci --no-fund --no-audit
+node_modules/.bin/tsp compile "$app/contract.tsp" --emit vow-tsp --option "vow-tsp.emitter-output-dir=$PWD/$app"

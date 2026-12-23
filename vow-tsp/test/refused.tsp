@@ -1,0 +1,202 @@
+// Everything the emitter has to refuse. A comment that starts with //! says what the line has to be told.
+import "@typespec/http";
+import "vow-tsp"; import "./elsewhere.tsp";
+
+using Http;
+using Vow;
+
+@service(#{ title: "Refused" })
+@useAuth(BearerAuth) //! @useAuth comes with phase 2 of the plan
+namespace Refused;
+
+model NotFound is Failure<404, "not_found">;
+
+@table("things")
+model Thing {
+  id: Id;
+  name: string;
+}
+
+// Types without an exact counterpart in Odin, JSON and Postgres.
+model Scalars {
+  a: integer; //! the framework has no integer: use int64
+  b: safeint; //! the framework has no safeint: use int64
+  c: uint64; //! the framework has no uint64: use int64
+  d: decimal; //! the framework has no decimal: use an int64 that counts the smallest unit
+  e: numeric; //! the framework has no numeric: use float64
+  f: plainDate; //! the framework has no plainDate: use utcDateTime
+  g: offsetDateTime; //! the framework has no offsetDateTime: use utcDateTime
+  h: duration; //! the framework has no duration: use an int64 that counts seconds
+  i: bytes; //! the framework has no bytes: use string
+  j: url; //! the framework has no url: use string
+}
+scalar Email extends string; //! the framework has no scalars of its own yet: use a scalar of TypeSpec
+
+model Shapes {
+  a: Record<string>; //! the framework has no maps: use a list of models that have a name and a value
+  b: { //! give this model a name
+    x: int32;
+  };
+  c: string | null; //! the framework has no null: make the field optional with ?
+  d: "red" | "green"; //! the framework has no unions here: use an enum for a choice of words, or a model with optional fields
+  e: Page<Thing>; //! give this model a name, as in: model PageOf... is Page<...>
+  f: NotFound; //! a failure is something to return, not something to keep
+  g: unknown; //! the framework cannot hold unknown
+  h: Elsewhere.Stranger; //! the framework cannot hold Stranger, which is not declared in the service
+  i: Email; //! the framework has no scalars of its own yet: use a scalar of TypeSpec instead of Email
+  j: Elsewhere.Mood; //! the framework cannot hold Mood, which is not declared in the service
+}
+model Page<T> {
+  rows: T[];
+}
+model Child extends Thing { //! the framework has no inheritance: write `...Thing` to take over its fields
+  more: string;
+}
+model Open { //! the framework has no maps: use a list of models that have a name and a value
+  ...Record<string>;
+}
+union Either { //! the framework has no unions: use an enum for a choice of words
+  string,
+  int32,
+}
+
+model Fields {
+  a: string = "x"; //! the framework does not fill in defaults: make the field optional and choose the value in the handler
+  @pattern("[a-z]+") b: string; //! the framework cannot do @pattern
+  @minValue(9007199254740993) c: int64; //! the limit 9007199254740993 is too precise to compare with
+  @minValue(utcDateTime.fromISO("2026-01-01T00:00:00Z")) d: utcDateTime; //! the framework cannot limit a time
+  `e f`: string; //! e f cannot be the name of a field: use letters and digits
+  gH: string;
+  g_h: string; //! two fields are called g_h in Odin
+  @owner i: Id; //! @owner comes with phase 2 of the plan
+  @unique(NotFound) j: string; //! @unique comes with phase 2 of the plan
+  @secret k: string; //! @secret comes with phase 2 of the plan
+}
+
+enum Words {
+  `in`, //! in is a word of Odin: choose another name
+  `two words`, //! two words cannot be a name in Odin: use letters, digits and _
+  one: 1, //! a member of an enum stands for its own name
+}
+
+model Server is Failure<500, "server">; //! a failure is the client's to solve, so its status is 400 to 499 and not 500
+model Missing is Failure<404, "gone">; //! the code of Missing is "missing", not "gone"
+model Detailed is Failure<409, "detailed"> { //! a failure has a message and nothing else
+  since: utcDateTime;
+}
+
+@table("Bad Name")
+model BadName { //! Bad Name cannot be the name of a table
+  id: Id;
+}
+@table("things")
+model Again { //! two models are stored in the table things
+  id: Id;
+}
+@table("no_ids")
+model NoId { //! the rows of no_ids need a field `id: Id`
+  name: string;
+}
+@table("maybe_ids")
+model MaybeId {
+  id?: Id; //! the rows of maybe_ids need a field `id: Id`
+}
+model Plain {
+  x: int32;
+}
+
+// Names that meet in the generated file.
+model not_found {} //! Not_Found is already the name of something else in the generated file
+model Contract {}
+
+@route("/caps")
+interface Caps {
+  @route("/a")
+  @get
+  @creates(Thing)
+  write(): void; //! a GET changes nothing, so it cannot have the right to create Thing
+
+  @route("/b")
+  @get
+  @reads(Plain)
+  untabled(): void; //! @reads(Plain): Plain has no @table
+
+  @route("/c")
+  @post
+  @calls(Caps.write) //! @calls comes with phase 2 of the plan
+  later(): void;
+}
+
+@route("/urls")
+interface Urls {
+  @route("/a/x-{id}")
+  @get
+  half(@path id: Id): void; //! x-{id}: a parameter takes up a whole part of the path, and its name is letters and digits
+
+  @route("/b/{+rest}")
+  @get
+  rest(@path rest: string): void; //! a parameter stands for one part of the path and nothing more
+
+  @route("/c")
+  @head //! the framework cannot do @head
+  head(): void; //! the framework cannot do HEAD
+}
+
+@route("/inputs")
+interface Inputs {
+  @route("/a")
+  @get
+  list(@query ids: Id[]): void; //! a part of the URL is one number, text, bool, enum or time
+
+  @route("/b")
+  @get
+  bodied(name: string): void; //! a GET has no body: put @query before name
+
+  @route("/c")
+  @delete
+  explicit(@body thing: Plain): void; //! a DELETE has no body: use @query
+
+  @route("/d")
+  @post
+  queried(@query name: string): void; //! a POST takes its input from the path and the body: drop @query
+
+  @route("/e")
+  @post
+  bare(@body name: string): void; //! the body is a model with a name
+
+  @route("/f")
+  @post
+  maybe(@body thing?: Plain): void; //! a body is always there: make its fields optional instead
+
+  @route("/g")
+  @get
+  header(@header token: string): void; //! the framework cannot read header into the input: use the path, the query or the body
+
+  @route("/h/{x}")
+  @put
+  twice(@path x: int32, @body thing: Plain): void; //! two parts of the input are called x
+
+  @route("/i")
+  @get
+  absent(@path id?: Id): void; //! a part of the path is always there | a parameter stands for one part of the path and nothing more | i{id}: a parameter takes up a whole part of the path, and its name is letters and digits
+}
+
+@route("/answers")
+interface Answers {
+  @route("/a")
+  @get
+  unnamed(): Thing | Failure<404, "not_found">; //! give this failure a name, as in: model NotFound is Failure<404, "not_found">
+
+  @route("/b")
+  @get
+  two(): Plain | Thing; //! it answers with one thing when it succeeds
+
+  @route("/c")
+  @get
+  only(): NotFound; //! say what it answers when it succeeds: a model, a list, or void
+
+  @route("/d")
+  @get
+  bare(): int64; //! answer with a model or a list: a value on its own has no name and cannot grow
+}
+

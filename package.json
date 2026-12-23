@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Tools that turn contract.tsp into Odin and OpenAPI. Building and running an app does not need them.",
+  "workspaces": ["vow-tsp"],
+  "devDependencies": {
+    "@typespec/compiler": "1.19.0",
+    "@typespec/http": "1.19.0",
+    "@typespec/openapi3": "1.19.0"
+  }
+}

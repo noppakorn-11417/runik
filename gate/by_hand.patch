@@ -1,0 +1,16 @@
+An agent gives itself a right by editing the generated file.
+
+expect: contract FAILED, accepted WAITS
+shows: notes/contract.gen.odin: it changed since a human accepted it
+
+--- a/notes/contract.gen.odin
++++ b/notes/contract.gen.odin
+@@ -27,7 +27,7 @@
+ Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
+ Notes_Read_Caps :: struct {
+ 	now:   vow.Time,
+-	notes: vow.Cap(Note, {.Read}),
++	notes: vow.Cap(Note, {.Read, .Delete}),
+ }
+ Notes_Read_Request :: struct {
+ 	id: vow.Id,

@@ -61,7 +61,7 @@ wrong :: proc(r: ^Reader, what: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private)
 read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Union:
@@ -79,13 +79,53 @@ read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
 	token := r.tokens.curr_token
 	json.advance_token(&r.tokens)
 	text := token.text
-	if token.kind == .String {
+	#partial switch token.kind {
+	case .String:
 		if has_half_a_pair(text) {
 			return wrong(r, "not a text that can be stored")
 		}
 		text, _ = json.unquote_string(token, .JSON)
+	case .Float:
+		if _, wants_integer := runtime.type_info_base(type).variant.(^runtime.Type_Info_Integer); wants_integer {
+			if whole, is_whole := whole_number(text); is_whole {
+				token.kind, text = .Integer, whole
+			}
+		}
 	}
 	return read_scalar(r, token.kind, text, type, out)
+}
+
+// whole_number writes 5.0 as 5 and 12e1 as 120. JSON has one kind of number, so those are integers too,
+// and some clients send them. A number with a fraction is not.
+@(private = "file")
+whole_number :: proc(text: string) -> (whole: string, ok: bool) {
+	mantissa, _, power := strings.partition(text, "e")
+	if len(mantissa) == len(text) {
+		mantissa, _, power = strings.partition(text, "E")
+	}
+	before, _, fraction := strings.partition(mantissa, ".")
+	fraction = strings.trim_right(fraction, "0")
+	shift := 0
+	if power != "" {
+		shift = strconv.parse_int(strings.trim_prefix(power, "+"), 10) or_return
+	}
+	digits := fmt.aprintf("%s%s", strings.trim_prefix(before, "-"), fraction)
+	shift -= len(fraction)
+	if strings.trim_left(digits, "0") == "" {
+		return "0", true
+	}
+	if shift < 0 {
+		cut := len(digits) + shift
+		if cut < 1 || strings.trim_right(digits[cut:], "0") != "" {
+			return "", false
+		}
+		digits = digits[:cut]
+	} else {
+		// More zeros than any 64-bit number has are as good as endless ones.
+		digits = fmt.aprintf("%s%s", digits, strings.repeat("0", min(shift, 32)))
+	}
+	digits = strings.trim_left(digits, "0")
+	return fmt.aprintf("-%s", digits) if before[0] == '-' else digits, true
 }
 
 // has_half_a_pair finds a \ud83e without the \udd5a that completes the character. core puts U+FFFD there.
@@ -136,23 +176,22 @@ read_fields :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, out: rawptr, given
 // claim finds the field a name belongs to. Every field is given once.
 @(private)
 claim :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, name: string, given: []bool) -> (index: int, ok: bool) {
-	for i in 0 ..< int(t.field_count) {
-		if t.names[i] == name {
-			if given[i] {
-				return 0, wrong(r, "given twice")
-			}
-			given[i] = true
-			return i, true
-		}
+	index = field_named(t, name)
+	if index < 0 {
+		return 0, wrong(r, "unknown field")
 	}
-	return 0, wrong(r, "unknown field")
+	if given[index] {
+		return 0, wrong(r, "given twice")
+	}
+	given[index] = true
+	return index, true
 }
 
 @(private)
 nothing_missing :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, given: []bool) -> bool {
 	for is_given, i in given {
 		if !is_given && !is_maybe(t.types[i]) {
-			append(&r.path, t.names[i])
+			append(&r.path, json_name(t, i))
 			return wrong(r, "missing")
 		}
 	}
@@ -201,6 +240,8 @@ read_url_text :: proc(r: ^Reader, text: string, type: ^runtime.Type_Info, out: r
 		kind = .String
 	case:
 		switch {
+		case type.id == Time:
+			kind = .String
 		case text == "true":
 			kind = .True
 		case text == "false":
@@ -212,10 +253,16 @@ read_url_text :: proc(r: ^Reader, text: string, type: ^runtime.Type_Info, out: r
 	return read_scalar(r, kind, text, type, out)
 }
 
-// read_scalar stores one number, bool, text or enum. The machines this runs on are little-endian, so the
-// low bytes of a wide number are the narrow one.
+// read_scalar stores one number, bool, text, enum or time. The machines this runs on are little-endian,
+// so the low bytes of a wide number are the narrow one.
 @(private = "file")
 read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runtime.Type_Info, out: rawptr) -> bool {
+	if type.id == Time && kind == .String {
+		if (^Time)(out)^, r.problem = read_time(text); r.problem != "" {
+			return wrong(r, r.problem)
+		}
+		return true
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		if kind != .String {
@@ -246,7 +293,7 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 		return true
 
 	case ^runtime.Type_Info_Integer:
-		if kind != .Integer {
+		if kind != .Integer || type.id == Time {
 			break
 		}
 		// JSON has no leading zeros, and no 64-bit number has more than 20 digits.
@@ -284,7 +331,8 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 	return wrong(r, "wrong type")
 }
 
-// to_json writes a value. It fails only on a number JSON does not have: NaN and the infinities.
+// to_json writes a value. It fails only on what JSON does not have: NaN, the infinities, and a time past
+// the year 9999.
 @(private)
 to_json :: proc(value: any) -> (text: string, ok: bool) {
 	b := strings.builder_make(0, 256)
@@ -294,6 +342,11 @@ to_json :: proc(value: any) -> (text: string, ok: bool) {
 
 @(private = "file")
 write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) -> bool {
+	if type.id == Time {
+		text := time_text((^Time)(data)^) or_return
+		fmt.sbprintf(b, `"%s"`, text)
+		return true
+	}
 	value := any{data, type.id}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
@@ -338,7 +391,7 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 				continue
 			}
 			strings.write_string(b, `"` if is_first else `,"`)
-			strings.write_string(b, t.names[i])
+			strings.write_string(b, json_name(t, i))
 			strings.write_string(b, `":`)
 			write_json(b, field, t.types[i]) or_return
 			is_first = false
@@ -346,8 +399,7 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 		strings.write_byte(b, '}')
 		return true
 	}
-	// Floats, and the ids of Inputs.
-	text, err := json.marshal(value, {sort_maps_by_key = true})
+	text, err := json.marshal(value) // a float
 	strings.write_bytes(b, text)
 	return err == nil
 }

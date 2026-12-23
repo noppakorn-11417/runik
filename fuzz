@@ -1,0 +1,55 @@
+#!/bin/sh
+# Sends requests made from openapi.json to the app, good ones and bad ones, and checks that every answer
+# is one the contract allows. Then it replays the journal of that traffic, which has to give the same
+# answers. The app runs under AddressSanitizer, with an empty store of its own.
+#
+#   ./fuzz [app] [examples]     default notes, 200 for each operation
+#
+# Needs uv, which fetches Schemathesis: https://docs.astral.sh/uv
+set -eu
+cd "$(dirname "$0")"
+app=${1:-notes}
+examples=${2:-200}
+port=8097
+root=$PWD
+export ODIN_CLANG_PATH="$root/.odin/clang"
+command -v uvx >/dev/null || { echo "install uv first: https://docs.astral.sh/uv"; exit 1; }
+
+work=$(mktemp -d)
+server=
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
+if [ -f "$app/openapi.json" ]; then
+	cp "$app/openapi.json" "$work/"
+else
+	node_modules/.bin/tsp compile "$app/contract.tsp" --emit vow-tsp --option "vow-tsp.emitter-output-dir=$work" >/dev/null
+fi
+.odin/odin build "$app" -debug -sanitize:address -out:"$work/app"
+cd "$work"
+
+# The whole list of what is known to differ from the document, and accepted.
+cat >schemathesis.toml <<'END'
+[generation]
+# Postgres cannot store a zero character, so the framework refuses it in every text.
+allow-x00 = false
+
+[checks]
+# core:http/server itself answers 501, without a body, to a method it has never heard of, such as QUERY.
+unsupported_method.enabled = false
+not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
+END
+env -u DATABASE_URL ./app serve $port >server.log 2>&1 &
+server=$!
+until curl -s -o /dev/null -m 1 "127.0.0.1:$port/"; do
+	kill -0 "$server" 2>/dev/null || { cat server.log; exit 1; }
+	sleep 0.1
+done
+
+result=0
+uvx schemathesis@4.36.5 run openapi.json --url "http://127.0.0.1:$port" --max-examples "$examples" --no-color || result=1
+kill -TERM "$server" # a shell without job control has its children ignore INT
+wait "$server" || { result=1; cat server.log; }
+server=
+echo "replaying $(wc -l <journal.tsv | tr -d ' ') turns"
+./app replay journal.tsv || result=1
+[ $result = 0 ] || cp journal.tsv "$root/build/fuzz_journal.tsv"
+exit $result

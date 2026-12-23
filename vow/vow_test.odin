@@ -5,126 +5,170 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
-// The feature under test. `Tag` rows sit inside `Item` rows, so copies have to be deep.
+// The app under test. `Tag` rows sit inside `Item` rows, so copies have to be deep.
 @(private = "file")
-Item :: struct {id: Id, name: string, tags: []Tag}
+Item :: struct {id: Id, name: string, tags: []Tag, due: Maybe(Time), size_class: Size `json:"sizeClass"`}
 @(private = "file")
 Tag :: struct {text: string}
 @(private = "file")
-New_Item :: struct {name: string `rule:"required max=5"`, tags: Maybe([]Tag), size: Maybe(int) `rule:"max=10"`}
-@(private = "file")
-Item_Ref :: struct {id: Id}
-@(private = "file")
-Order :: enum {newest, oldest}
-@(private = "file")
-Page :: struct {from: int, on: Maybe(bool), q: Maybe(string), order: Maybe(Order)}
+Size :: enum {small, large}
 
 @(private = "file")
-add_item :: proc(item: New_Item, fresh: Fresh(Item)) -> (Item, Put(Item)) {
-	added := Item{fresh.id, item.name, item.tags.? or_else nil}
-	return added, {added}
+Gone :: distinct Failure(410)
+@(private = "file")
+Bad_Luck :: distinct Failure(400)
+@(private = "file")
+Item_Error :: union {Gone, Bad_Luck}
+
+@(private = "file")
+None :: struct {now: Time}
+@(private = "file")
+Reads :: struct {now: Time, items: Cap(Item, {.Read})}
+@(private = "file")
+Writes :: struct {now: Time, items: Cap(Item, {.Read, .Create, .Update, .Delete})}
+
+@(private = "file")
+New_Item :: struct {name: string `rule:"min=1 max=5"`, tags: Maybe([]Tag), due: Maybe(Time), size_class: Maybe(Size) `json:"sizeClass"`}
+@(private = "file")
+Ref :: struct {id: Id}
+@(private = "file")
+Page :: struct {after: Maybe(Id), limit: Maybe(i32), newest: Maybe(bool), name: Maybe(string)}
+@(private = "file")
+Search :: struct {from: int, on: Maybe(bool), q: Maybe(string), size: Maybe(Size), since: Maybe(Time)}
+
+@(private = "file")
+add_item :: proc(caps: ^Writes, input: New_Item) -> Item {
+	return create(&caps.items, Item{name = input.name, tags = input.tags.? or_else nil, due = input.due, size_class = input.size_class.? or_else .small})
 }
 
 @(private = "file")
-get_item :: proc(items: Table(Item), ref: Item_Ref) -> (Item, union {Not_Found}) {
-	item, found := get(items, ref.id)
+get_item :: proc(caps: ^Reads, input: Ref) -> (Item, Item_Error) {
+	item, found := read(&caps.items, input.id)
 	if !found {
-		return {}, Not_Found("gone")
+		return {}, Gone{"gone"}
 	}
 	return item, nil
 }
 
 @(private = "file")
-list_items :: proc(items: Table(Item)) -> []Item {
-	return all(items)
-}
-
-@(private = "file")
-drop_item :: proc(ref: Item_Ref) -> Del(Item) {
-	return {ref.id}
-}
-
-// Effects in a slice: none, one or more.
-@(private = "file")
-rename_all :: proc(items: Table(Item), to: New_Item) -> ([]Put(Item), []Del(Item)) {
-	renamed: [dynamic]Put(Item)
-	dropped: [dynamic]Del(Item)
-	for item in all(items) {
-		if item.name == to.name {
-			append(&dropped, Del(Item){item.id})
-		} else {
-			append(&renamed, Put(Item){{item.id, to.name, item.tags}})
-		}
+list_items :: proc(caps: ^Reads, page: Page) -> []Item {
+	after, limit, newest := page.after.? or_else 0, int(page.limit.? or_else 100), page.newest.? or_else false
+	if name, by_name := page.name.?; by_name {
+		return find(&caps.items, "name", name, after = after, limit = limit, newest = newest)
 	}
-	return renamed[:], dropped[:]
+	return find(&caps.items, after = after, limit = limit, newest = newest)
 }
 
-// Writes to everything it reads, which must not reach the store.
 @(private = "file")
-scribble :: proc(items: Table(Item)) -> int {
-	for &item in all(items) {
+drop_item :: proc(caps: ^Writes, input: Ref) {
+	drop(&caps.items, input.id)
+}
+
+// Everything a turn can write, read back in the same turn.
+@(private = "file")
+juggle :: proc(caps: ^Writes) -> [][]Item {
+	views: [dynamic][]Item
+	first := create(&caps.items, Item{name = "one"})
+	second := create(&caps.items, Item{name = "two"})
+	append(&views, find(&caps.items))
+	second.name = "deux"
+	update(&caps.items, second)
+	drop(&caps.items, first.id)
+	drop(&caps.items, first.id)
+	append(&views, find(&caps.items, newest = true))
+	append(&views, find(&caps.items, "name", "deux"))
+	third := create(&caps.items, Item{name = "three"})
+	drop(&caps.items, third.id)
+	append(&views, find(&caps.items, after = second.id))
+	return views[:]
+}
+
+// Changes everything it reads and wrote, which must not reach the store.
+@(private = "file")
+scribble :: proc(caps: ^Writes) {
+	for &item in find(&caps.items) {
 		item.name = "changed"
 		for &tag in item.tags {
 			tag.text = "changed"
 		}
 	}
-	return 1
+	tags := make([]Tag, 1)
+	tags[0].text = "kept"
+	create(&caps.items, Item{name = "own", tags = tags})
+	tags[0].text = "changed"
+}
+
+// Writes and fails in the same breath: the failure has to win.
+@(private = "file")
+write_and_fail :: proc(caps: ^Writes) -> Item_Error {
+	create(&caps.items, Item{name = "half"})
+	return Bad_Luck{"no"}
 }
 
 @(private = "file")
-echo_page :: proc(page: Page) -> Page {
-	return page
-}
-
-// Puts a row and refuses in the same breath: the refusal has to win.
-@(private = "file")
-put_and_refuse :: proc(fresh: Fresh(Item)) -> (Put(Item), union {Conflict}) {
-	return {{id = fresh.id, name = "half"}}, Conflict("no")
+update_missing :: proc(caps: ^Writes) {
+	update(&caps.items, Item{id = 99, name = "lost"})
+	create(&caps.items, Item{name = "after"})
 }
 
 @(private = "file")
-put_without_id :: proc() -> Put(Item) {
-	return {{name = "lost"}}
+Far_Away :: struct {ratio: f64, at: Time}
+@(private = "file")
+beyond_json :: proc(caps: ^None, input: Ref) -> Far_Away {
+	zero := 0.0
+	return {1, 1 << 62} if input.id == 1 else {zero / zero, 0}
 }
 
 // The compiler does not warn about this one: the literal ends up in memory from make.
 @(private = "file")
-dangling :: proc() -> []Item {
+dangling :: proc(caps: ^None) -> []Item {
 	items := make([]Item, 1)
 	items[0].tags = {{"on the stack"}}
 	return items
 }
 
 @(private = "file")
-fixed :: proc() -> string {
+echo_search :: proc(caps: ^None, input: Search) -> Search {
+	return input
+}
+
+@(private = "file")
+fixed :: proc(caps: ^None) -> string {
 	return "fixed"
 }
 
 @(private = "file")
-test_routes :: proc() -> [11]Route {
-	return {
-		route("POST /items", add_item),
-		route("GET /items/:id", get_item),
-		route("GET /items", list_items),
-		route("DELETE /items/:id", drop_item),
-		route("GET /scribble", scribble),
-		route("GET /page/:from", echo_page),
-		route("GET /page/fixed", fixed),
-		route("POST /half", put_and_refuse),
-		route("POST /lost", put_without_id),
-		route("GET /dangling", dangling),
-		route("POST /rename", rename_all),
-	}
+what_time :: proc(caps: ^None) -> Time {
+	return caps.now
+}
+
+@(private = "file")
+test_contract :: proc(app: ^App) {
+	table(app, "items", Item)
+	route(app, "POST /items", type_of(add_item), add_item)
+	route(app, "GET /items/:id", type_of(get_item), get_item)
+	route(app, "GET /items", type_of(list_items), list_items)
+	route(app, "DELETE /items/:id", type_of(drop_item), drop_item)
+	route(app, "POST /juggle", type_of(juggle), juggle)
+	route(app, "POST /scribble", type_of(scribble), scribble)
+	route(app, "POST /half", type_of(write_and_fail), write_and_fail)
+	route(app, "POST /missing", type_of(update_missing), update_missing)
+	route(app, "GET /beyond/:id", type_of(beyond_json), beyond_json)
+	route(app, "GET /dangling", type_of(dangling), dangling)
+	route(app, "GET /search/:from", type_of(echo_search), echo_search)
+	route(app, "GET /search/fixed", type_of(fixed), fixed)
+	route(app, "GET /now", type_of(what_time), what_time)
 }
 
 // Under AddressSanitizer the store allocates piece by piece, so a bad copy cannot hide in a pool.
 @(private = "file")
-expect_open :: proc(t: ^testing.T, app: ^App, routes: []Route, path := "", loc := #caller_location) {
+expect_open :: proc(t: ^testing.T, app: ^App, path := "", contract := test_contract, loc := #caller_location) {
 	when SANITIZED {
 		context.allocator = store_allocator()
 	}
-	testing.expect_value(t, open(app, routes, path), "", loc)
+	testing.expect_value(t, open(app, contract, path), "", loc)
 }
 
 // The memory of each turn is gone before the next one starts.
@@ -157,63 +201,64 @@ dump_of :: proc(app: ^App) -> string {
 @(test)
 requests_are_put_together_and_checked :: proc(t: ^testing.T) {
 	app: App
-	routes := test_routes()
-	expect_open(t, &app, routes[:])
+	expect_open(t, &app)
 	defer close(&app)
 
 	// text of the URL becomes the type of its field
-	expect_call(t, &app, `GET /page/3?on=true&q=a+b%26c`, 200, `{"from":3,"on":true,"q":"a b&c"}`)
-	expect_call(t, &app, `GET /page/-3?q=12&order=oldest&`, 200, `{"from":-3,"q":"12","order":"oldest"}`)
-	expect_call(t, &app, `GET /page/3?order=loudest`, 400, `{"error":"Invalid","message":"order: not one of newest, oldest"}`)
+	expect_call(t, &app, `GET /search/3?on=true&q=a+b%26c&since=2026-12-23T16:00:00%2b07:00`, 200, `{"from":3,"on":true,"q":"a b&c","since":"2026-12-23T09:00:00.000Z"}`)
+	expect_call(t, &app, `GET /search/-3?q=12&size=large&`, 200, `{"from":-3,"q":"12","size":"large"}`)
+	expect_call(t, &app, `GET /search/3?size=huge`, 400, `{"error":"invalid","message":"size: not one of small, large"}`)
 	// a fixed segment beats a parameter, whatever the order of the routes
-	expect_call(t, &app, `GET /page/fixed`, 200, `"fixed"`)
+	expect_call(t, &app, `GET /search/fixed`, 200, `"fixed"`)
 
 	for text in ([]string{"x", "", "3.0", "3x", "03", "+3", "0x3", "1e2", "true", "%203"}) {
 		if text != "" {
-			expect_call(t, &app, fmt.tprintf("GET /page/%s", text), 400, `{"error":"Invalid","message":"from: wrong type"}`)
+			expect_call(t, &app, fmt.tprintf("GET /search/%s", text), 400, `{"error":"invalid","message":"from: wrong type"}`)
 		}
-		expect_call(t, &app, fmt.tprintf("GET /page/3?on=%s", text if text != "true" else "True"), 400, `{"error":"Invalid","message":"on: wrong type"}`)
+		expect_call(t, &app, fmt.tprintf("GET /search/3?on=%s", text if text != "true" else "True"), 400, `{"error":"invalid","message":"on: wrong type"}`)
 	}
-	expect_call(t, &app, `GET /page/3?other=1`, 400, `{"error":"Invalid","message":"other: unknown field"}`)
-	expect_call(t, &app, `GET /page/3?q=%zz`, 400, `{"error":"Invalid","message":"the URL is not valid percent-encoding"}`)
-	expect_call(t, &app, `GET /page/3?q=%ff`, 400, `{"error":"Invalid","message":"q: not a text that can be stored"}`)
+	expect_call(t, &app, `GET /search/3?other=1`, 400, `{"error":"invalid","message":"other: unknown field"}`)
+	expect_call(t, &app, `GET /search/3?q=%zz`, 400, `{"error":"invalid","message":"the URL is not valid percent-encoding"}`)
+	expect_call(t, &app, `GET /search/3?q=%ff`, 400, `{"error":"invalid","message":"q: not a text that can be stored"}`)
 
 	// one place for every field
-	expect_call(t, &app, `GET /page/3?from=3`, 400, `{"error":"Invalid","message":"from: given twice"}`)
-	expect_call(t, &app, `GET /page/3?q=a&q=a`, 400, `{"error":"Invalid","message":"q: given twice"}`)
-	expect_call(t, &app, `GET /page/3 {"q":"a"}`, 400, `{"error":"Invalid","message":"this route takes no body"}`)
-	expect_call(t, &app, `POST /items?name=a`, 400, `{"error":"Invalid","message":"this route takes no query"}`)
-	expect_call(t, &app, `POST /lost {"a":1}`, 400, `{"error":"Invalid","message":"a: unknown field"}`)
+	expect_call(t, &app, `GET /search/3?from=3`, 400, `{"error":"invalid","message":"from: given twice"}`)
+	expect_call(t, &app, `GET /search/3?q=a&q=a`, 400, `{"error":"invalid","message":"q: given twice"}`)
+	expect_call(t, &app, `GET /search/3 {"q":"a"}`, 400, `{"error":"invalid","message":"this route takes no body"}`)
+	expect_call(t, &app, `POST /items?name=a`, 400, `{"error":"invalid","message":"this route takes no query"}`)
+	expect_call(t, &app, `POST /half {"a":1}`, 400, `{"error":"invalid","message":"a: unknown field"}`)
 
-	expect_call(t, &app, `POST /items`, 400, `{"error":"Invalid","message":"name: missing"}`)
-	expect_call(t, &app, `POST /items {"name":""}`, 400, `{"error":"Invalid","message":"name: required"}`)
-	expect_call(t, &app, `POST /items {"name":"ไข่ดาว"}`, 400, `{"error":"Invalid","message":"name: max=5"}`)
-	expect_call(t, &app, `POST /items {"name":"ไข่ดา"}`, 200, `{"id":1,"name":"ไข่ดา","tags":[]}`)
-	expect_call(t, &app, `POST /items {"name":"a","size":11}`, 400, `{"error":"Invalid","message":"size: max=10"}`)
+	expect_call(t, &app, `POST /items`, 400, `{"error":"invalid","message":"name: missing"}`)
+	expect_call(t, &app, `POST /items {"name":""}`, 400, `{"error":"invalid","message":"name: min=1"}`)
+	expect_call(t, &app, `POST /items {"name":"ไข่ดาว"}`, 400, `{"error":"invalid","message":"name: max=5"}`)
+	expect_call(t, &app, `POST /items {"name":"a","size_class":"large"}`, 400, `{"error":"invalid","message":"size_class: unknown field"}`)
+	expect_call(t, &app, `POST /items {"name":"ไข่ดา","sizeClass":"large"}`, 200, `{"id":1,"name":"ไข่ดา","tags":[],"sizeClass":"large"}`)
 	for body in ([]string{`[1]`, `{"name":"a"`, `{"name":"a"} x`, `{"name":"a",}`, `{name:"a"}`, `"a"`, "\xff"}) {
-		expect_call(t, &app, fmt.tprintf("POST /items %s", body), 400, `{"error":"Invalid","message":"the body is not a JSON object"}`)
+		expect_call(t, &app, fmt.tprintf("POST /items %s", body), 400, `{"error":"invalid","message":"the body is not a JSON object"}`)
 	}
 
-	expect_call(t, &app, `GET /nowhere`, 404, `{"error":"Not_Found","message":"no such route"}`)
-	expect_call(t, &app, `GET /items/`, 404, `{"error":"Not_Found","message":"no such route"}`)
-	expect_call(t, &app, `PUT /items`, 405, `{"error":"Method_Not_Allowed","message":"PUT"}`)
+	expect_call(t, &app, `GET /nowhere`, 404, `{"error":"not_found","message":"no such route"}`)
+	expect_call(t, &app, `GET /items/`, 404, `{"error":"not_found","message":"no such route"}`)
+	expect_call(t, &app, `PUT /items`, 405, `{"error":"method_not_allowed","message":"PUT"}`)
+	context.allocator = context.temp_allocator
+	out, _ := call(&app, "PUT", "/items/1", "")
+	testing.expect_value(t, out.allow, "GET, DELETE")
 }
 
 @(test)
 a_number_is_never_another_number :: proc(t: ^testing.T) {
 	app: App
-	routes := test_routes()
-	expect_open(t, &app, routes[:])
+	expect_open(t, &app)
 	defer close(&app)
-	expect_call(t, &app, `POST /items {"name":"first"}`, 200, `{"id":1,"name":"first","tags":[]}`)
+	expect_call(t, &app, `POST /items {"name":"first"}`, 200, `{"id":1,"name":"first","tags":[],"sizeClass":"small"}`)
 
 	// 1 more than 2^64 and 2^128, which would come out as row 1 if the number wrapped
 	for id in ([]string{"18446744073709551617", "340282366920938463463374607431768211457", "-18446744073709551615"}) {
-		expect_call(t, &app, fmt.tprintf("GET /items/%s", id), 400, `{"error":"Invalid","message":"id: out of range"}`)
-		expect_call(t, &app, fmt.tprintf("DELETE /items/%s", id), 400, `{"error":"Invalid","message":"id: out of range"}`)
+		expect_call(t, &app, fmt.tprintf("GET /items/%s", id), 400, `{"error":"invalid","message":"id: out of range"}`)
+		expect_call(t, &app, fmt.tprintf("DELETE /items/%s", id), 400, `{"error":"invalid","message":"id: out of range"}`)
 	}
-	expect_call(t, &app, `GET /items/9223372036854775807`, 404, `{"error":"Not_Found","message":"gone"}`)
-	expect_call(t, &app, `GET /items`, 200, `[{"id":1,"name":"first","tags":[]}]`)
+	expect_call(t, &app, `GET /items/9223372036854775807`, 410, `{"error":"gone","message":"gone"}`)
+	expect_call(t, &app, `GET /items`, 200, `[{"id":1,"name":"first","tags":[],"sizeClass":"small"}]`)
 }
 
 @(private = "file")
@@ -231,19 +276,21 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 		ratio:  f64,
 		on:     bool,
 		text:   string,
-		order:  Order,
+		size:   Size,
 		tags:   []Tag,
 		none:   []int,
 		note:   Maybe(string),
 		absent: Maybe(string),
+		at:     Time,
 	}
-	SAME :: `{"small":-2147483648,"large":9223372036854775807,"least":-9223372036854775808,"byte":255,"ratio":0.1,"on":true,"text":"ไข่ 🥚 \"\\\n\u200b","order":"oldest","tags":[{"text":"a"},{"text":""}],"none":[],"note":""}`
+	SAME :: `{"small":-2147483648,"large":9223372036854775807,"least":-9223372036854775808,"byte":255,"ratio":0.1,"on":true,"text":"ไข่ 🥚 \"\\\n\u200b","size":"large","tags":[{"text":"a"},{"text":""}],"none":[],"note":"","at":"0001-01-01T00:00:00.000Z"}`
 	value, problem := from_json(SAME, type_info_of(Everything))
 	testing.expect_value(t, problem, "")
 	text, ok := to_json({value, typeid_of(Everything)})
 	testing.expect(t, ok)
 	testing.expect_value(t, text, SAME)
 
+	NO_TIME :: "v: not a time such as 2026-12-23T09:00:00Z, with at most 6 digits after the second"
 	cases := []struct {
 		type:          typeid,
 		text, problem: string,
@@ -259,7 +306,11 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 		{One(f32), `{"v":-1e39}`, "v: out of range"},
 		{One(i32), `{"v":"3"}`, "v: wrong type"},
 		{One(i32), `{"v":5.5}`, "v: wrong type"},
-		{One(i32), `{"v":5.0}`, "v: wrong type"},
+		{One(i32), `{"v":5e-1}`, "v: wrong type"},
+		{One(i32), `{"v":1.25e1}`, "v: wrong type"},
+		{One(i32), `{"v":2147483648.0}`, "v: out of range"},
+		{One(i64), `{"v":1e400}`, "v: out of range"},
+		{One(i64), `{"v":1e99999999999999999999}`, "v: wrong type"},
 		{One(i32), `{"v":true}`, "v: wrong type"},
 		{One(i32), `{"v":null}`, "v: wrong type"},
 		{One(f64), `{"v":"0.5"}`, "v: wrong type"},
@@ -268,8 +319,12 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 		{One(string), `{"v":3}`, "v: wrong type"},
 		{One(string), `{"v":null}`, "v: wrong type"},
 		{One(string), `{"v":"a\u0000"}`, "v: not a text that can be stored"},
-		{One(Order), `{"v":1}`, "v: wrong type"},
-		{One(Order), `{"v":"Oldest"}`, "v: not one of newest, oldest"},
+		{One(string), `{"v":"\ud83e"}`, "v: not a text that can be stored"},
+		{One(string), `{"v":"\ud83ex\udd5a"}`, "v: not a text that can be stored"},
+		{One(string), `{"v":"\udd5a\ud83e"}`, "v: not a text that can be stored"},
+		{One(string), `{"v":"\\ud83e \ud83e\udd5a \ufffd"}`, ""},
+		{One(Size), `{"v":1}`, "v: wrong type"},
+		{One(Size), `{"v":"Large"}`, "v: not one of small, large"},
 		{One(Maybe(i32)), `{"v":null}`, "v: wrong type"},
 		{One([]Tag), `{"v":{}}`, "v: wrong type"},
 		{One([]Tag), `{"v":[null]}`, "v.0: wrong type"},
@@ -281,15 +336,61 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 		{One(int), ``, "not valid JSON"},
 		{One(int), `{"v":01}`, "not valid JSON"},
 		{One(string), "{\"v\":\"\xff\"}", "not valid JSON"},
-		{One(string), `{"v":"\ud83e"}`, "v: not a text that can be stored"},
-		{One(string), `{"v":"\ud83ex\udd5a"}`, "v: not a text that can be stored"},
-		{One(string), `{"v":"\udd5a\ud83e"}`, "v: not a text that can be stored"},
-		{One(string), `{"v":"\\ud83e \ud83e\udd5a \ufffd"}`, ""},
+		{One(Time), `{"v":1798016400}`, "v: wrong type"},
+		{One(Time), `{"v":"2026-12-23"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23T09:00:00"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23 09:00:00Z"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23T09:00:00.Z"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23T09:00:00.1234567Z"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23T09:00:00+7"}`, NO_TIME},
+		{One(Time), `{"v":"2026-12-23T09:00:00Zz"}`, NO_TIME},
+		{One(Time), `{"v":"2026-02-29T00:00:00Z"}`, "v: no such time"},
+		{One(Time), `{"v":"2026-12-23T24:00:00Z"}`, "v: no such time"},
+		{One(Time), `{"v":"0001-01-01T00:00:00+00:01"}`, "v: no such time"},
 	}
 	for c in cases {
 		_, problem = from_json(c.text, type_info_of(c.type))
 		testing.expectf(t, problem == c.problem, "%v %s: expected %q, got %q", c.type, c.text, c.problem, problem)
 	}
+
+	// JSON has one kind of number, so these are integers.
+	wholes := [][2]string {
+		{"5.0", "5"},
+		{"-5.00", "-5"},
+		{"1e2", "100"},
+		{"1.50E+1", "15"},
+		{"1200e-2", "12"},
+		{"0.0", "0"},
+		{"-0.0e5", "0"},
+		{"0e-9", "0"},
+		{"0.5e1", "5"},
+		{"9.223372036854775807e18", "9223372036854775807"},
+	}
+	for pair in wholes {
+		number, number_problem := from_json(fmt.tprintf(`{{"v":%s}}`, pair[0]), type_info_of(One(i64)))
+		again, _ := to_json({number, typeid_of(One(i64))})
+		testing.expectf(t, number_problem == "" && again == fmt.tprintf(`{{"v":%s}}`, pair[1]), "%s came back as %s %s", pair[0], again, number_problem)
+	}
+
+	times := [][2]string {
+		{"2026-12-23T09:00:00Z", "2026-12-23T09:00:00.000Z"},
+		{"2026-12-23T09:00:00.5Z", "2026-12-23T09:00:00.500Z"},
+		{"2026-12-23T09:00:00.125z", "2026-12-23T09:00:00.125Z"},
+		{"2026-12-23t09:00:00.123456000Z", "2026-12-23T09:00:00.123456Z"},
+		{"2026-12-23T09:00:00.000001Z", "2026-12-23T09:00:00.000001Z"},
+		{"2026-12-24T01:30:00+16:30", "2026-12-23T09:00:00.000Z"},
+		{"2026-12-22T23:00:00.1-10:00", "2026-12-23T09:00:00.100Z"},
+		{"1969-12-31T23:59:59.999999Z", "1969-12-31T23:59:59.999999Z"},
+		{"2024-02-29T23:59:59Z", "2024-02-29T23:59:59.000Z"},
+		{"9999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999Z"},
+	}
+	for pair in times {
+		moment, time_problem := read_time(pair[0])
+		again, _ := time_text(moment)
+		testing.expectf(t, time_problem == "" && again == pair[1], "%s came back as %s %s", pair[0], again, time_problem)
+	}
+	epoch, _ := read_time("2026-12-23T09:00:00Z")
+	testing.expect_value(t, i64(epoch), 1798016400000000)
 
 	zero := 0.0
 	for number in ([]f64{zero / zero, 1 / zero, -1 / zero}) {
@@ -299,82 +400,136 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 }
 
 @(test)
-only_effects_change_state :: proc(t: ^testing.T) {
+a_turn_sees_its_own_writes :: proc(t: ^testing.T) {
 	app: App
-	routes := test_routes()
-	expect_open(t, &app, routes[:])
+	expect_open(t, &app)
 	defer close(&app)
+	expect_call(t, &app, `POST /items {"name":"zero"}`, 200, `{"id":1,"name":"zero","tags":[],"sizeClass":"small"}`)
 
-	expect_call(t, &app, `POST /items {"name":"a","tags":[{"text":"x"}]}`, 200, `{"id":1,"name":"a","tags":[{"text":"x"}]}`)
-	expect_call(t, &app, `GET /scribble`, 200, `1`)
-	expect_call(t, &app, `GET /items/1`, 200, `{"id":1,"name":"a","tags":[{"text":"x"}]}`)
-
-	before := dump_of(&app)
-	expect_call(t, &app, `POST /lost`, 500, `{"error":"Fault","message":"the handler failed"}`)
-	testing.expect_value(t, dump_of(&app), before)
-
-	// A refused turn leaves no row, but the id it was given is spent.
-	expect_call(t, &app, `POST /half`, 409, `{"error":"Conflict","message":"no"}`)
-	expect_call(t, &app, `GET /items`, 200, `[{"id":1,"name":"a","tags":[{"text":"x"}]}]`)
-	expect_call(t, &app, `POST /items {"name":"b"}`, 200, `{"id":3,"name":"b","tags":[]}`)
-
-	expect_call(t, &app, `DELETE /items/1`, 204, ``)
-	expect_call(t, &app, `DELETE /items/1`, 204, ``)
-	expect_call(t, &app, `GET /items/1`, 404, `{"error":"Not_Found","message":"gone"}`)
-
-	expect_call(t, &app, `POST /items {"name":"c","tags":[{"text":"y"}]}`, 200, `{"id":4,"name":"c","tags":[{"text":"y"}]}`)
-	expect_call(t, &app, `POST /rename {"name":"b"}`, 204, ``)
-	expect_call(t, &app, `GET /items`, 200, `[{"id":4,"name":"b","tags":[{"text":"y"}]}]`)
-	expect_call(t, &app, `POST /rename {"name":"b"}`, 204, ``)
-	before = dump_of(&app)
-	expect_call(t, &app, `POST /rename {"name":"b"}`, 204, ``)
-	testing.expect_value(t, dump_of(&app), before)
+	ROW :: `{{"id":%d,"name":"%s","tags":[],"sizeClass":"small"}}`
+	zero, one, two, deux := fmt.tprintf(ROW, 1, "zero"), fmt.tprintf(ROW, 2, "one"), fmt.tprintf(ROW, 3, "two"), fmt.tprintf(ROW, 3, "deux")
+	expect_call(t, &app, `POST /juggle`, 200, fmt.tprintf(`[[%s,%s,%s],[%s,%s],[%s],[]]`, zero, one, two, deux, zero, deux))
+	expect_call(t, &app, `GET /items`, 200, fmt.tprintf(`[%s,%s]`, zero, deux))
+	// Rows 2 and 4 came and went inside the turn. Their ids are spent all the same.
+	expect_call(t, &app, `POST /items {"name":"five"}`, 200, fmt.tprintf(ROW, 5, "five"))
 }
 
 @(test)
-results_cannot_point_into_the_handlers_stack :: proc(t: ^testing.T) {
+pages_go_both_ways :: proc(t: ^testing.T) {
 	app: App
-	routes := test_routes()
-	expect_open(t, &app, routes[:])
+	expect_open(t, &app)
 	defer close(&app)
-	expect_call(t, &app, `GET /dangling`, 500, `{"error":"Fault","message":"the handler failed"}`)
+	names := [6]string{"a", "b", "a", "c", "a", "b"}
+	for name in names {
+		context.allocator = context.temp_allocator
+		call(&app, "POST", "/items", fmt.tprintf(`{{"name":"%s"}}`, name))
+	}
+	context.allocator = context.temp_allocator
+	call(&app, "DELETE", "/items/3", "")
+
+	cases := [][2]string {
+		{"", "1 2 4 5 6"},
+		{"?limit=2", "1 2"},
+		{"?limit=2&after=2", "4 5"},
+		{"?after=3", "4 5 6"}, // row 3 is gone, the page after it is not
+		{"?after=6", ""},
+		{"?limit=0", ""},
+		{"?limit=-1", ""},
+		{"?newest=true", "6 5 4 2 1"},
+		{"?newest=true&limit=2", "6 5"},
+		{"?newest=true&limit=2&after=5", "4 2"},
+		{"?newest=true&after=3", "2 1"},
+		{"?newest=true&after=1", ""},
+		{"?name=a", "1 5"},
+		{"?name=b&newest=true", "6 2"},
+		{"?name=b&newest=true&after=6", "2"},
+		{"?name=a&limit=1&after=1", "5"},
+		{"?name=x", ""},
+	}
+	for c in cases {
+		out, _ := call(&app, "GET", fmt.tprintf("/items%s", c[0]), "")
+		ids: [dynamic]string
+		for part, i in strings.split(out.response, `{"id":`) {
+			if i > 0 {
+				append(&ids, part[:strings.index_byte(part, ',')])
+			}
+		}
+		testing.expectf(t, strings.join(ids[:], " ") == c[1], "%s: expected %s, got %v", c[0], c[1], ids)
+	}
+}
+
+@(test)
+a_failed_turn_leaves_nothing :: proc(t: ^testing.T) {
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+	expect_call(t, &app, `POST /items {"name":"a","tags":[{"text":"x"}],"due":"2027-01-01T00:00:00Z"}`, 200, `{"id":1,"name":"a","tags":[{"text":"x"}],"due":"2027-01-01T00:00:00.000Z","sizeClass":"small"}`)
+
+	before := dump_of(&app)
+	expect_call(t, &app, `POST /half`, 400, `{"error":"bad_luck","message":"no"}`)
+	expect_call(t, &app, `POST /missing`, 500, `{"error":"fault","message":"the handler failed"}`)
+	expect_call(t, &app, `GET /dangling`, 500, `{"error":"fault","message":"the handler failed"}`)
+	expect_call(t, &app, `GET /beyond/1`, 500, `{"error":"fault","message":"the handler failed"}`)
+	expect_call(t, &app, `GET /beyond/2`, 500, `{"error":"fault","message":"the handler failed"}`)
+	testing.expect_value(t, dump_of(&app), before)
+
+	// What a handler does to its copies, before or after it wrote them, stays with the handler.
+	expect_call(t, &app, `POST /scribble`, 204, ``)
+	expect_call(t, &app, `GET /items`, 200, `[{"id":1,"name":"a","tags":[{"text":"x"}],"due":"2027-01-01T00:00:00.000Z","sizeClass":"small"},{"id":2,"name":"own","tags":[{"text":"kept"}],"sizeClass":"small"}]`)
+
+	expect_call(t, &app, `DELETE /items/1`, 204, ``)
+	expect_call(t, &app, `DELETE /items/1`, 204, ``)
+	expect_call(t, &app, `GET /items/1`, 410, `{"error":"gone","message":"gone"}`)
+}
+
+@(test)
+the_time_is_the_time_of_the_turn :: proc(t: ^testing.T) {
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+	context.allocator = context.temp_allocator
+	before := time_now()
+	out, _ := call(&app, "GET", "/now", "")
+	now, problem := read_time(strings.trim(out.response, `"`))
+	testing.expect_value(t, problem, "")
+	testing.expectf(t, before <= now && now <= time_now(), "%v is not between %v and now", now, before)
 }
 
 @(test)
 journal_restores_the_state :: proc(t: ^testing.T) {
 	path := temp_path("restore")
 	defer os.remove(path)
-	routes := test_routes()
 
 	first: App
-	expect_open(t, &first, routes[:], path)
-	expect_call(t, &first, `POST /items {"name":"a","tags":[{"text":"tab\tand\nline"}]}`, 200, `{"id":1,"name":"a","tags":[{"text":"tab\tand\nline"}]}`)
-	expect_call(t, &first, `POST /items {"name":"b"}`, 200, `{"id":2,"name":"b","tags":[]}`)
-	expect_call(t, &first, `POST /half`, 409, `{"error":"Conflict","message":"no"}`)
-	expect_call(t, &first, `DELETE /items/2`, 204, ``)
+	expect_open(t, &first, path)
+	expect_call(t, &first, `POST /items {"name":"a","tags":[{"text":"tab\tand\nline"}],"due":"2027-01-01T00:00:00.123456Z","sizeClass":"large"}`, 200, `{"id":1,"name":"a","tags":[{"text":"tab\tand\nline"}],"due":"2027-01-01T00:00:00.123456Z","sizeClass":"large"}`)
+	expect_call(t, &first, `POST /juggle`, 200, `[[{"id":1,"name":"a","tags":[{"text":"tab\tand\nline"}],"due":"2027-01-01T00:00:00.123456Z","sizeClass":"large"},{"id":2,"name":"one","tags":[],"sizeClass":"small"},{"id":3,"name":"two","tags":[],"sizeClass":"small"}],[{"id":3,"name":"deux","tags":[],"sizeClass":"small"},{"id":1,"name":"a","tags":[{"text":"tab\tand\nline"}],"due":"2027-01-01T00:00:00.123456Z","sizeClass":"large"}],[{"id":3,"name":"deux","tags":[],"sizeClass":"small"}],[]]`)
+	expect_call(t, &first, `POST /half`, 400, `{"error":"bad_luck","message":"no"}`)
+	expect_call(t, &first, `DELETE /items/3`, 204, ``)
 	state := dump_of(&first)
 	close(&first)
 
 	// A machine crash leaves half a line. It must go, or the next line would join it.
 	file, _ := os.open(path, {.Write, .Append})
-	os.write_string(file, "POST /items\t{\"na")
+	os.write_string(file, "2026-12-23T09:00:00Z\t-\tPOST /items\t{\"na")
 	os.close(file)
 
 	// Restoring needs the tables, not the handlers that wrote the journal.
-	readers := routes[1:4]
 	second: App
-	expect_open(t, &second, readers, path)
+	expect_open(t, &second, path, proc(app: ^App) {
+		table(app, "items", Item)
+	})
 	testing.expect_value(t, dump_of(&second), state)
 	close(&second)
 
 	third: App
-	expect_open(t, &third, routes[:], path)
-	expect_call(t, &third, `POST /items {"name":"c"}`, 200, `{"id":4,"name":"c","tags":[]}`)
+	expect_open(t, &third, path)
+	expect_call(t, &third, `POST /items {"name":"c"}`, 200, `{"id":5,"name":"c","tags":[],"sizeClass":"small"}`)
 	state = dump_of(&third)
 	close(&third)
 
 	fourth: App
-	expect_open(t, &fourth, routes[:], path)
+	expect_open(t, &fourth, path)
 	testing.expect_value(t, dump_of(&fourth), state)
 	close(&fourth)
 }
@@ -383,30 +538,28 @@ journal_restores_the_state :: proc(t: ^testing.T) {
 nothing_changes_when_the_journal_cannot_be_written :: proc(t: ^testing.T) {
 	path := temp_path("readonly")
 	defer os.remove(path)
-	routes := test_routes()
 	app: App
-	expect_open(t, &app, routes[:], path)
+	expect_open(t, &app, path)
 	defer close(&app)
-	expect_call(t, &app, `POST /items {"name":"a"}`, 200, `{"id":1,"name":"a","tags":[]}`)
+	expect_call(t, &app, `POST /items {"name":"a"}`, 200, `{"id":1,"name":"a","tags":[],"sizeClass":"small"}`)
 
 	writable := app.journal
 	app.journal, _ = os.open(path)
 	before := dump_of(&app)
-	expect_call(t, &app, `POST /items {"name":"b"}`, 503, `{"error":"Unavailable","message":"the journal cannot be written"}`)
+	expect_call(t, &app, `POST /items {"name":"b"}`, 503, `{"error":"unavailable","message":"the journal cannot be written"}`)
 	testing.expect_value(t, dump_of(&app), before)
 	os.close(app.journal)
 
 	app.journal = writable
-	expect_call(t, &app, `POST /items {"name":"b"}`, 200, `{"id":2,"name":"b","tags":[]}`)
+	expect_call(t, &app, `POST /items {"name":"b"}`, 200, `{"id":2,"name":"b","tags":[],"sizeClass":"small"}`)
 }
 
 @(test)
-journal_order_is_the_order_of_effects :: proc(t: ^testing.T) {
+journal_order_is_the_order_of_writes :: proc(t: ^testing.T) {
 	path := temp_path("order")
 	defer os.remove(path)
-	routes := test_routes()
 	app: App
-	expect_open(t, &app, routes[:], path)
+	expect_open(t, &app, path)
 
 	workers: [8]^thread.Thread
 	for &worker in workers {
@@ -429,70 +582,140 @@ journal_order_is_the_order_of_effects :: proc(t: ^testing.T) {
 	close(&app)
 
 	restored: App
-	expect_open(t, &restored, routes[:], path)
+	expect_open(t, &restored, path)
 	testing.expect_value(t, dump_of(&restored), state)
 	testing.expect_value(t, rows_of(&restored, Item).next, 8 * 200 + 1)
 	close(&restored)
 
-	replayed: App
-	expect_open(t, &replayed, routes[:])
 	context.allocator = context.temp_allocator
-	testing.expect_value(t, replay(&replayed, path), 0)
-	close(&replayed)
+	text, _ := os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, replay(test_contract, path, string(text)), 0)
+}
+
+// Readers must not wait for a turn that is still writing, and must not see half of it.
+@(test)
+readers_do_not_see_an_unfinished_turn :: proc(t: ^testing.T) {
+	Slow :: struct {now: Time, items: Cap(Item, {.Read, .Create})}
+	slow_pair :: proc(caps: ^Slow) {
+		create(&caps.items, Item{name = "left"})
+		time.sleep(100 * time.Millisecond)
+		create(&caps.items, Item{name = "right"})
+	}
+	app: App
+	expect_open(t, &app, contract = proc(app: ^App) {
+		table(app, "items", Item)
+		route(app, "POST /slow", type_of(slow_pair), slow_pair)
+		route(app, "GET /items", type_of(list_items), list_items)
+	})
+	defer close(&app)
+
+	writer := thread.create_and_start_with_poly_data(&app, proc(app: ^App) {
+		memory: Memory
+		context.allocator = allocator_of(&memory)
+		defer free_memory(&memory)
+		call(app, "POST", "/slow", "")
+	})
+	time.sleep(20 * time.Millisecond)
+	start := time.tick_now()
+	expect_call(t, &app, `GET /items`, 200, `[]`)
+	testing.expect(t, time.tick_since(start) < 50 * time.Millisecond, "a read waited for a write")
+	thread.join(writer)
+	thread.destroy(writer)
+	expect_call(t, &app, `GET /items`, 200, `[{"id":1,"name":"left","tags":[],"sizeClass":"small"},{"id":2,"name":"right","tags":[],"sizeClass":"small"}]`)
 }
 
 @(test)
-bad_signatures_are_named :: proc(t: ^testing.T) {
+replay_finds_the_line :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	ITEM :: `{"id":1,"name":"a","tags":[],"sizeClass":"small"}`
+	NOW :: "2026-12-23T09:00:00Z"
+	story :: proc(route, input, status, response, writes: string) -> string {
+		return strings.join({NOW, "-", route, input, status, response, writes}, "\t")
+	}
+	added := story("POST /items", `{"name":"a"}`, "200", ITEM, `[["put","items",` + ITEM + `]]`)
+	cases := []struct {
+		text:        string,
+		differences: int,
+	} {
+		{added, 0},
+		// spaces and the order of fields do not matter, and ? leaves the writes open
+		{story("POST /items", `{ "name" : "a" }`, "200", `{ "name":"a", "id":1, "sizeClass":"small", "tags":[] }`, "?"), 0},
+		{strings.join({"# the turn has a time of its own", "", story("GET /now", "{}", "200", `"2026-12-23T09:00:00.000Z"`, "-")}, "\n"), 0},
+		{story("POST /items", `{"name":""}`, "400", `{"error":"invalid","message":"name: min=1"}`, "-"), 0},
+		{story("POST /half", "{}", "400", `{"error":"bad_luck","message":"no"}`, "-"), 0},
+		{story("POST /items", `{"name":"a"}`, "200", ITEM, "-"), 1},
+		{story("POST /items", `{"name":"a"}`, "200", `{"id":2,"name":"a","tags":[],"sizeClass":"small"}`, "?"), 1},
+		{story("POST /items", `{"name":"a"}`, "204", "-", "?"), 1},
+		// one difference does not cause the next
+		{strings.join({story("POST /items", `{"name":"b"}`, "200", ITEM, `[["put","items",` + ITEM + `]]`), story("GET /items/:id", `{"id":1}`, "200", ITEM, "-")}, "\n"), 1},
+		{"POST /items {}", 1},
+		{strings.join({"yesterday", "-", "GET /now", "{}", "200", "-", "-"}, "\t"), 1},
+		{strings.join({NOW, "7", "GET /now", "{}", "200", "-", "-"}, "\t"), 1},
+		{story("GET /nowhere", "{}", "200", "-", "-"), 1},
+		{story("POST /items", `{"name":"a"}`, "200", ITEM, `[["put","things",{}]]`), 1},
+		{story("POST /items", `{"name":"a"}`, "200", ITEM, `[["drop","items"]]`), 1},
+	}
+	for c in cases {
+		testing.expect_value(t, replay(test_contract, "story", c.text), c.differences)
+	}
+}
+
+@(test)
+bad_contracts_are_named :: proc(t: ^testing.T) {
 	No_Id :: struct {name: string}
 	Pointer :: struct {id: Id, next: ^int}
-	Typo :: struct {name: string `rule:"requird"`}
-	Flag :: struct {on: bool `rule:"required"`}
-	Renamed :: struct {name: string `json:"title"`}
 	Unsigned :: struct {id: Id, count: u64}
 	Nested :: struct {id: Id, list: []Maybe(int)}
+	Typo :: struct {name: string `rule:"mni=1"`}
+	Flag :: struct {on: bool `rule:"min=1"`}
 	Listed :: struct {tags: Maybe([]string)}
-
-	fresh_only :: proc(fresh: Fresh(Item)) -> int {return 1}
-	no_id :: proc(rows: Table(No_Id)) -> int {return 1}
-	pointer :: proc(rows: Table(Pointer)) -> int {return 1}
-	typo :: proc(request: Typo) -> int {return 1}
-	flag :: proc(request: Flag) -> int {return 1}
-	renamed :: proc(request: Renamed) -> int {return 1}
-	unsigned :: proc(rows: Table(Unsigned)) -> int {return 1}
-	nested :: proc(rows: Table(Nested)) -> int {return 1}
-	listed :: proc(request: Listed) -> int {return 1}
-	two_requests :: proc(a: Typo, b: Flag) -> int {return 1}
-	odd_refusal :: proc() -> (int, union {int}) {return 1, nil}
+	Odd :: struct {now: Time, speed: int}
+	Other :: struct {now: Time, things: Cap(Tag_Row, {.Read})}
+	Tag_Row :: struct {id: Id, text: string}
 
 	cases := []struct {
-		route:   Route,
-		problem: string,
+		contract: proc(app: ^App),
+		problem:  string,
 	} {
-		{route("GET items", fixed), `a pattern looks like "GET /notes/:id"`},
-		{route("GET /a", fresh_only), "vow.Fresh(Item) needs a vow.Put(Item) among the results"},
-		{route("GET /a", no_id), "row type No_Id needs a field `id: vow.Id`"},
-		{route("GET /a", pointer), "Pointer: next: ^int is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
-		{route("GET /a", unsigned), "Unsigned: count: u64 is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
-		{route("GET /a", nested), "Nested: list: Maybe(int) is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
-		{route("GET /a", listed), "tags: a Maybe([]string) does not fit in a URL"},
-		{route("GET /a", typo), `Typo: name: rule "requird" is not one of required, min and max`},
-		{route("GET /a", flag), "Flag: on: a rule cannot apply to bool"},
-		{route("GET /a", renamed), "Renamed: name: a field cannot have a json tag or using"},
-		{route("GET /a", two_requests), "a handler takes at most one request struct"},
-		{route("GET /a", odd_refusal), "int is not a way to refuse a request"},
-		{route("GET /a/:id", fixed), "the request struct has no field for :id"},
+		{proc(app: ^App) {table(app, "a", No_Id)}, "table a: its row type needs a field `id: vow.Id`"},
+		{proc(app: ^App) {table(app, "a", Pointer)}, "table a: next: ^int is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Unsigned)}, "table a: count: u64 is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Nested)}, "table a: list: Maybe(int) is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Item); table(app, "b", Item)}, "table b: its name or row type is taken by table a"},
+		{proc(app: ^App) {table(app, "a", Item); table(app, "a", Tag_Row)}, "table a: its name or row type is taken by table a"},
+		{proc(app: ^App) {route(app, "GET items", type_of(fixed), fixed)}, `"GET items": a pattern looks like "GET /notes/:id"`},
+		{proc(app: ^App) {route(app, "GET /a/:id", type_of(fixed), fixed)}, "GET /a/:id: the input has no field for :id"},
+		{proc(app: ^App) {route(app, "GET /a", type_of(list_items), list_items)}, "GET /a: no table holds Item"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Typo) {}
+			route(app, "GET /a", type_of(h), h)
+		}, `GET /a: name: rule "mni" is neither min nor max`},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Flag) {}
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: on: a rule cannot apply to bool"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Listed) {}
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: tags: a Maybe([]string) does not fit in a URL"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^Odd) {}
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: nobody knows what to put in Odd.speed"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^Other) {}
+			table(app, "items", Item)
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: no table holds Tag_Row"},
+		{proc(app: ^App) {
+			route(app, "GET /search/:from", type_of(echo_search), echo_search)
+			route(app, "GET /search/:id", type_of(beyond_json), beyond_json)
+		}, "GET /search/:id matches the same requests as GET /search/:from"},
 	}
 	context.allocator = context.temp_allocator
 	for c in cases {
 		app: App
-		routes := []Route{c.route}
-		problem := open(&app, routes)
+		problem := open(&app, c.contract)
 		testing.expectf(t, strings.has_suffix(problem, c.problem), "expected %q, got %q", c.problem, problem)
 	}
-
-	by_name :: proc(request: struct {name: string}) -> int {return 1}
-	app: App
-	routes := []Route{route("GET /items/:id", get_item), route("GET /items/:name", by_name)}
-	problem := open(&app, routes)
-	testing.expectf(t, strings.has_suffix(problem, "it matches the same requests as GET /items/:id"), "got %q", problem)
 }

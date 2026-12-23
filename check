@@ -1,60 +1,12 @@
 #!/bin/sh
-# The one command that says whether a change is right. It runs six steps:
+# The one command that says whether a change is right. See tools/check/check.odin for what it does.
 #
-#   1 lint        feature files stay inside the safe subset, using only words from vocabulary.txt
-#   2 compile     every warning is an error
-#   3 test        the framework keeps its guarantees, without leaks and under AddressSanitizer
-#   4 manifest    the contract is the one a human accepted
-#   5 vocabulary  the framework offers the words a human accepted
-#   6 examples    under AddressSanitizer: every example still gives the accepted answer, replaying
-#                 the journal gives the same answers, and restoring it gives the same state
+#   ./check [--json] [app]     default notes
 #
-# Exit code: 0 all steps pass, 1 something is wrong, 2 only waiting for a human to run ./accept.
+# Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
 cd "$(dirname "$0")" || exit 1
-odin=.odin/odin
-strict="-vet -strict-style -warnings-as-errors"
-asan="-debug -sanitize:address"
-export ODIN_CLANG_PATH="$PWD/.odin/clang"
-result=0
-
-[ -x $odin ] || { echo "run ./setup first"; exit 1; }
+[ -x .odin/odin ] || { echo "run ./setup first"; exit 1; }
 mkdir -p build
-
-# report <step> <exit code>: the details are in build/<step>.log
-report() {
-	log="build/$1.log"
-	case $2 in
-	0) echo "$1 ok" ;;
-	2)
-		echo "$1 WAITS for ./accept"
-		[ $result = 0 ] && result=2
-		;;
-	*)
-		echo "$1 FAILED"
-		result=1
-		;;
-	esac
-	case $2 in
-	0) ;;
-	2) sed 's/^/    /' "$log" ;;
-	*)
-		head -60 "$log" | sed 's/^/    /'
-		[ "$(wc -l <"$log")" -le 60 ] || echo "    ... the rest is in $log"
-		;;
-	esac
-}
-
-# compare <accepted> <generated>: 0 when equal, else 2 and the difference on stdout
-compare() {
-	diff -U1 -L "accepted $1" -L "now" "$1" "$2" 2>&1 || return 2
-}
-
-{ $odin build tools/lint $strict -out:build/lint && build/lint notes; } >build/1_lint.log 2>&1
-report 1_lint $?
-
-$odin build notes $strict -out:build/notes >build/2_compile.log 2>&1
-compiled=$?
-report 2_compile $compiled
 
 # The Postgres tests need the server of compose.yaml. They use a database of their own, vow_test.
 postgres="docker compose exec -T db"
@@ -63,30 +15,11 @@ if [ -f .env ] && $postgres psql -U notes -qc 'select 1' >/dev/null 2>&1; then
 	$postgres createdb -U notes vow_test >/dev/null 2>&1
 	export VOW_TEST_DATABASE="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/vow_test"
 fi
-test="$odin test vow $strict -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_LOG_LEVEL=warning"
-{ $test -out:build/vow_test -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true && $test -out:build/vow_test_asan $asan; } >build/3_test.log 2>&1
-report 3_test $?
-[ -n "$VOW_TEST_DATABASE" ] || echo "    the Postgres tests did not run: docker compose up -d --wait"
+# The runtime of AddressSanitizer has to come from the LLVM that built the compiler.
+export ODIN_CLANG_PATH="$PWD/.odin/clang"
 
-if [ $compiled = 0 ]; then
-	{ build/notes contract >build/manifest.txt && compare notes/manifest.txt build/manifest.txt; } >build/4_manifest.log 2>&1
-	report 4_manifest $?
-else
-	echo "4_manifest skipped"
-fi
-
-{ build/lint words >build/vocabulary.txt && compare vocabulary.txt build/vocabulary.txt; } >build/5_vocabulary.log 2>&1
-report 5_vocabulary $?
-
-if [ $compiled = 0 ]; then
-	{
-		$odin build notes $strict $asan -out:build/notes_asan &&
-			build/notes_asan examples notes/examples.txt >build/examples.txt &&
-			compare notes/examples.txt build/examples.txt
-	} >build/6_examples.log 2>&1
-	report 6_examples $?
-else
-	echo "6_examples skipped"
-fi
-
-exit $result
+for tool in lint check; do
+	[ "build/$tool" -nt "tools/$tool/$tool.odin" ] ||
+		.odin/odin build "tools/$tool" -vet -strict-style -warnings-as-errors -out:"build/$tool" || exit 1
+done
+exec build/check "$@"

@@ -1,0 +1,446 @@
+// check is the one command that says whether a change is right. ./check builds and runs it.
+//
+//	lint      handlers stay inside the safe part of Odin and use only the words of vocabulary.txt
+//	contract  contract.gen.odin and openapi.json are what contract.tsp says
+//	compile   every handler fits its contract, and every warning is an error
+//	test      the framework and the emitter keep their promises, also under AddressSanitizer
+//	stories   every story gets the answers it expects, twice, under AddressSanitizer. Together the
+//	          stories show every way an operation can end
+//	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
+//
+//	./check [--json] [app]     default notes
+//
+// Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
+package check
+
+import "core:crypto/hash"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+ODIN :: ".odin/odin"
+RESULT :: "build/check.json" // everything, however long
+STRICT := []string{"-vet", "-strict-style", "-warnings-as-errors"}
+ASAN := []string{"-debug", "-sanitize:address"}
+
+Status :: enum {
+	ok,
+	failed,
+	waits,
+	skipped,
+}
+
+Problem :: struct {
+	file:    string `json:"file,omitempty"`,
+	line:    int `json:"line,omitempty"`,
+	message: string `json:"message"`,
+}
+
+Step :: struct {
+	name:     string `json:"name"`,
+	status:   Status `json:"status"`,
+	note:     string `json:"note,omitempty"`,
+	problems: []Problem `json:"problems"`,
+}
+
+app := "notes"
+root: string // of the project, with a slash at the end
+
+main :: proc() {
+	as_json := false
+	for arg in os.args[1:] {
+		if arg == "--json" {
+			as_json = true
+		} else {
+			app = strings.trim_suffix(arg, "/")
+		}
+	}
+	dir, _ := os.get_working_directory(context.allocator)
+	root = fmt.aprintf("%s/", dir)
+	if _, exit_code := run({"test", "-f", in_app("contract.gen.odin")}); exit_code != 0 {
+		fmt.eprintfln("%s is not an app: it has no contract.gen.odin", app)
+		os.exit(1)
+	}
+
+	steps: [dynamic]Step
+	add :: proc(steps: ^[dynamic]Step, as_json: bool, step: Step) -> Status {
+		append(steps, step)
+		if !as_json {
+			print_step(step)
+		}
+		return step.status
+	}
+	add(&steps, as_json, lint())
+	add(&steps, as_json, contract())
+	compiled := add(&steps, as_json, compile())
+	add(&steps, as_json, test())
+	add(&steps, as_json, stories() if compiled == .ok else Step{name = "stories", status = .skipped, note = "it does not compile"})
+	add(&steps, as_json, accepted())
+
+	result := Status.ok
+	for step in steps {
+		if step.status == .failed || (step.status == .waits && result == .ok) {
+			result = step.status
+		}
+	}
+	text, _ := json.marshal(struct {
+		result: Status `json:"result"`,
+		steps:  []Step `json:"steps"`,
+	}{result, steps[:]}, {pretty = true, use_enum_names = true, use_spaces = true, spaces = 2})
+	_ = os.write_entire_file(RESULT, text)
+	if as_json {
+		fmt.println(string(text))
+	}
+	os.exit(1 if result == .failed else 2 if result == .waits else 0)
+}
+
+print_step :: proc(step: Step) {
+	MOST_PROBLEMS :: 20
+	MOST_LINES :: 30
+	words := [Status]string{.ok = "ok", .failed = "FAILED", .waits = "WAITS for ./accept", .skipped = "skipped"}
+	fmt.printf("%-9s %s", step.name, words[step.status])
+	fmt.println(fmt.tprintf(": %s", step.note) if step.note != "" else "")
+	for problem, i in step.problems {
+		if i == MOST_PROBLEMS {
+			fmt.printfln("    ... and %d more, in %s", len(step.problems) - i, RESULT)
+			break
+		}
+		fmt.print("    ")
+		if problem.file != "" {
+			fmt.print(problem.file)
+			if problem.line > 0 {
+				fmt.printf(":%d", problem.line)
+			}
+			fmt.print(": ")
+		}
+		lines := strings.split_lines(problem.message)
+		if len(lines) > MOST_LINES {
+			lines = slice.concatenate([][]string{lines[:MOST_LINES], {fmt.tprintf("... and %d more lines, in %s", len(lines) - MOST_LINES, RESULT)}})
+		}
+		fmt.println(strings.join(lines, "\n    "))
+	}
+}
+
+in_app :: proc(name: string) -> string {
+	return fmt.aprintf("%s/%s", app, name)
+}
+
+// run gives back what a command printed, errors first, with paths as seen from the project.
+run :: proc(command: []string, extra_env: []string = nil) -> (output: string, exit_code: int) {
+	env: []string
+	if extra_env != nil {
+		current, _ := os.environ(context.allocator)
+		env = slice.concatenate([][]string{current, extra_env})
+	}
+	state, stdout, stderr, err := os.process_exec({command = command, env = env}, context.allocator)
+	if err != nil && !state.exited {
+		return fmt.aprintf("cannot run %s: %v", command[0], err), 1
+	}
+	output, _ = strings.replace_all(fmt.aprintf("%s%s", stderr, stdout), root, "")
+	return output, state.exit_code
+}
+
+odin :: proc(parts: ..[]string) -> []string {
+	return slice.concatenate(parts)
+}
+
+passed :: proc(name: string, note := "") -> Step {
+	return {name = name, note = note}
+}
+
+lint :: proc() -> Step {
+	output, exit_code := run({"build/lint", app})
+	if exit_code == 0 {
+		return passed("lint")
+	}
+	return {name = "lint", status = .failed, problems = problems_in(output)}
+}
+
+// The emitter needs Node. Without it, `accepted` still notices when one of the two files was edited.
+contract :: proc() -> Step {
+	NAME :: "contract"
+	TSP :: "node_modules/.bin/tsp"
+	if !os.exists(TSP) {
+		return {name = NAME, status = .skipped, note = "./generate installs what it needs to read contract.tsp"}
+	}
+	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "vow-tsp", "--pretty=false", "--option", fmt.aprintf("vow-tsp.emitter-output-dir=%sbuild/contract", root)})
+	if exit_code != 0 {
+		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
+	}
+	problems: [dynamic]Problem
+	for name in ([]string{"contract.gen.odin", "openapi.json"}) {
+		have, _ := os.read_entire_file(in_app(name), context.allocator)
+		want, _ := os.read_entire_file(fmt.aprintf("build/contract/%s", name), context.allocator)
+		if string(have) != string(want) {
+			same := 0
+			for same < min(len(have), len(want)) && have[same] == want[same] {
+				same += 1
+			}
+			append(&problems, Problem{in_app(name), 1 + strings.count(string(have[:same]), "\n"), "this is not what contract.tsp says: run ./generate, and never edit this file"})
+		}
+	}
+	if len(problems) > 0 {
+		return {name = NAME, status = .failed, problems = problems[:]}
+	}
+	return passed(NAME)
+}
+
+compile :: proc() -> Step {
+	output, exit_code := run(odin({ODIN, "build", app}, STRICT, {"-json-errors", fmt.aprintf("-out:build/%s", app)}))
+	if exit_code == 0 {
+		return passed("compile")
+	}
+	return {name = "compile", status = .failed, problems = explain(output)}
+}
+
+// test takes seconds and tests nothing of the app, so it runs only when something it covers has changed.
+test :: proc() -> Step {
+	NAME :: "test"
+	STAMP :: "build/tests_passed"
+	has_node := os.exists("node_modules/@typespec")
+	database := os.get_env("VOW_TEST_DATABASE", context.allocator)
+
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat vow/*.odin vow-tsp/*/*.js vow-tsp/*/*.tsp vow-tsp/test/everything/* tools/check/*.odin setup; echo %v %v", has_node, database != "")})
+	fingerprint := hash_of(covered)
+	missing: [dynamic]string
+	if database == "" {
+		append(&missing, "Postgres (docker compose up -d --wait)")
+	}
+	if !has_node {
+		append(&missing, "the emitter (./generate)")
+	}
+	note := fmt.aprintf("without %s", strings.join(missing[:], " and ")) if len(missing) > 0 else ""
+	if last, err := os.read_entire_file(STAMP, context.allocator); err == nil && string(last) == fingerprint {
+		return passed(NAME, note)
+	}
+
+	problems: [dynamic]Problem
+	expect :: proc(problems: ^[dynamic]Problem, command: []string) {
+		if output, exit_code := run(command); exit_code != 0 {
+			append(problems, ..problems_in(output))
+		}
+	}
+	tests := []string{ODIN, "test", "vow", "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
+	expect(&problems, odin(tests, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/vow_test"}))
+	expect(&problems, odin(tests, STRICT, ASAN, {"-out:build/vow_test_asan"}))
+	expect(&problems, odin({ODIN, "check", "vow-tsp/test/everything"}, STRICT))
+	if has_node {
+		expect(&problems, {"node", "--test", "--test-reporter=dot", "vow-tsp/test"})
+	}
+	if len(problems) > 0 {
+		os.remove(STAMP)
+		return {name = NAME, status = .failed, note = note, problems = problems[:]}
+	}
+	_ = os.write_entire_file(STAMP, fingerprint)
+	return passed(NAME, note)
+}
+
+stories :: proc() -> Step {
+	NAME :: "stories"
+	program := fmt.aprintf("build/%s_asan", app)
+	if output, exit_code := run(odin({ODIN, "build", app}, STRICT, ASAN, {fmt.aprintf("-out:%s", program)})); exit_code != 0 {
+		return {name = NAME, status = .failed, problems = problems_in(output)}
+	}
+	output, exit_code := run({program, "stories", in_app("stories")})
+	if exit_code == 0 {
+		return passed(NAME)
+	}
+	return {name = NAME, status = .failed, problems = problems_in(output)}
+}
+
+// accepted.txt has the git hash of every file that a human has to agree with. The contract is one, a story
+// is what the app promises to do with it, and vocabulary.txt is what a handler can reach.
+accepted :: proc() -> Step {
+	problems: [dynamic]Problem
+	words, _ := run({"build/lint", "words"})
+	if have, _ := os.read_entire_file("vocabulary.txt", context.allocator); string(have) != words {
+		append(&problems, Problem{file = "vocabulary.txt", message = difference("vocabulary.txt", words)})
+	}
+
+	files: [dynamic]string
+	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
+	infos, _ := os.read_all_directory_by_path(in_app("stories"), context.allocator)
+	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+	for info in infos {
+		append(&files, in_app(fmt.aprintf("stories/%s", info.name)))
+	}
+	text, _ := os.read_entire_file(in_app("accepted.txt"), context.allocator)
+	rest := string(text)
+	for line in strings.split_lines_iterator(&rest) {
+		known, _, file := strings.partition(line, " ")
+		if strings.has_prefix(line, "#") {
+			continue
+		}
+		i, is_there := slice.linear_search(files[:], file)
+		if !is_there {
+			append(&problems, Problem{file = file, message = "it is gone, and a human had accepted it"})
+			continue
+		}
+		unordered_remove(&files, i)
+		content, _ := os.read_entire_file(file, context.allocator)
+		if hash_of(fmt.aprintf("blob %d\x00%s", len(content), string(content))) != known {
+			append(&problems, Problem{file = file, message = "it changed since a human accepted it"})
+		}
+	}
+	for file in files {
+		append(&problems, Problem{file = file, message = "no human has accepted it yet"})
+	}
+	slice.sort_by(problems[:], proc(a, b: Problem) -> bool {return a.file < b.file})
+	return {name = "accepted", status = .waits if len(problems) > 0 else .ok, problems = problems[:]}
+}
+
+// hash_of a "blob" gives what `git hash-object` gives.
+hash_of :: proc(text: string) -> string {
+	return string(hex.encode(hash.hash_string(.Insecure_SHA1, text)))
+}
+
+difference :: proc(file, now: string) -> string {
+	_ = os.write_entire_file("build/vocabulary.txt", now)
+	output, _ := run({"diff", "-U0", "-L", "accepted", "-L", "now", file, "build/vocabulary.txt"})
+	return output
+}
+
+// problems_in reads the places out of what a tool printed: "file(12:3) text", "file:12:3 - error text" and
+// "file:12: text". Lines that follow without a place belong to the problem before them.
+problems_in :: proc(output: string, only_places := false) -> []Problem {
+	problems: [dynamic]Problem
+	rest := output
+	for line in strings.split_lines_iterator(&rest) {
+		if strings.trim_space(line) == "" {
+			continue
+		}
+		if file, number, message, ok := split_place(line); ok {
+			append(&problems, Problem{file, number, message})
+		} else if len(problems) > 0 && !only_places {
+			last := &problems[len(problems) - 1]
+			last.message = fmt.aprintf("%s\n%s", last.message, line)
+		} else if !only_places {
+			append(&problems, Problem{message = line})
+		}
+	}
+	return problems[:]
+}
+
+split_place :: proc(line: string) -> (file: string, number: int, message: string, ok: bool) {
+	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
+	for suffix in ([]string{".odin", ".tsp", ".tsv", ".js"}) {
+		at := strings.index(line, suffix)
+		if at < 0 || strings.contains_any(line[:at], " \t") {
+			continue
+		}
+		end := at + len(suffix)
+		if end >= len(line) || (line[end] != '(' && line[end] != ':') {
+			continue
+		}
+		digits := 0
+		for end + 1 + digits < len(line) && line[end + 1 + digits] >= '0' && line[end + 1 + digits] <= '9' {
+			digits += 1
+		}
+		number = strconv.parse_int(line[end + 1:end + 1 + digits], 10) or_continue
+		message = line[end + 1 + digits:]
+		message = strings.trim_left(message, ":0123456789) ")
+		message = strings.trim_prefix(message, "- error ")
+		message = strings.trim_prefix(message, "Error: ")
+		return line[:end], number, message, true
+	}
+	return
+}
+
+// explain turns what the compiler says into the words of a contract. A refused right is reported in the
+// framework, where the rule is written, but the mistake is in the handler.
+explain :: proc(output: string) -> []Problem {
+	Place :: struct {
+		file: string,
+		line: int,
+	}
+	Compiler :: struct {
+		errors: []struct {
+			pos:  Place,
+			msgs: []string,
+		},
+	}
+	said: Compiler
+	start := strings.index_byte(output, '{')
+	if start < 0 || json.unmarshal_string(output[start:], &said) != nil {
+		return problems_in(output)
+	}
+
+	between :: proc(text, before, after: string) -> string {
+		_, _, tail := strings.partition(text, before)
+		inside, _, _ := strings.partition(tail, after)
+		return inside
+	}
+	problems: [dynamic]Problem
+	for error in said.errors {
+		text := strings.join(error.msgs, "\n")
+		problem := Problem{error.pos.file, error.pos.line, text}
+		first := error.msgs[0]
+		switch {
+		case strings.contains(text, " in Allowed)"):
+			for message in error.msgs {
+				if file, line, _, ok := split_place(message); ok {
+					problem.file, problem.line = file, line
+				}
+			}
+			right, row := between(text, "(.", " in Allowed)"), between(text, "Row :: ", ";")
+			decorators := [][2]string{{"Read", "reads"}, {"Create", "creates"}, {"Update", "updates"}, {"Delete", "deletes"}}
+			for pair in decorators {
+				if pair[0] == right {
+					problem.message = fmt.aprintf("the contract does not let this operation %s %s: it has no @%s(%s)", strings.to_lower(right), row, pair[1], row)
+				}
+			}
+		case strings.contains(first, "procedure group 'vow.find'"):
+			row := between(text, "$Row=", ",")
+			problem.message = fmt.aprintf("this vow.find does not fit. The operation needs @reads(%s), the text names a field of %s, and the value has the type of that field, as in i64(5) or Order_State.paid", row, row)
+		case strings.contains(first, "_Caps' has no field"):
+			problem.message = fmt.aprintf("the contract gives this operation nothing called %s", between(first, "has no field '", "'"))
+		case strings.contains(first, "_Error' in return statement"):
+			problem.message = fmt.aprintf("the contract does not let this operation fail with %s: it is not in %s", between(first, "of type '", "'"), between(first, " to '", "'"))
+		case problem.file == in_app("contract.gen.odin"):
+			name := between(first, "Undeclared name: ", "\n") if strings.has_prefix(first, "Undeclared") else between(first, "Cannot assign value '", "'")
+			if file, line, ok := declaration_of(name); ok {
+				problem.file, problem.line = file, line
+				problem.message = fmt.aprintf("%s does not have the type the contract gives it\n%s", name, strings.join(error.msgs[2:], "\n"))
+			} else {
+				problem.message = fmt.aprintf("the handler %s is missing: write a procedure of the type this line names", name)
+			}
+		}
+
+		// One mistake on a line tends to cause more on the same line. The explained one says enough.
+		is_new := true
+		for &earlier in problems {
+			if earlier.file == problem.file && earlier.line == problem.line {
+				is_new = false
+				if problem.message != text {
+					earlier = problem
+				}
+			}
+		}
+		if is_new {
+			append(&problems, problem)
+		}
+	}
+	return problems[:]
+}
+
+declaration_of :: proc(name: string) -> (file: string, line: int, ok: bool) {
+	infos, _ := os.read_all_directory_by_path(app, context.allocator)
+	for info in infos {
+		if !strings.has_suffix(info.name, ".odin") || strings.has_suffix(info.name, ".gen.odin") {
+			continue
+		}
+		text, _ := os.read_entire_file(in_app(info.name), context.allocator)
+		rest := string(text)
+		for number := 1; rest != ""; number += 1 {
+			content, _ := strings.split_lines_iterator(&rest)
+			if strings.has_prefix(content, fmt.tprintf("%s ::", name)) {
+				return in_app(info.name), number, true
+			}
+		}
+	}
+	return
+}

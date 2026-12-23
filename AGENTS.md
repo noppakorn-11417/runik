@@ -1,15 +1,15 @@
 # Adding a feature
 
-You write pure handlers in `notes/`. The framework in `vow/` reads each handler's signature and does the rest: HTTP, JSON, validation, locking, storage, the journal. `notes/manifest.txt` lists every route and what it may read, change and refuse.
+The contract comes first. `notes/contract.tsp` says what every operation takes, what it answers and which tables it may touch, and a human has agreed to it. `notes/contract.gen.odin` says the same in Odin. You write the handlers, and the stories that show what they do.
 
-1. Write the handler in `notes/`, in an existing file or a new one that starts with `package notes`.
-2. Add a line `vow.route("METHOD /path/:param", handler)` to `notes/main.odin`.
-3. Add request lines to `notes/examples.txt`.
-4. Run `./check` and fix every step that says `FAILED`. The full output of a step is in `build/<step>.log`.
+1. Run `./check`. It names every operation that has no handler yet.
+2. Write each handler: a procedure named like its type in lower case, so `Notes_Rename` is implemented by `notes_rename`. It goes in an `.odin` file in `notes/`, an existing one or a new one that starts with `package notes`.
+3. Show it in a story in `notes/stories/`, an existing one or a new one.
+4. Run `./check` again and fix everything that says `FAILED`. Each problem comes with a file and a line. `./check --json` gives the same as JSON.
 
-You are done when the only complaints left say `WAITS` (exit code 2; 0 means nothing changed, 1 means something `FAILED`). Those wait for a human to run `./accept`. Read the differences they show: they are what your code really does. If they are not what was asked for, the code is wrong.
+You are done when the only step left says `WAITS` (exit code 2; 0 means nothing changed, 1 means something `FAILED`). That one waits for a human to run `./accept`.
 
-Do not run `./accept`, and do not edit `manifest.txt`, `vocabulary.txt` or the indented lines of `examples.txt`.
+Change nothing but handlers and stories. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `vow/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -20,62 +20,71 @@ package notes
 
 import "../vow"
 
-Rename :: struct {id: vow.Id, title: string `rule:"required max=80"`}
-
-rename_note :: proc(notes: vow.Table(Note), change: Rename) -> (Note, vow.Put(Note), union {vow.Not_Found}) {
-	note, found := vow.get(notes, change.id)
+notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
+	note, found := vow.read(&caps.notes, input.id)
 	if !found {
-		return {}, {}, vow.Not_Found("no such note")
+		return {}, Not_Found{"no such note"}
 	}
-	note.title = change.title
-	return note, {note}, nil
+	for other in vow.find(&caps.notes, "title", input.title) {
+		if other.id != note.id {
+			return {}, Title_Taken{"another note has this title"}
+		}
+	}
+	note.title = input.title
+	vow.update(&caps.notes, note)
+	return note, nil
 }
 ```
 
-The signature is the contract. Parameters are what the handler needs, in any order:
+`caps` is everything the operation may do, and `input` everything the client sent. There is no other way to reach data, the time or another service.
 
-| Parameter | Meaning |
+| Word | Meaning |
 |---|---|
-| `vow.Table(Row)` | read rows: `vow.get(table, id) -> (Row, bool)`, `vow.all(table) -> []Row` in id order. Both return copies |
-| `vow.Fresh(Row)` | `.id` is an unused id. Needs a `vow.Put(Row)` among the results |
-| one struct | the request. `:id` in the path fills the field `id`. The other fields come from the JSON body of a POST, PUT or PATCH, and from the query of any other method. Every field has to be sent, except a `Maybe(T)`. Unknown fields are refused |
+| `vow.read(&caps.notes, id) -> (Note, bool)` | one row, and whether it is there |
+| `vow.find(&caps.notes, "title", "milk") -> []Note` | the rows whose field equals a value of the same type: `i64(5)` for an `i64`, `Order_State.paid` for an enum |
+| `vow.find(&caps.notes) -> []Note` | every row |
+| `..., newest = true, after = id, limit = 20)` | works with both kinds of `find`. Rows come in id order, or newest first. A page continues after the last row of the page before; `after = 0` starts at the beginning |
+| `vow.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
+| `vow.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
+| `vow.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
+| `caps.now` | the time of this request, a `vow.Time`: microseconds, so `caps.now - note.created > 24 * 60 * 60 * 1_000_000` is "more than a day ago" |
 
-Results are what it gives, in any order:
+- `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
+- An operation sees what it wrote itself. Others see it when the operation has succeeded.
+- Fail only with the types in the `_Error` of the operation: `return {}, Not_Found{"no such note"}`. The text is for people. Failing undoes everything the operation wrote. Succeed with `return note, nil`.
+- The framework has checked the input against the contract before your handler runs: types, lengths, limits, missing and unknown fields. Do not check them again.
+- A `Maybe(T)` may be missing. Read it with `input.body.? or_else ""`, or `if body, given := input.body.?; given { ... }`.
+- Do not walk through a table that can grow. Find by a field, or take a page with `limit`.
+- To delete rows that belong to another row, find them and drop them one by one, in the same handler.
 
-| Result | Meaning |
-|---|---|
-| `vow.Put(Row)`, `vow.Del(Row)` | add or replace a row, remove a row by id. The only way state changes |
-| `[]vow.Put(Row)`, `[]vow.Del(Row)` | the same, for none or many rows: `append(&gone, vow.Del(Row){row.id})`, then return `gone[:]` |
-| a union of `vow.Invalid`, `vow.Forbidden`, `vow.Not_Found`, `vow.Conflict` | the ways to refuse: 400, 403, 404, 409. Each holds a text. Refusing drops every effect |
-| anything else, at most one | the response body, status 200. Without it the status is 204 |
+## Stories
 
-- A row is a struct with a field `id: vow.Id`. A new row type is a new table; there is nothing to register.
-- One handler may read and change several tables. Rows do not know about each other: if deleting one must delete others, its handler returns those effects too.
-- Ids count from 1 for each row type. A refused request uses up the id it was given.
-- A new field on a row type that is in use has to be a `Maybe(T)`, because stored rows have no value for it. Do not remove, rename or retype a field. The app would refuse to open its database until a human has moved the data.
-- Removing an id that is not there succeeds. If it should be a 404, look first.
-- Rows, requests and responses hold numbers (not `u64` or `uint`), bools, strings, enums, structs and slices of those.
-- A field may also be a `Maybe(T)`. Read it with `draft.body.? or_else ""`. Without a value it is left out of the JSON; `null` is refused.
-- A request field may carry a rule, such as `rule:"required max=80"` on a text or `rule:"min=1 max=100"` on a number. `required` refuses an empty text or list, and zero. Text is measured in characters, a slice in elements. Everything else is a check in the handler.
-- The framework answers 400 by itself when a request does not fit its struct or breaks a rule. Put `vow.Invalid` in the union only if the handler returns it.
-
-## Examples
-
-`examples.txt` is one story. Its requests run in order, from an empty store. You write only the lines that start in the first column:
+A story is a file `notes/stories/<name>.tsv` that starts from an empty app. Each line is one request and what has to come back, in seven columns with one tab between them:
 
 ```
-POST /notes {"title":"milk","body":"2 bottles"}
-GET /notes?q=milk
+time	caller	operation	input	status	response	writes
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
+2026-12-23T09:00:01Z	-	GET /notes/:id	{"id":9}	404	{"error":"not_found","message":"no such note"}	-
+2026-12-23T09:00:02Z	-	DELETE /notes/:id	{"id":1}	204	-	[["drop","notes",1]]
 ```
 
-Every route needs an example of its success and one of each refusal in its union; `./check` fails without them. That is the minimum. Pick requests where a wrong handler would give a different answer: a filter needs a row that matches and one that does not, an order needs rows added in another order, "ignoring case" needs two cases. Adding requests at the end leaves the earlier answers alone.
+- The first line above only names the columns. It is not part of a story.
+- `time` is what `caps.now` will be. `caller` is always `-` for now.
+- `operation` is the pattern in `contract.gen.odin`, and `input` is one JSON object with the path, query and body together.
+- `response` is JSON, or `-` when there is none. An error is `{"error":"<the failure in lower case>","message":"<your text>"}`.
+- `writes` is `?` when it does not matter, `-` for nothing, or the list of what was written.
+- Lines that start with `#` and empty lines are for the reader.
+
+Write down what the feature should answer before you run it. Together the stories have to show every operation succeed and every failure in its `_Error`; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
+
+When a story disagrees with your handler, find out which of them is wrong. Do not change a story that was there before to make it agree.
 
 ## What the lint allows
 
-Plain Odin over values: `if`, `for`, `switch`, structs, enums, unions, slices, `[dynamic]T`, `make`, `append(&xs, x)`, procedure literals. Memory belongs to the turn, so nothing is freed. From outside a feature may use only the names in `vocabulary.txt`.
+Plain Odin over values: `if`, `for`, `switch`, structs, enums, unions, slices, `[dynamic]T`, `make`, `append(&xs, x)`, procedure literals, and helper procedures of your own, which may take `caps: ^Notes_Rename_Caps`. Memory belongs to the request, so nothing is freed. From outside, a handler may use only the names in `vocabulary.txt`.
 
-Not available: pointers, global variables, `map`, `context`, `defer`, casts other than `T(x)`, attributes, directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
+Not available: other pointers, global variables, `map`, `context`, `defer`, casts other than `T(x)`, attributes, directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
 
 # Working on the framework
 
-`SPEC.md` describes a turn. After a change in `vow/` or `tools/`, run `./gate/run` as well: it breaks the app in seven ways and shows that `./check` notices each at the right step.
+`SPEC.md` describes a turn. After a change in `vow/`, `vow-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in thirteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `vow-tsp/`, run `./generate`.

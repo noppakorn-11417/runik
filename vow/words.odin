@@ -1,68 +1,50 @@
-// Every public name in this file is a word a feature may use. ./check lists them
-// in vocabulary.txt, so a new word has to be accepted by a human.
+// Every public name in this file is a word a handler may use. ./check lists them in vocabulary.txt, so a
+// new word has to be accepted by a human.
 package vow
 
-import "base:intrinsics"
-import "core:os"
-
-// Id names a row. Every row type has a field `id: vow.Id`.
+// Id names a row. The framework hands them out, counting from 1 for each table.
 Id :: distinct i64
 
-// Table as a parameter lets the handler read the rows of one type.
-Table :: struct($Row: typeid) {
-	_rows: ^Rows,
-}
+// Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
+Time :: distinct i64
 
-// Fresh as a parameter is an id that no row of this type has used.
-Fresh :: struct($Row: typeid) {
-	id: Id,
-}
-
-// Put as a result adds a row, or replaces the row with the same id.
-Put :: struct($Row: typeid) {
-	row: Row,
-}
-
-// Del as a result removes a row. Removing an id that is not there succeeds.
-Del :: struct($Row: typeid) {
-	id: Id,
-}
-
-// The ways a handler refuses a request. The text is sent to the client.
-Invalid :: distinct string
-Forbidden :: distinct string
-Not_Found :: distinct string
-Conflict :: distinct string
-
-// Rule is what a request field may demand, as in `rule:"required max=80"`.
-// Text is measured in characters, a slice in elements.
-Rule :: enum {
-	required,
-	min,
-	max,
-}
-
-// get copies one row into the memory of the turn.
-get :: proc(table: Table($Row), id: Id) -> (row: Row, found: bool) {
-	index := find(table._rows, id) or_return
-	return copy_of(Row, table._rows.list[index].row), true
-}
-
-// all copies every row into the memory of the turn, in id order.
-all :: proc(table: Table($Row)) -> []Row {
-	rows := make([]Row, len(table._rows.list))
-	for entry, i in table._rows.list {
-		rows[i] = copy_of(Row, entry.row)
+// read copies one row into the memory of the turn.
+read :: proc(cap: ^Cap($Row, $Allowed), id: Id) -> (row: Row, found: bool) where (.Read in Allowed) {
+	stored := visible(cap._turn, cap._rows, id)
+	if stored == nil {
+		return
 	}
-	return rows
+	return copy_of(Row, stored), true
 }
 
-// route ties a method and path to a handler. The handler's signature is the contract.
-route :: proc(pattern: string, handler: $H, name := #caller_expression(handler), loc := #caller_location) -> Route where intrinsics.type_is_proc(H) {
-	return route_of(pattern, handler, name, loc)
+// find copies the rows whose field equals a value, or every row when no field is named. They come in id
+// order, or newest first. A page of `limit` rows continues `after` the last row of the page before.
+find :: proc {
+	find_by,
+	find_all,
 }
 
-// run is the whole main procedure of an app.
-run :: proc(routes: ..Route) {
-	os.exit(command(routes, os.args[1:]))
+// create adds a row and returns it with its id. The id in the row it is given does not matter.
+create :: proc(cap: ^Cap($Row, $Allowed), row: Row) -> Row where (.Create in Allowed) {
+	added := row
+	added.id = next_id(cap._turn, cap._rows)
+	write_effect(cap._turn, cap._rows, added.id, &added)
+	return added
+}
+
+// update replaces the row with the same id, which has to be there.
+update :: proc(cap: ^Cap($Row, $Allowed), row: Row) where (.Update in Allowed) {
+	changed := row
+	if visible(cap._turn, cap._rows, row.id) == nil {
+		fail_missing(cap._turn, cap._rows, row.id)
+		return
+	}
+	write_effect(cap._turn, cap._rows, row.id, &changed)
+}
+
+// drop removes a row. Dropping one that is not there succeeds.
+drop :: proc(cap: ^Cap($Row, $Allowed), id: Id) where (.Delete in Allowed) {
+	if visible(cap._turn, cap._rows, id) != nil {
+		write_effect(cap._turn, cap._rows, id, nil)
+	}
 }

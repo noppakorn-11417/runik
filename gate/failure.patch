@@ -1,0 +1,16 @@
+A handler fails in a way that its contract does not mention.
+
+expect: compile FAILED
+shows: notes/notes.odin:22: the contract does not let this operation fail with Title_Taken
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -19,7 +19,7 @@
+ 	if !found {
+ 		return {}, Not_Found{"no such note"}
+ 	}
+-	return note, nil
++	return note, Title_Taken{"x"}
+ }
+ 
+ notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {

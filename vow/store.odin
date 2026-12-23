@@ -1,5 +1,6 @@
 package vow
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -9,26 +10,26 @@ import "core:strings"
 // Rows is one table: every row has its own allocation, listed in id order.
 @(private)
 Rows :: struct {
-	type:   typeid,
-	name:   string,
-	id_at:  uintptr, // offset of the field `id`
-	list:   [dynamic]Entry,
-	next:   Id, // the id vow.Fresh hands out
+	name:  string, // of the table
+	type:  typeid, // of a row
+	id_at: uintptr, // offset of the field `id`
+	list:  [dynamic]Entry,
+	next:  Id, // of the next new row. It never goes down, so the id of a dropped row is not used again
 }
 
 @(private)
 Entry :: struct {
 	id:  Id,
-	row: rawptr,
+	row: rawptr, // nil in a list of changes, for a row that was dropped
 }
 
+// Effect is one thing a turn wrote.
 @(private)
 Effect :: struct {
-	kind: Kind, // Put or Del
 	rows: ^Rows,
 	id:   Id,
-	row:  rawptr, // only for Put
-	json: string, // of the row, only for Put in a turn
+	row:  rawptr, // nil when the row was dropped
+	json: string, // of the row
 }
 
 @(private)
@@ -51,66 +52,179 @@ rows_named :: proc(app: ^App, name: string) -> ^Rows {
 	return nil
 }
 
-// add_table makes the table a signature mentions, once per row type.
 @(private)
-add_table :: proc(app: ^App, side: Side) -> (problem: string) {
-	if rows_of(app, side.type) != nil {
-		return ""
-	}
-	type := type_info_of(side.type)
-	named, is_named := type.variant.(^runtime.Type_Info_Named)
-	if !is_named {
-		return "a row type needs a name"
-	}
-	if rows_named(app, named.name) != nil {
-		return fmt.aprintf("two row types are called %s", named.name)
-	}
-	if problem = not_plain(type); problem != "" {
-		return fmt.aprintf("%s: %s", named.name, problem)
-	}
-	fields, is_struct := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
-	if is_struct {
-		for i in 0 ..< fields.field_count {
-			if fields.names[i] == "id" && fields.types[i].id == Id {
-				rows := new(Rows)
-				rows^ = {
-					type   = side.type,
-					name   = named.name,
-					id_at  = fields.offsets[i],
-					next   = 1,
-				}
-				append(&app.tables, rows)
-				return ""
-			}
-		}
-	}
-	return fmt.aprintf("row type %s needs a field `id: vow.Id`", named.name)
-}
-
-@(private)
-find :: proc(rows: ^Rows, id: Id) -> (index: int, found: bool) {
-	return slice.binary_search_by(rows.list[:], id, proc(entry: Entry, id: Id) -> slice.Ordering {
+search :: proc(list: []Entry, id: Id) -> (index: int, found: bool) {
+	return slice.binary_search_by(list, id, proc(entry: Entry, id: Id) -> slice.Ordering {
 		return slice.cmp(entry.id, id)
 	})
 }
 
+// A turn keeps what it writes to itself until it is over. Its own reads see it and other turns do not,
+// so they never wait for it, and undoing a turn is forgetting it.
+
+@(private)
+Key :: struct {
+	rows: ^Rows,
+	id:   Id,
+}
+
+@(private)
+write_effect :: proc(t: ^Turn, rows: ^Rows, id: Id, row: rawptr) {
+	kept: rawptr
+	if row != nil {
+		// A copy, because the handler may go on to change what its row points at.
+		type := type_info_of(rows.type)
+		kept = new_value(type)
+		mem.copy(kept, row, type.size)
+		own(kept, type)
+	}
+	t.latest[{rows, id}] = len(t.effects)
+	append(&t.effects, Effect{rows = rows, id = id, row = kept})
+}
+
+@(private)
+next_id :: proc(t: ^Turn, rows: ^Rows) -> Id {
+	id := t.next[rows] or_else rows.next
+	t.next[rows] = id + 1
+	return id
+}
+
+@(private)
+visible :: proc(t: ^Turn, rows: ^Rows, id: Id) -> (row: rawptr) {
+	if i, changed := t.latest[{rows, id}]; changed {
+		return t.effects[i].row
+	}
+	if i, found := search(rows.list[:], id); found {
+		return rows.list[i].row
+	}
+	return nil
+}
+
+@(private)
+find_all :: proc(cap: ^Cap($Row, $Allowed), after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed) {
+	found: [dynamic]Row
+	walk := walk_rows(cap._turn, cap._rows, after, newest)
+	for len(found) < limit {
+		row := next_row(&walk)
+		if row == nil {
+			break
+		}
+		append(&found, copy_of(Row, row))
+	}
+	return found[:]
+}
+
+@(private)
+find_by :: proc(cap: ^Cap($Row, $Allowed), $field: string, value: $V, after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed),
+	intrinsics.type_has_field(Row, field),
+	(intrinsics.type_field_type(Row, field) == V || intrinsics.type_field_type(Row, field) == Maybe(V)) {
+	F :: intrinsics.type_field_type(Row, field)
+	found: [dynamic]Row
+	walk := walk_rows(cap._turn, cap._rows, after, newest)
+	for len(found) < limit {
+		row := next_row(&walk)
+		if row == nil {
+			break
+		}
+		has := (^F)(uintptr(row) + offset_of_by_string(Row, field))^
+		when F == V {
+			is_match := has == value
+		} else {
+			inner, is_match := has.?
+			is_match &&= inner == value
+		}
+		if is_match {
+			append(&found, copy_of(Row, row))
+		}
+	}
+	return found[:]
+}
+
+// Walk goes over the rows a turn sees: the stored ones and its own changes, which hide the stored row
+// with the same id.
+@(private)
+Walk :: struct {
+	stored, changed: []Entry,
+	newest:          bool,
+}
+
+@(private)
+walk_rows :: proc(t: ^Turn, rows: ^Rows, after: Id, newest: bool) -> Walk {
+	changed: [dynamic]Entry
+	for effect, i in t.effects {
+		if effect.rows == rows && t.latest[{rows, effect.id}] == i {
+			append(&changed, Entry{effect.id, effect.row})
+		}
+	}
+	slice.sort_by(changed[:], proc(a, b: Entry) -> bool {return a.id < b.id})
+	return {beyond(rows.list[:], after, newest), beyond(changed[:], after, newest), newest}
+}
+
+// beyond is the part of a list that follows a row. The row itself may be gone.
+@(private = "file")
+beyond :: proc(list: []Entry, after: Id, newest: bool) -> []Entry {
+	i, found := search(list, after)
+	switch {
+	case !newest:
+		return list[i + int(found):]
+	case after == 0:
+		return list
+	}
+	return list[:i]
+}
+
+@(private)
+next_row :: proc(w: ^Walk) -> (row: rawptr) {
+	peek :: proc(list: []Entry, newest: bool) -> Id {
+		return list[len(list) - 1].id if newest else list[0].id
+	}
+	take :: proc(list: ^[]Entry, newest: bool) -> (entry: Entry) {
+		if newest {
+			entry = list[len(list) - 1]
+			list^ = list[:len(list) - 1]
+		} else {
+			entry = list[0]
+			list^ = list[1:]
+		}
+		return
+	}
+
+	for {
+		entry: Entry
+		switch {
+		case len(w.stored) == 0 && len(w.changed) == 0:
+			return nil
+		case len(w.changed) == 0:
+			entry = take(&w.stored, w.newest)
+		case len(w.stored) == 0:
+			entry = take(&w.changed, w.newest)
+		case:
+			stored, changed := peek(w.stored, w.newest), peek(w.changed, w.newest)
+			if stored == changed {
+				take(&w.stored, w.newest)
+			}
+			is_stored_next := stored < changed if !w.newest else stored > changed
+			entry = take(&w.stored if is_stored_next else &w.changed, w.newest)
+		}
+		if entry.row != nil {
+			return entry.row
+		}
+	}
+}
+
 // apply is the only place state changes. It copies rows out of the turn, so the turn's memory can go.
 @(private)
-apply :: proc(app: ^App, inputs: Inputs, effects: []Effect) {
+apply :: proc(app: ^App, effects: []Effect) {
 	context.allocator = app.memory
-	for name, id in inputs.fresh {
-		rows := rows_named(app, name)
-		rows.next = max(rows.next, id + 1)
-	}
 	for effect in effects {
 		rows := effect.rows
-		index, found := find(rows, effect.id)
+		index, found := search(rows.list[:], effect.id)
 		if found {
 			free_row(rows, rows.list[index].row)
 		}
-		if effect.kind == .Put {
+		if effect.row != nil {
 			type := type_info_of(rows.type)
-			row, _ := mem.alloc(type.size, type.align)
+			row := new_value(type)
 			mem.copy(row, effect.row, type.size)
 			own(row, type)
 			if found {

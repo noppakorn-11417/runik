@@ -2,78 +2,57 @@ package vow
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem"
 import "core:os"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 
 App :: struct {
-	routes:       []Route,
+	routes:       [dynamic]Route,
 	tables:       [dynamic]^Rows,
-	memory:       runtime.Allocator, // of the store
+	problem:      string, // the first thing that is wrong with the contract
+	memory:       runtime.Allocator, // of all of the above and of the rows
 	writer:       sync.Mutex, // held by the one turn that may write, until its change is saved and applied
 	lock:         sync.RW_Mutex, // of the rows: shared while a handler reads, exclusive while they change
 	database:     Database, // takes the place of the journal file when it has a url
 	journal:      ^os.File, // nil keeps no journal
 	journal_end:  i64,
 	journal_lock: sync.Mutex, // turns that only read write their lines at the same time
-	check_purity: bool,
 }
 
 Outcome :: struct {
 	status:   int,
-	response: string, // JSON, empty when the handler gives no body
-	inputs:   string, // JSON of what the framework supplied besides the request
-	effects:  []string, // "put Note {...}" or "del Note 3"
+	allow:    string, // for a 405: the methods this path does have
+	response: string, // JSON, empty when there is no body
+	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing
 	fault:    string, // set when the handler broke a rule of the framework
-}
-
-// Inputs is everything a handler gets that is not in the request. Replay needs it to be exact.
-@(private)
-Inputs :: struct {
-	fresh: map[string]Id `json:"fresh,omitempty"`,
 }
 
 @(private)
 Turn :: struct {
 	app:     ^App,
 	route:   ^Route,
-	text:    string, // the request as JSON
-	request: rawptr, // the request as the struct the handler takes
-	inputs:  Inputs,
-	effects: [dynamic]Effect,
+	now:     Time,
+	at:      string, // the line of a story or a journal this turn comes from, empty for a live one
+	input:   string, // as JSON
+	effects: [dynamic]Effect, // in the order the handler wrote them
+	latest:  map[Key]int, // the last effect on each row
+	next:    map[^Rows]Id, // of the next new row, for tables this turn already added to
+	failure: typeid, // what the handler failed with, nil when it succeeded
 	out:     Outcome,
 }
 
-// open checks every signature, then loads the state from `store`: a postgres:// URL or the path of a
-// journal file. Without either the state lives in memory only. The rows use context.allocator.
-open :: proc(app: ^App, routes: []Route, store := "") -> (problem: string) {
-	app.routes = routes
+// open reads the contract, then loads the state from `store`: a postgres:// URL or the path of a journal
+// file. Without either the state lives in memory only. The app keeps using context.allocator.
+open :: proc(app: ^App, contract: proc(app: ^App), store := "") -> (problem: string) {
 	app.memory = context.allocator
+	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
-	for &r, i in routes {
-		problem = settle(&r)
-		for side in r.needs {
-			if problem == "" && (side.kind == .Read || side.kind == .Fresh) {
-				problem = add_table(app, side)
-			}
-		}
-		for side in r.gives {
-			if problem == "" && (side.kind == .Put || side.kind == .Del) {
-				problem = add_table(app, side)
-			}
-		}
-		for earlier in routes[:i] {
-			if problem == "" && collide(earlier, r) {
-				problem = fmt.aprintf("it matches the same requests as %s", earlier.pattern)
-			}
-		}
-		if problem != "" {
-			return fmt.aprintf("%v %s: %s", r.loc, r.pattern, problem)
-		}
-	}
+	contract(app)
 	switch {
+	case app.problem != "":
+		return app.problem
 	case store == "":
 		return ""
 	case is_database(store):
@@ -93,6 +72,12 @@ close :: proc(app: ^App) {
 		free(rows)
 	}
 	delete(app.tables)
+	for r in app.routes {
+		delete(r.failures)
+		delete(r.grants)
+	}
+	delete(app.routes)
+	delete(app.problem)
 	os.close(app.journal)
 	disconnect(&app.database)
 }
@@ -103,25 +88,29 @@ call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Rout
 	context.temp_allocator = context.allocator
 
 	path, _, query := strings.partition(target, "?")
-	path_exists: bool
-	r, path_exists = match(app.routes, method, path)
+	allow: string
+	r, allow = match(app.routes[:], method, path)
 	if r == nil {
-		if path_exists {
-			return refuse(405, "Method_Not_Allowed", method), nil
+		if allow == "" {
+			return refuse(404, "not_found", "no such route"), nil
 		}
-		return refuse(404, "Not_Found", "no such route"), nil
+		out = refuse(405, "method_not_allowed", method)
+		out.allow = allow
+		return out, nil
 	}
-	request, problem := bind(r, path, query, body)
+	input, problem := bind(r, path, query, body)
 	if problem != "" {
-		return refuse(400, "Invalid", problem), r
+		return refuse(400, "invalid", problem), r
 	}
-	return turn(app, r, request), r
+	return turn(app, r, input), r
 }
 
-// match picks the route for a path. Where two fit, the one with the earlier fixed segment wins.
+// match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
+// one it says which methods the path has.
 @(private)
-match :: proc(routes: []Route, method, path: string) -> (best: ^Route, path_exists: bool) {
+match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: string) {
 	best_shape: u64
+	others: [dynamic; 16]string
 	for &r in routes {
 		names, values := r.path, path
 		shape: u64 // one bit per segment, set for a parameter
@@ -132,28 +121,25 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, path_exis
 			shape = shape << 1 | u64(is_param)
 			fits &&= value != "" if is_param else value == name
 		}
-		path_exists ||= fits
-		if fits && r.method == method && (best == nil || shape < best_shape) {
+		switch {
+		case !fits:
+		case r.method != method:
+			if !slice.contains(others[:], r.method) {
+				append(&others, r.method)
+			}
+		case best == nil || shape < best_shape:
 			best, best_shape = &r, shape
 		}
+	}
+	if best == nil && len(others) > 0 {
+		allow = strings.join(others[:], ", ")
 	}
 	return
 }
 
-// turn is the one seam. HTTP, tests, examples and replay all come through here:
-//
-//	(state, route, request, inputs) -> (status, response, effects)
-//
-// Replay passes the inputs it recorded. Such a turn is neither journaled nor applied.
+// turn performs one live request, then saves and applies what it wrote.
 @(private)
-turn :: proc(app: ^App, r: ^Route, request: rawptr, recorded: Maybe(Inputs) = nil) -> Outcome {
-	t := Turn {
-		app     = app,
-		route   = r,
-		request = request,
-	}
-	t.text, _ = to_json({request, request_type(r).id})
-
+turn :: proc(app: ^App, r: ^Route, input: rawptr) -> Outcome {
 	if r.writes {
 		sync.lock(&app.writer)
 	}
@@ -164,36 +150,26 @@ turn :: proc(app: ^App, r: ^Route, request: rawptr, recorded: Maybe(Inputs) = ni
 	if r.writes && app.database.lost {
 		if problem := connect(app); problem != "" {
 			fmt.eprintln("vow: still without the database:", problem)
-			return refuse(503, "Unavailable", "the database cannot be reached")
+			return refuse(503, "unavailable", "the database cannot be reached")
 		}
 	}
 
-	replaying: bool
+	t := Turn {
+		app   = app,
+		route = r,
+		now   = time_now(),
+	}
 	{
 		sync.shared_guard(&app.lock)
-		if t.inputs, replaying = recorded.?; !replaying {
-			for side in r.needs {
-				if side.kind == .Fresh {
-					rows := rows_of(app, side.type)
-					t.inputs.fresh[rows.name] = rows.next
-				}
-			}
-		}
-		t.out.inputs, _ = to_json(t.inputs)
-
-		before := dump(app) if app.check_purity else ""
-		run_handler(&t)
-		if app.check_purity && dump(app) != before {
-			fail(&t, "it changed the store without returning an effect")
-		}
+		perform(&t, input)
 
 		// The line of a read goes in the journal file before a write can change what it saw. A database
 		// only gets the reads that failed: the rest would cost a trip each, and loading does not need them.
-		if !replaying && !r.writes && (!has_database || t.out.fault != "") && !record(&t) {
-			return refuse(503, "Unavailable", "the journal cannot be written")
+		if !r.writes && (!has_database || t.out.fault != "") && !record(&t) {
+			return refuse(503, "unavailable", "the journal cannot be written")
 		}
 	}
-	if replaying || !r.writes {
+	if !r.writes {
 		return t.out
 	}
 
@@ -206,102 +182,95 @@ turn :: proc(app: ^App, r: ^Route, request: rawptr, recorded: Maybe(Inputs) = ni
 	}
 	sync.guard(&app.lock)
 	if !has_database && !record(&t) {
-		return refuse(503, "Unavailable", "the journal cannot be written")
+		return refuse(503, "unavailable", "the journal cannot be written")
 	}
-	apply(app, t.inputs, t.effects[:])
+	apply(app, t.effects[:])
 	return t.out
 }
 
+// perform is the one seam. HTTP, tests, stories and replay all come through here:
+//
+//	(state, now, operation, input) -> (status, response, writes)
+//
+// It leaves the state alone. Everything the handler did is in the turn.
 @(private)
-run_handler :: proc(t: ^Turn) {
+perform :: proc(t: ^Turn, input: rawptr) {
+	t.input, _ = to_json({input, request_type(t.route).id})
+	caps := new_value(type_info_of(t.route.caps))
+	for grant in t.route.grants {
+		Raw_Cap :: struct {
+			turn: ^Turn,
+			rows: ^Rows,
+		}
+		at := uintptr(caps) + grant.at
+		if grant.rows == nil {
+			(^Time)(at)^ = t.now
+		} else {
+			(^Raw_Cap)(at)^ = {t, grant.rows}
+		}
+	}
+
 	context.user_ptr = t
 	// Odin cannot recover from a failed bounds check, so the process still dies.
 	// The journal keeps the request that did it.
 	context.assertion_failure_proc = proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 		t := (^Turn)(context.user_ptr)
 		fail(t, fmt.aprintf("%s: %s", prefix, message))
-		record(t)
-		fmt.eprintfln("vow: %s failed on %s %s", t.route.name, t.route.pattern, t.text)
+		if t.at == "" {
+			record(t)
+		} else {
+			fmt.eprintf("%s: ", t.at)
+		}
+		fmt.eprintfln("%s crashed on %s %s", t.route.name, t.route.pattern, t.input)
 		runtime.default_assertion_failure_proc(prefix, message, loc)
 	}
-	t.route.call(t, t.route.handler)
+	t.route.call(t, caps, input)
 }
 
-// finish receives the results of the handler. Rows and text still belong to the turn.
+// finish receives the results of the handler. What they point at still belongs to the turn.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
-	for result, i in results {
-		if t.route.gives[i].kind == .Refusal {
-			if refusal := refusal_kind(reflect.union_variant_typeid(result)); refusal != nil {
-				inputs := t.out.inputs
-				t.out = refuse(refusal.status, refusal.name, (^string)(result.data)^)
-				t.out.inputs = inputs
-				return
-			}
-		}
+	if t.out.fault != "" {
+		clear(&t.effects) // the handler went on after a fault
+		return
 	}
-
 	t.out.status = 204
-	texts: [dynamic]string
-	for result, i in results {
-		if dangles(result.data, type_info_of(result.id), uintptr(t)) {
-			fail(t, fmt.aprintf("result %d holds a slice of the handler's own stack; build it with make or append", i))
-			return
-		}
-		side := t.route.gives[i]
-		if side.kind == .Body {
-			t.out.status = 200
-			ok: bool
-			if t.out.response, ok = to_json(result); !ok {
-				fail(t, "the response holds a number that is not finite")
-				return
+	for result in results {
+		type := type_info_of(result.id)
+		if _, is_error := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_error {
+			t.failure = reflect.union_variant_typeid(result)
+			for kind in t.route.failures {
+				if kind.type == t.failure {
+					t.out = refuse(kind.status, code_of(kind.type), (^string)(result.data)^)
+					clear(&t.effects)
+					return
+				}
 			}
-		}
-		if side.kind != .Put && side.kind != .Del {
 			continue
 		}
-
-		// Put and Del have one field, so an effect is laid out like its row or its id.
-		effects := runtime.Raw_Slice{result.data, 1}
-		if side.many {
-			effects = (^runtime.Raw_Slice)(result.data)^
+		if dangles(result.data, type, uintptr(t)) {
+			fail(t, "the response holds a slice of the handler's own stack; build it with make or append")
+			return
 		}
-		size := type_info_of(side.type).size if side.kind == .Put else size_of(Id)
-		for j in 0 ..< effects.len {
-			text, fault := add_effect(t, side, rawptr(uintptr(effects.data) + uintptr(j * size)))
-			if fault != "" {
-				fail(t, fault)
-				return
-			}
-			append(&texts, text)
+		ok: bool
+		if t.out.response, ok = to_json(result); !ok {
+			fail(t, "the response holds a number or a time that JSON cannot")
+			return
+		}
+		t.out.status = 200
+	}
+
+	for &effect in t.effects {
+		if effect.row == nil {
+			continue
+		}
+		ok: bool
+		if effect.json, ok = to_json({effect.row, effect.rows.type}); !ok {
+			fail(t, fmt.aprintf("a row of %s holds a number or a time that JSON cannot", effect.rows.name))
+			return
 		}
 	}
-	t.out.effects = texts[:]
-}
-
-// add_effect copies one effect out of the results, which are gone once the handler's call is over.
-@(private)
-add_effect :: proc(t: ^Turn, side: Side, data: rawptr) -> (text: string, fault: string) {
-	rows := rows_of(t.app, side.type)
-	if side.kind == .Del {
-		id := (^Id)(data)^
-		append(&t.effects, Effect{kind = .Del, rows = rows, id = id})
-		return fmt.aprintf("del %s %d", rows.name, i64(id)), ""
-	}
-
-	size := type_info_of(side.type).size
-	row, _ := mem.alloc(size)
-	mem.copy(row, data, size)
-	id := (^Id)(uintptr(row) + rows.id_at)^
-	if id == 0 {
-		return "", fmt.aprintf("it returned a vow.Put(%s) without an id", rows.name)
-	}
-	json_text, ok := to_json({row, side.type})
-	if !ok {
-		return "", fmt.aprintf("a vow.Put(%s) holds a number that is not finite", rows.name)
-	}
-	append(&t.effects, Effect{.Put, rows, id, row, json_text})
-	return fmt.aprintf("put %s %s", rows.name, json_text), ""
+	t.out.writes = write_effects(t.effects[:])
 }
 
 // dangles finds slices that point into a frame the handler has already left, such as a literal
@@ -337,47 +306,27 @@ dangles :: proc(value: rawptr, type: ^runtime.Type_Info, turn: uintptr) -> bool 
 	return false
 }
 
-// fail turns the outcome into a 500 with no effects.
+// fail turns the outcome into a 500 that wrote nothing.
 @(private)
 fail :: proc(t: ^Turn, fault: string) {
-	inputs := t.out.inputs
-	t.out = refuse(500, "Fault", "the handler failed")
-	t.out.inputs = inputs
+	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)
 	clear(&t.effects)
 }
 
 @(private)
-Refusal_Kind :: struct {
-	type:   typeid,
-	status: int,
-	name:   string,
+fail_missing :: proc(t: ^Turn, rows: ^Rows, id: Id) {
+	fail(t, fmt.aprintf("it updated row %d of %s, which is not there", i64(id), rows.name))
 }
 
 @(private)
-refusal_kinds := [?]Refusal_Kind {
-	{Invalid, 400, "Invalid"},
-	{Forbidden, 403, "Forbidden"},
-	{Not_Found, 404, "Not_Found"},
-	{Conflict, 409, "Conflict"},
+Error_Body :: struct {
+	error:   string,
+	message: string,
 }
 
 @(private)
-refusal_kind :: proc(type: typeid) -> ^Refusal_Kind {
-	for &kind in refusal_kinds {
-		if kind.type == type {
-			return &kind
-		}
-	}
-	return nil
-}
-
-@(private)
-refuse :: proc(status: int, error, message: string) -> Outcome {
-	Body :: struct {
-		error:   string,
-		message: string,
-	}
-	text, _ := to_json(Body{error, message})
+refuse :: proc(status: int, code, message: string) -> Outcome {
+	text, _ := to_json(Error_Body{code, message})
 	return {status = status, response = text}
 }

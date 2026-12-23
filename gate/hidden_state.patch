@@ -1,22 +1,20 @@
-A handler remembers something outside the tables, so replay gives another answer.
+A handler remembers something outside the tables, so a replay gives another answer.
 
-expect: 1_lint FAILED, 6_examples FAILED
-shows: now       200 {"id":1,"title":"milk","body":"many"}
+expect: lint FAILED, stories FAILED
+shows: these differences appear only the second time it runs
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -27,8 +27,14 @@
+@@ -22,8 +22,11 @@
  	return note, nil
  }
  
 +created: int
 +
- create_note :: proc(draft: Draft, fresh: vow.Fresh(Note)) -> (Note, vow.Put(Note)) {
- 	note := Note{fresh.id, draft.title, draft.body.? or_else ""}
+ notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {
+-	return vow.create(&caps.notes, Note{title = input.title, body = input.body.? or_else ""})
 +	created += 1
-+	if created > 2 {
-+		note.body = "many"
-+	}
- 	return note, {note}
++	return vow.create(&caps.notes, Note{title = input.title, body = "many" if created > 3 else input.body.? or_else ""})
  }
  
+ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {

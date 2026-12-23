@@ -56,13 +56,13 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	front := (^Front)(data)
 	body, ok := http.body_parser_collect(ctx)
 	if !ok {
-		send(ctx, refuse(400, "Invalid", "the body cannot be read"))
+		send(ctx, refuse(400, "invalid", "the body cannot be read"))
 		return
 	}
 	job := Job{front, ctx, nil, http.method_string(ctx.req.line.method), ctx.req.line.target, string(body), {}}
 
 	path, _, _ := strings.partition(job.target, "?")
-	r, _ := match(front.app.routes, job.method, path)
+	r, _ := match(front.app.routes[:], job.method, path)
 	if r == nil || !r.writes || front.app.database.url == "" {
 		job.out, _ = call(front.app, job.method, job.target, job.body)
 		send(ctx, job.out)
@@ -89,6 +89,9 @@ write_turn :: proc(task: thread.Task) {
 @(private)
 send :: proc(ctx: ^http.Ctx, out: Outcome) {
 	ctx.res.status = http.Status(out.status)
+	if out.allow != "" {
+		http.set_header(ctx, "Allow", out.allow)
+	}
 	if out.response == "" {
 		http.respond(ctx)
 		return

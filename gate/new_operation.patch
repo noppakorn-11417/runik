@@ -1,0 +1,119 @@
+A new operation has a handler and no story, so nobody has seen what it does.
+
+expect: stories FAILED, accepted WAITS
+shows: notes/stories: no story shows GET /count succeeding
+
+--- a/notes/contract.gen.odin
++++ b/notes/contract.gen.odin
+@@ -9,9 +9,21 @@
+ 	body:  string,
+ }
+ 
++Count :: struct {
++	count: i64,
++}
++
+ Not_Found :: distinct vow.Failure(404)
+ Title_Taken :: distinct vow.Failure(409)
+ 
++// GET /count
++// How many notes there are.
++Notes_Count :: #type proc(caps: ^Notes_Count_Caps) -> Count
++Notes_Count_Caps :: struct {
++	now:   vow.Time,
++	notes: vow.Cap(Note, {.Read}),
++}
++
+ // GET /notes
+ // Every note whose title contains q, or every note.
+ Notes_List :: #type proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note
+@@ -71,6 +83,7 @@
+ 
+ contract :: proc(app: ^vow.App) {
+ 	vow.table(app, "notes", Note)
++	vow.route(app, "GET /count", Notes_Count, notes_count)
+ 	vow.route(app, "GET /notes", Notes_List, notes_list)
+ 	vow.route(app, "GET /notes/:id", Notes_Read, notes_read)
+ 	vow.route(app, "POST /notes", Notes_Create, notes_create)
+--- a/notes/contract.tsp
++++ b/notes/contract.tsp
+@@ -17,6 +17,16 @@
+   body: string;
+ }
+ 
++model Count {
++  count: int64;
++}
++
++/** How many notes there are. */
++@route("/count")
++@get
++@reads(Note)
++op count(): Count;
++
+ @route("/notes")
+ interface Notes {
+   /** Every note whose title contains q, or every note. */
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -3,6 +3,10 @@
+ import "../vow"
+ import "core:strings"
+ 
++notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
++	return {i64(len(vow.find(&caps.notes)))}
++}
++
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
+ 	q := input.q.? or_else ""
+ 	found: [dynamic]Note
+--- a/notes/openapi.json
++++ b/notes/openapi.json
+@@ -6,6 +6,25 @@
+   },
+   "tags": [],
+   "paths": {
++    "/count": {
++      "get": {
++        "operationId": "count",
++        "description": "How many notes there are.",
++        "parameters": [],
++        "responses": {
++          "200": {
++            "description": "The request has succeeded.",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "$ref": "#/components/schemas/Count"
++                }
++              }
++            }
++          }
++        }
++      }
++    },
+     "/notes": {
+       "get": {
+         "operationId": "Notes_list",
+@@ -258,6 +277,21 @@
+   },
+   "components": {
+     "schemas": {
++      "Count": {
++        "type": "object",
++        "required": [
++          "count"
++        ],
++        "properties": {
++          "count": {
++            "type": "integer",
++            "format": "int64"
++          }
++        },
++        "unevaluatedProperties": {
++          "not": {}
++        }
++      },
+       "Vow.Id": {
+         "type": "integer",
+         "format": "int64",

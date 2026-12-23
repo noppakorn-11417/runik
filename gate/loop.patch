@@ -1,0 +1,15 @@
+A handler never ends.
+
+expect: stories FAILED
+shows: notes/stories/notes.tsv:4: notes_list GET /notes {} is still running after 2s
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -6,6 +6,7 @@
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
+ 	q := input.q.? or_else ""
+ 	found: [dynamic]Note
++	for i := 0; i >= 0; {}
+ 	for note in vow.find(&caps.notes) {
+ 		if strings.contains(note.title, q) {
+ 			append(&found, note)

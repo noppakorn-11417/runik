@@ -1,0 +1,16 @@
+Somebody changed the contract and did not generate the Odin file again.
+
+expect: contract FAILED, accepted WAITS
+shows: notes/contract.gen.odin:44: this is not what contract.tsp says: run ./generate
+
+--- a/notes/contract.tsp
++++ b/notes/contract.tsp
+@@ -30,7 +30,7 @@
+ 
+   @post
+   @creates(Note)
+-  create(@minLength(1) @maxLength(80) title: string, body?: string): Note;
++  create(@minLength(1) @maxLength(90) title: string, body?: string): Note;
+ 
+   /** Gives a note another title. No two notes may have the same one after a rename. */
+   @patch
