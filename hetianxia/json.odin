@@ -333,8 +333,9 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 	return wrong(r, "wrong type")
 }
 
-// to_json writes a value. It fails only on what JSON does not have: NaN, the infinities, and a time past
-// the year 9999.
+// to_json writes a value. It fails on everything from_json would not read: NaN, the infinities, a time past
+// the year 9999, an enum value without a name, and a text that is not UTF-8 or has a zero in it. If one of
+// these were stored, the app could not open again.
 @(private)
 to_json :: proc(value: any) -> (text: string, ok: bool) {
 	b := strings.builder_make(0, 256)
@@ -352,11 +353,10 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 	value := any{data, type.id}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
-		write_text(b, (^string)(data)^)
-		return true
+		return write_text(b, (^string)(data)^)
 	case ^runtime.Type_Info_Enum:
-		write_text(b, reflect.enum_string(value))
-		return true
+		name := reflect.enum_name_from_value_any(value) or_return
+		return write_text(b, name)
 	case ^runtime.Type_Info_Boolean:
 		on, _ := reflect.as_bool(value)
 		strings.write_string(b, "true" if on else "false")
@@ -408,9 +408,11 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 
 // write_text copies text in runs. Letters of every script stay themselves, and so do combining marks:
 // core escapes those, which turns every Thai vowel and tone mark into \u0e48, and people read the journal.
-// What nobody can see is escaped, so it shows up in a review.
-@(private = "file")
-write_text :: proc(b: ^strings.Builder, text: string) {
+// What nobody can see is escaped, so it shows up in a review. It writes every text, and says whether that
+// text would be read back as it is.
+@(private)
+write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
+	is_exact = true
 	strings.write_byte(b, '"')
 	start := 0
 	for i := 0; i < len(text); {
@@ -426,6 +428,7 @@ write_text :: proc(b: ^strings.Builder, text: string) {
 			i += width
 			continue
 		}
+		is_exact &&= c != 0 && (r != utf8.RUNE_ERROR || width > 1)
 		strings.write_string(b, text[start:i])
 		json.write_json_escaped_rune(strings.to_writer(b), r)
 		i += width
@@ -433,6 +436,7 @@ write_text :: proc(b: ^strings.Builder, text: string) {
 	}
 	strings.write_string(b, text[start:])
 	strings.write_byte(b, '"')
+	return
 }
 
 // A Maybe(T) is the only union in plain data. Its T starts where the Maybe does.

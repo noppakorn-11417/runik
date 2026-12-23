@@ -73,7 +73,7 @@ curl -X POST 127.0.0.1:8080/notes -d '{"title":"buy eggs"}'
 curl 127.0.0.1:8080/notes
 ```
 
-To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afterwards.
+To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afterwards.
 
 ## Roadmap
 

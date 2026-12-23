@@ -3,7 +3,7 @@
 #
 #   ./generate [app]     default notes
 #
-# Needs Node 20 or newer. Building and running an app do not, because the result is in version control.
+# Needs Node 22 or newer. Building and running an app do not, because the result is in version control.
 set -eu
 cd "$(dirname "$0")"
 app=${1:-notes}

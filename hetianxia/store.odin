@@ -63,15 +63,18 @@ search :: proc(list: []Entry, id: Id) -> (index: int, found: bool) {
 // so they never wait for it, and undoing a turn is forgetting it.
 
 @(private)
-Key :: struct {
-	rows: ^Rows,
-	id:   Id,
-}
-
-@(private)
 write_effect :: proc(t: ^Turn, rows: ^Rows, id: Id, row: rawptr) {
-	t.latest[{rows, id}] = len(t.effects)
 	append(&t.effects, Effect{rows = rows, id = id, row = row})
+	if rows not_in t.changed {
+		t.changed[rows] = {}
+	}
+	list := &t.changed[rows]
+	i, found := search(list[:], id)
+	if found {
+		list[i].row = row
+	} else {
+		inject_at(list, i, Entry{id, row})
+	}
 }
 
 @(private)
@@ -83,8 +86,8 @@ next_id :: proc(t: ^Turn, rows: ^Rows) -> Id {
 
 @(private)
 visible :: proc(t: ^Turn, rows: ^Rows, id: Id) -> (row: rawptr) {
-	if i, changed := t.latest[{rows, id}]; changed {
-		return t.effects[i].row
+	if i, found := search(t.changed[rows][:], id); found {
+		return t.changed[rows][i].row
 	}
 	if i, found := search(rows.list[:], id); found {
 		return rows.list[i].row
@@ -186,14 +189,7 @@ Walk :: struct {
 
 @(private)
 walk_rows :: proc(t: ^Turn, rows: ^Rows, after: Id, newest: bool) -> Walk {
-	changed: [dynamic]Entry
-	for effect, i in t.effects {
-		if effect.rows == rows && t.latest[{rows, effect.id}] == i {
-			append(&changed, Entry{effect.id, effect.row})
-		}
-	}
-	slice.sort_by(changed[:], proc(a, b: Entry) -> bool {return a.id < b.id})
-	return {beyond(rows.list[:], after, newest), beyond(changed[:], after, newest), newest}
+	return {beyond(rows.list[:], after, newest), beyond(t.changed[rows][:], after, newest), newest}
 }
 
 // beyond is the part of a list that follows a row. The row itself may be gone.

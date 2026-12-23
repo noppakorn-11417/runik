@@ -110,7 +110,9 @@ write_and_fail :: proc(caps: ^Writes) -> Item_Error {
 
 @(private = "file")
 update_missing :: proc(caps: ^Writes) {
+	first := create(&caps.items, Item{name = "before"})
 	update(&caps.items, Item{id = 99, name = "lost"})
+	read(&caps.items, first.id)
 	create(&caps.items, Item{name = "after"})
 }
 
@@ -403,11 +405,22 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 	epoch, _ := read_time("2026-12-23T09:00:00Z")
 	testing.expect_value(t, i64(epoch), 1798016400000000)
 
+	// Nothing is written that could not be read back.
 	zero := 0.0
 	for number in ([]f64{zero / zero, 1 / zero, -1 / zero}) {
 		_, ok = to_json([]One(f64){{1}, {number}})
 		testing.expectf(t, !ok, "%v was written as JSON", number)
 	}
+	for broken in ([]string{"\x00", "a\x00", "ก"[:1], "ไข่"[:4], "\xff"}) {
+		_, ok = to_json([]One(string){{"a"}, {broken}})
+		testing.expectf(t, !ok, "%q was written as JSON", broken)
+	}
+	for size in ([]Size{Size(2), Size(-1)}) {
+		_, ok = to_json([]One(Size){{.small}, {size}})
+		testing.expectf(t, !ok, "%v was written as JSON", size)
+	}
+	// An answer to a client has no choice.
+	testing.expect_value(t, refuse(400, "invalid", "ก"[:1]).response, `{"error":"invalid","message":"�"}`)
 }
 
 @(test)

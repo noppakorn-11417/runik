@@ -242,7 +242,7 @@ test :: proc() -> Step {
 	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
 	expect(&problems, module_of("hetianxia-tsp/test/everything"))
 	if has_node {
-		expect(&problems, {"node", "--test", "--test-reporter=dot", "hetianxia-tsp/test"})
+		expect(&problems, {"node", "--test", "--test-reporter=dot", "hetianxia-tsp/test/emitter.test.js"})
 	}
 	if len(problems) > 0 {
 		os.remove(STAMP)

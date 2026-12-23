@@ -42,7 +42,7 @@ Turn :: struct {
 	at:        string, // the line of a story or a journal this turn comes from, empty for a live one
 	input:     string, // as JSON
 	effects:   [dynamic]Effect, // in the order the handler wrote them
-	latest:    map[Key]int, // the last effect on each row
+	changed:   map[^Rows][dynamic]Entry, // what each table has now that it did not have before, in id order
 	next:      map[^Rows]Id, // of the next new row, for tables this turn already added to
 	looked_at: int, // how many rows a find went through
 	failure:   typeid, // what the handler failed with, nil when it succeeded
@@ -293,7 +293,7 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 	if data != nil {
 		ok: bool
 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
-			fail(t, "the response holds a number or a time that JSON cannot")
+			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
 		t.out.status = 200
@@ -305,12 +305,15 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		}
 		ok: bool
 		if effect.json, ok = to_json({effect.row, effect.rows.type}); !ok {
-			fail(t, fmt.aprintf("a row of %s holds a number or a time that JSON cannot", effect.rows.name))
+			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, effect.rows.name))
 			return
 		}
 	}
 	t.out.writes = write_effects(t.effects[:])
 }
+
+@(private)
+UNWRITABLE :: "something that could not be read back: a number or a time that JSON does not have, an enum value without a name, or a text that is not UTF-8 or has a zero in it"
 
 @(private)
 FRAMES :: 64 * 1024
@@ -352,6 +355,7 @@ fail :: proc(t: ^Turn, fault: string) {
 	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)
 	clear(&t.effects)
+	clear(&t.changed) // a handler in this program goes on, and must not find what is gone
 }
 
 @(private)
@@ -360,8 +364,14 @@ Error_Body :: struct {
 	message: string,
 }
 
+// refuse never fails. In a message a character that cannot be written becomes one that says so.
 @(private)
 refuse :: proc(status: int, code, message: string) -> Outcome {
-	text, _ := to_json(Error_Body{code, message})
-	return {status = status, response = text}
+	b := strings.builder_make(0, 64 + len(message))
+	strings.write_string(&b, `{"error":`)
+	write_text(&b, code)
+	strings.write_string(&b, `,"message":`)
+	write_text(&b, message)
+	strings.write_byte(&b, '}')
+	return {status = status, response = strings.to_string(b)}
 }

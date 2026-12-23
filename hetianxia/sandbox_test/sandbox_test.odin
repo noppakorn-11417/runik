@@ -53,7 +53,10 @@ a_handler_fails_alone :: proc(t: ^testing.T) {
 		{.huge_answer, "go_wrong: it writes and returns more than 16 MB"},
 		{.dangling, "go_wrong: the response holds a slice of the handler's own stack"},
 		{.no_such_row, "go_wrong: it updated row 999 of things, which is not there"},
-		{.not_a_number, "go_wrong: the response holds a number or a time that JSON cannot"},
+		{.not_a_number, "go_wrong: the response holds something that could not be read back"},
+		{.no_name, "go_wrong: a row of things holds something that could not be read back"},
+		{.half_a_letter, "go_wrong: a row of things holds something that could not be read back"},
+		{.zero_in_text, "go_wrong: the response holds something that could not be read back"},
 	}
 	for c, i in cases {
 		testing.expect_value(t, ask(&app, .none).status, 200)

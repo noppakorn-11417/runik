@@ -9,6 +9,7 @@ Thing :: struct {
 	name: string,
 	tags: []string,
 	size: Maybe(f64),
+	last: Way,
 }
 
 Way :: enum {
@@ -25,6 +26,9 @@ Way :: enum {
 	dangling,
 	no_such_row,
 	not_a_number,
+	no_name,
+	half_a_letter,
+	zero_in_text,
 	remember,
 	much,
 }
@@ -120,6 +124,14 @@ go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Th
 	case .not_a_number:
 		zero := f64(input.number - input.number)
 		things[0].size = zero / zero
+	case .no_name:
+		thing.last = Way(input.number * 100)
+		hetianxia.update(&caps.things, thing)
+	case .half_a_letter:
+		thing.name = "ไข่"[:4]
+		hetianxia.update(&caps.things, thing)
+	case .zero_in_text:
+		things[0].name = string(make([]byte, 2))
 	case .remember:
 		remembered += 1
 		if remembered > 1 {
