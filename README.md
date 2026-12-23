@@ -1,77 +1,92 @@
 # Hetianxia
 
 > [!WARNING]
-> **Early development.** ยังไม่มี release, API เปลี่ยนได้ทุกวัน และยังไม่ควรใช้กับงานจริง
+> **Early development.** There is no release yet, the API can change any day, and it is not ready for production.
 
-*An early-stage web framework for [Odin](https://odin-lang.org), made so that AI agents write the features and people review what they promise. Not ready for production. The docs are in Thai.*
+A web framework for [Odin](https://odin-lang.org), designed so that AI agents write the features and people can review them quickly. A person reads two things: the contract, which says what each endpoint may do, and the stories, which show what it answers. `./check` takes care of the rest.
 
-Web framework สำหรับภาษา Odin ที่ออกแบบให้ AI เขียน feature แล้วคนตรวจได้เร็ว คนอ่านแค่สองอย่าง คือ endpoint ทำอะไรได้บ้าง กับตัวอย่างที่มันตอบจริง ที่เหลือให้ `./check` ตรวจ
+Hetianxia is a temporary name. In the code the package is still called `vow`.
 
-Hetianxia เป็นชื่อชั่วคราว ในโค้ด package ยังชื่อ `vow`
+## What it looks like
 
-## หน้าตาโค้ด
+**A person approves** the contract. It is written in [TypeSpec](https://typespec.io) and includes which tables an operation may touch, and how.
 
-Handler เป็น procedure ธรรมดาที่ไม่รู้จัก HTTP หรือ database สิ่งที่มันขอและสิ่งที่มันเปลี่ยนอยู่ใน signature ทั้งหมด
+```typespec
+@patch
+@reads(Note)
+@updates(Note)
+rename(@path id: Id, @minLength(1) @maxLength(80) title: string): Note | NotFound | TitleTaken;
+```
+
+**An AI writes** the handler. If it uses a right the contract does not give, or fails in a way the contract does not mention, it does not compile.
 
 ```odin
-Note  :: struct {id: vow.Id, title: string, body: string}
-Draft :: struct {title: string `rule:"required max=80"`, body: Maybe(string)}
-
-create_note :: proc(draft: Draft, fresh: vow.Fresh(Note)) -> (Note, vow.Put(Note)) {
-	note := Note{fresh.id, draft.title, draft.body.? or_else ""}
-	return note, {note}
+notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
+	note, found := vow.read(&caps.notes, input.id)
+	if !found {
+		return {}, Not_Found{"no such note"}
+	}
+	for other in vow.find(&caps.notes, "title", input.title) {
+		if other.id != note.id {
+			return {}, Title_Taken{"another note has this title"}
+		}
+	}
+	note.title = input.title
+	vow.update(&caps.notes, note)
+	return note, nil
 }
 ```
 
-```odin
-vow.route("POST /notes", create_note)
-```
+The whole example app is in [`notes/`](notes).
 
-## ทำอะไรได้แล้ว
+## What works
 
-- **อ่าน request แบบเข้ม** field ที่ขาด, type ผิด หรือเลขเกินช่วงได้ 400 ก่อนถึง handler
-- **เก็บข้อมูลใน Postgres** หนึ่ง request คือหนึ่ง transaction และอ่านจาก memory จึงไม่ต้องรอ database
-- **Journal** จดทุก request ที่เปลี่ยนข้อมูล เอากลับมารันกับโค้ดปัจจุบันเพื่อดูว่าคำตอบเปลี่ยนไหม
-- **`./check`** คำสั่งเดียวตรวจ lint, compile, test, AddressSanitizer และบอกว่าอะไรรอให้คนยอมรับ
+- **One contract for code and documentation.** `./generate` turns `contract.tsp` into Odin and OpenAPI, and refuses anything the framework cannot keep its word on.
+- **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
+- **One request is one transaction.** When it fails, everything it wrote is undone. Readers never wait for writers.
+- **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
+- **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and says what is waiting for a person.
 
-## ยังทำไม่ได้
+## What does not work yet
 
-- Login และสิทธิ์ของผู้ใช้
-- HTTPS ต้องมี proxy เช่น Caddy อยู่ข้างหน้า
-- เรียก service ภายนอก, อัปโหลดไฟล์ และ WebSocket
-- Handler ที่อ่านเกินขอบเขตของ slice ยังทำให้แอปดับทั้งตัว ข้อมูลไม่หาย แต่ต้องเปิดใหม่
-- รันได้ทีละหนึ่งแอปต่อหนึ่ง database และข้อมูลทั้งหมดต้องพอดีกับ memory
+- Logins and permissions of users.
+- HTTPS. Put a proxy such as Caddy in front.
+- Calling other services, background jobs, file uploads and WebSockets.
+- A handler that reads past the end of a slice still takes the whole app down. No data is lost, but it has to be started again.
+- One app per database, and all data has to fit in memory.
 
-## ลองรัน
+## Try it
 
-ทดสอบบน macOS ที่เป็น Apple silicon เท่านั้น ต้องมี Docker กับ Homebrew
+Only tested on macOS with Apple silicon. You need Docker and Homebrew.
 
 ```sh
 brew install llvm@22 libpq
 git clone https://github.com/noppakorn-11417/Hetianxia.git
 cd Hetianxia
-./setup      # build compiler ของ Odin รุ่นที่ล็อกไว้ ทำครั้งเดียว
-./serve      # เปิด Postgres กับแอปตัวอย่างที่ http://127.0.0.1:8080
+./setup      # builds the pinned Odin compiler, once
+./serve      # starts Postgres and the example app on http://127.0.0.1:8080
 ```
 
 ```sh
-curl -X POST 127.0.0.1:8080/notes -d '{"title":"ซื้อไข่"}'
+curl -X POST 127.0.0.1:8080/notes -d '{"title":"buy eggs"}'
 curl 127.0.0.1:8080/notes
 ```
 
-## แผน
+To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afterwards.
 
-| ช่วง | เรื่อง | สถานะ |
+## Roadmap
+
+| Phase | What | Status |
 |---|---|---|
-| Phase 0 | Handler, journal, คำสั่งตรวจ และ Postgres | เสร็จ |
-| Phase 1 | เขียน contract ด้วย TypeSpec แล้วสร้างโค้ดกับ OpenAPI จากมัน | กำลังทำ |
-| Phase 3 | รัน handler ใน WebAssembly ให้ตัวที่พังกระทบแค่ request ของตัวเอง | ถัดไป |
-| Phase 2 | ผู้ใช้, เจ้าของข้อมูล และการเรียก service ภายนอก | หลังจากนั้น |
+| 0 | Handlers, the journal, `./check` and Postgres | Done |
+| 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | In progress |
+| 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Next |
+| 2 | Users, ownership of data and calls to other services | After that |
 
-## เอกสาร
+## Documentation
 
-- [SPEC.md](SPEC.md) หนึ่ง request ผ่านอะไรบ้าง และรับประกันอะไร
-- [AGENTS.md](AGENTS.md) วิธีเพิ่ม feature สำหรับ AI agent
+- [SPEC.md](SPEC.md): what happens to a request, and what is guaranteed (in Thai)
+- [AGENTS.md](AGENTS.md): how an AI agent adds a feature
 
 ## License
 
