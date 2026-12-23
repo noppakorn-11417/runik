@@ -3,13 +3,13 @@
 > [!WARNING]
 > **Early development.** There is no release yet, the API can change any day, and it is not ready for production.
 
-A web framework for [Odin](https://odin-lang.org), designed so that AI agents write the features and people can review them quickly. A person reads two things: the contract, which says what each endpoint may do, and the stories, which show what it answers. `./check` takes care of the rest.
+A web framework for [Odin](https://odin-lang.org), built for clear boundaries and fast review. You read two things: the contract, which says what each endpoint may do, and the stories, which show what it answers. `./check` takes care of the rest.
 
 Hetianxia is a temporary name. In the code the package is still called `vow`.
 
 ## What it looks like
 
-**A person approves** the contract. It is written in [TypeSpec](https://typespec.io) and includes which tables an operation may touch, and how.
+**First, the contract.** It is written in [TypeSpec](https://typespec.io) and states which tables an operation may touch, and how.
 
 ```typespec
 @patch
@@ -18,7 +18,7 @@ Hetianxia is a temporary name. In the code the package is still called `vow`.
 rename(@path id: Id, @minLength(1) @maxLength(80) title: string): Note | NotFound | TitleTaken;
 ```
 
-**An AI writes** the handler. If it uses a right the contract does not give, or fails in a way the contract does not mention, it does not compile.
+**Then, the handler.** If it uses a right the contract does not give, or fails in a way the contract does not mention, it does not compile.
 
 ```odin
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
@@ -45,7 +45,7 @@ The whole example app is in [`notes/`](notes).
 - **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
 - **One request is one transaction.** When it fails, everything it wrote is undone. Readers never wait for writers.
 - **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
-- **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and says what is waiting for a person.
+- **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and points out what still needs review.
 
 ## What does not work yet
 
@@ -61,10 +61,10 @@ Only tested on macOS with Apple silicon. You need Docker and Homebrew.
 
 ```sh
 brew install llvm@22 libpq
-git clone https://github.com/noppakorn-11417/Hetianxia.git
+git clone [https://github.com/noppakorn-11417/Hetianxia.git](https://github.com/noppakorn-11417/Hetianxia.git)
 cd Hetianxia
 ./setup      # builds the pinned Odin compiler, once
-./serve      # starts Postgres and the example app on http://127.0.0.1:8080
+./serve      # starts Postgres and the example app on [http://127.0.0.1:8080](http://127.0.0.1:8080)
 ```
 
 ```sh
@@ -86,7 +86,6 @@ To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afte
 ## Documentation
 
 - [SPEC.md](SPEC.md): what happens to a request, and what is guaranteed (in Thai)
-- [AGENTS.md](AGENTS.md): how an AI agent adds a feature
 
 ## License
 
