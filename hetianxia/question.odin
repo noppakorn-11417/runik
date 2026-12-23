@@ -12,7 +12,7 @@ Question :: struct {
 	table:  int, // which table of the contract. Only a question from the sandbox needs it
 	id:     Id, // of the row to read or drop, or of the last row of the page before
 	field:  int, // the field that has to equal the value, or EVERY_ROW
-	limit:  int,
+	limit:  int, // of rows. In a description, where the data of the module begins
 	newest: bool,
 	value:  u64, // address of the row to write, or of what the field has to equal
 }
@@ -38,7 +38,7 @@ EVERY_ROW :: -1
 // Start is the answer to the first question of a turn in the sandbox.
 @(private)
 Start :: struct {
-	operation: int, // which one of the contract, or DESCRIBE
+	operation: int, // which one of the contract, or DESCRIBE when the instance is new
 	now:       Time,
 }
 
@@ -52,6 +52,7 @@ Finish :: struct {
 	failure: int, // which failure of the operation, counting from 1. 0 when it succeeded
 	message: string,
 	frames:  u64, // an address just above the stack frames the handler had
+	used:    u64, // the end of the memory that was handed out
 }
 
 @(private)

@@ -3,11 +3,11 @@
 #
 #   tools/module <app> <file.wasm> [more flags for odin]
 #
-# The stack is at the start of the memory of a module. It is small because the start is wiped after every
-# turn, see POOL_WIPES in hetianxia/sandbox.odin. With bulk-memory a copy is one instruction, not a loop.
+# The stack is at the start of the memory of a module. It is small because all of it is wiped after every
+# turn, see put_back in hetianxia/sandbox.odin. With bulk-memory a copy is one instruction, not a loop.
 set -eu
 app=$1
 out=$2
 shift 2
 [ -f .odin/wasmtime/version ] || { echo "run ./setup first" >&2; exit 1; }
-exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory -o:speed -extra-linker-flags:"-z stack-size=131072" -out:"$out" "$@"
+exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory -o:speed -extra-linker-flags:"-z stack-size=65536" -out:"$out" "$@"

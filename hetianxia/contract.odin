@@ -43,12 +43,6 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, name := #calle
 	M :: intrinsics.type_proc_return_count(H)
 	#assert(N == 1 || N == 2, "a handler takes its caps, and its input when there is any")
 	#assert(M <= 2, "a handler returns data, an error, both or nothing")
-	when ODIN_OS == .Freestanding {
-		if !is_wanted(app) {
-			return
-		}
-	}
-
 	r := Route {
 		pattern = pattern,
 		name    = name,

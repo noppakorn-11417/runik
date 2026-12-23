@@ -79,6 +79,23 @@ nothing_is_remembered :: proc(t: ^testing.T) {
 	}
 }
 
+// A turn runs in the memory of the one before. It cannot tell.
+@(test)
+memory_is_new_for_every_turn :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: hetianxia.App
+	expect_open(t, &app)
+	defer hetianxia.close(&app)
+	for size in ([]int{1, 5_000, 60_000, 500_000, 1_100_000, 4_000_000}) {
+		for _ in 0 ..< 3 {
+			testing.expect_value(t, ask(&app, .litter, size).status, 200)
+			out := ask(&app, .look, size)
+			testing.expectf(t, out.status == 200 && strings.contains(out.response, `"size":0.0`), "%d bytes: %s", size, out.response)
+			ask(&app, .index)
+		}
+	}
+}
+
 @(test)
 a_turn_tells_how_close_it_came :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -188,7 +205,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 
 	// A question at 0: verb, table, id, field, limit, newest, value. A Finish at 256: data, failure,
-	// message (address and length), frames. The verbs count from 0 in the order of question.odin.
+	// message (address and length), frames, used. The verbs count from 0 in the order of question.odin.
 	IMPORTS :: `(import "hetianxia" "ask" (func $ask (param i32) (result i64))) (import "hetianxia" "take" (func $take (param i32)))`
 	MODULE :: `(module %s (memory (export "memory") 1)
 		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
@@ -251,7 +268,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 	// The last case finished once in good order: an empty list. A single time is an answer.
 	{
 		app: hetianxia.App
-		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), `(call $put (i32.const 256) (i64.const 512)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`))
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), `(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 296) (i64.const 65536)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`))
 		testing.expect_value(t, hetianxia.open(&app, contract, module = module), "")
 		out, _ := hetianxia.call(&app, "GET", "/things", "")
 		testing.expect_value(t, out.response, "[]")
@@ -267,6 +284,8 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(module (memory (export "memory") 1))`, "the sandbox does not start: the module does not export the procedure turn"},
 		{`(module (func (export "turn")))`, "the sandbox does not start: the module does not export its memory"},
 		{`(module (memory (export "memory") 1) (func (export "turn")))`, "the sandbox does not start: it ended without an answer"},
+		{`(module (memory (export "memory") 1) (func (export "turn") (param i64)))`, "the sandbox does not start: expected 1 arguments, got 0"},
+		{`(module (memory (export "memory") 1) (func (export "turn") (result i64) (i64.const 0)))`, "the sandbox does not start: expected 1 results, got 0"},
 		{`(module (memory (export "memory") 1) (func (export "turn") (loop (br 0))))`, "the sandbox does not start: it does too much"},
 		{`(module (memory (export "memory") 300) (func (export "turn")))`, "module memory does not fit"},
 	}

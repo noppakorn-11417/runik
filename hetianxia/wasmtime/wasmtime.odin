@@ -149,6 +149,7 @@ foreign lib {
 	context_get_fuel :: proc(store: ^Context, fuel: ^u64) -> ^Error ---
 	caller_context :: proc(caller: ^Caller) -> ^Context ---
 	func_call :: proc(store: ^Context, func: ^Func, args: rawptr, arg_count: uint, results: rawptr, result_count: uint, trap: ^^Trap) -> ^Error ---
+	func_call_unchecked :: proc(store: ^Context, func: ^Func, args_and_results: [^]Value, count: uint, trap: ^^Trap) -> ^Error ---
 	memory_data :: proc(store: ^Context, memory: ^Memory) -> [^]byte ---
 	memory_data_size :: proc(store: ^Context, memory: ^Memory) -> uint ---
 

@@ -1,6 +1,6 @@
 # 1. Handlers run in WebAssembly, for now
 
-Accepted on 2026-12-23. To be looked at again: see [Later](#later-plain-odin).
+Accepted on 2026-12-23. To be looked at again: see [Later](#later-plain-odin). [ADR 2](0002-instances-are-used-again.md) changes one thing, an instance is used for more than one request now, and has newer numbers.
 
 ## Why something had to change
 

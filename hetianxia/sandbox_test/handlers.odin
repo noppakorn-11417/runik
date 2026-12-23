@@ -31,6 +31,8 @@ Way :: enum {
 	zero_in_text,
 	remember,
 	much,
+	litter,
+	look,
 }
 
 Refused :: distinct hetianxia.Failure(409)
@@ -142,8 +144,28 @@ go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Th
 		// Nothing is wrong with this one, but it uses more than half of the memory.
 		_ = make([]byte, 9 * 1024 * 1024)
 		things[0] = thing
+	case .litter:
+		// Leaves something in all the memory it gets, and deep in the stack.
+		for &c in make([]byte, input.number) {
+			c = 0xaa
+		}
+		things[0].size = f64(dig(200))
+	case .look:
+		// New memory is zero, whatever the turn before did.
+		found := 0
+		for c in make([]byte, input.number) {
+			found += int(c)
+		}
+		things[0].size = f64(found)
 	}
 	return things, nil
+}
+
+@(private)
+dig :: proc(depth: int) -> int {
+	hole: [8]int
+	hole[depth % 8] = -1
+	return (dig(depth - 1) if depth > 0 else 0) + hole[(depth + 1) % 8] + 1
 }
 
 @(private)

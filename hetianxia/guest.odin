@@ -1,6 +1,6 @@
 // The framework inside the sandbox. It holds no data and decides nothing: every word becomes a question to
-// the host, sandbox.odin, which checks it against the contract. An instance of the module lives for one
-// turn, so nothing in here is cleaned up and nothing survives.
+// the host, sandbox.odin, which checks it against the contract. After every turn the host puts the memory
+// back as it was before, so nothing in here is cleaned up and nothing survives.
 #+build freestanding
 package hetianxia
 
@@ -22,9 +22,9 @@ foreign host {
 }
 
 App :: struct {
-	start:       Start,
+	is_ready:    bool, // the contract has been read
 	tables:      [dynamic]typeid, // in the order of the contract
-	listed:      int, // operations the contract has gone through
+	routes:      [dynamic]Route, // in that order too
 	fingerprint: u64,
 }
 
@@ -40,57 +40,56 @@ Turn :: struct {
 @(private)
 Rows :: struct {}
 
-// run performs the turn that the host has for this instance.
+// run is called once when an instance is new, to read the contract, and then once for every turn.
 run :: proc "contextless" (contract: proc(app: ^App)) {
 	context = runtime.default_context()
 	context.allocator = {take_memory, nil}
 	context.temp_allocator = context.allocator
 	context.assertion_failure_proc = crash
-	memory = {uintptr(&__heap_base), uintptr(intrinsics.wasm_memory_size(0)) * PAGE}
-	#force_no_inline runtime._startup_runtime()
-
-	this_app.start = answer(Start, {verb = .Start})^
-	contract(&this_app)
-	if this_app.start.operation == DESCRIBE {
-		ask_host(&Question{verb = .Describe, value = this_app.fingerprint})
+	if !this_app.is_ready {
+		memory.free = uintptr(&__heap_base)
 	}
+	memory.end = uintptr(intrinsics.wasm_memory_size(0)) * PAGE // an earlier turn may have asked for more
+
+	start := answer(Start, {verb = .Start})^
+	if start.operation != DESCRIBE {
+		perform(&this_app.routes[start.operation], start.now)
+		return
+	}
+	#force_no_inline runtime._startup_runtime()
+	contract(&this_app)
+	this_app.is_ready = true
+	ask_host(&Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base))})
 }
 
 @(private)
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.tables, row_type)
-	if app.start.operation == DESCRIBE {
-		mix_table(&app.fingerprint, name, row_type)
-	}
-}
-
-// is_wanted lets `route` skip every operation but the one of this turn.
-@(private)
-is_wanted :: proc(app: ^App) -> bool {
-	app.listed += 1
-	return app.listed - 1 == app.start.operation || app.start.operation == DESCRIBE
+	mix_table(&app.fingerprint, name, row_type)
 }
 
 @(private)
 add_route :: proc(app: ^App, route: Route) {
 	r := route
-	if app.start.operation == DESCRIBE {
-		mix_route(&app.fingerprint, &r)
-		return
-	}
+	append(&app.routes, r)
+	mix_route(&app.fingerprint, &r)
+}
+
+@(private)
+perform :: proc(r: ^Route, now: Time) {
 	caps_type := type_info_of(r.caps)
 	caps, _ := runtime.mem_alloc(caps_type.size, caps_type.align)
 	fields := runtime.type_info_base(caps_type).variant.(^runtime.Type_Info_Struct)
 	for i in 0 ..< fields.field_count {
 		if fields.types[i].id == Time {
-			(^Time)(&caps[fields.offsets[i]])^ = app.start.now
+			(^Time)(&caps[fields.offsets[i]])^ = now
 		}
 	}
 	input: rawptr
 	if r.input != nil {
 		input = answer(byte, {verb = .Input})
 	}
-	t := Turn{&r}
+	t := Turn{r}
 	r.call(&t, raw_data(caps), input)
 }
 
@@ -99,6 +98,7 @@ add_route :: proc(app: ^App, route: Route) {
 finish :: proc(t: ^Turn, results: ..any) {
 	done := Finish {
 		frames = address_of(t),
+		used   = u64(memory.free),
 	}
 	for result in results {
 		if _, is_error := runtime.type_info_base(type_info_of(result.id)).variant.(^runtime.Type_Info_Union); !is_error {
@@ -152,13 +152,15 @@ memory: struct {
 	free, end: uintptr,
 }
 
-// The linker puts this where the data of the module ends.
+// The linker puts these where the data of the module begins and where it ends. The stack is below it.
 foreign {
 	@(private)
-	__heap_base: byte
+	__global_base: byte
+	@(private)
+	__heap_base:   byte
 }
 
-// take_memory only moves forward. The whole memory goes when the turn is over.
+// take_memory only moves forward. The host wipes all of it when the turn is over.
 @(private)
 take_memory :: proc(_: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
 	#partial switch mode {

@@ -6,12 +6,14 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
+import "core:sync"
 import "wasmtime"
 
 // The sandbox runs the handlers of an app inside a WebAssembly module. A handler that crashes, never ends
-// or takes too much memory fails its own request, and the program goes on. Every turn gets a new instance
-// of the module, so a handler cannot remember anything either.
+// or takes too much memory fails its own request, and the program goes on. Every turn starts with the same
+// memory, so a handler cannot remember anything either.
 //
 // The module is the same source built for freestanding_wasm64p32. There `int` is as wide as here and plain
 // data lies in memory the same way, except that a pointer is an offset into the memory of the instance. So
@@ -27,12 +29,14 @@ MODULE :: #config(HETIANXIA_MODULE, "")
 @(private = "file")
 WORK_LIMIT :: 200_000_000
 
-// The pool wipes this much of the memory of an instance itself before the next one gets it, and has the
-// kernel replace the rest, which takes a lock that every thread waits for. It is enough for the stack and
-// what a usual turn touches after it. On Linux this makes 12 threads do 1.7 times as much. The table of
-// procedures is wiped here too: one page that the kernel replaces interrupts every other core.
+// When an instance is thrown away, the pool wipes this much of it itself. It has the kernel replace the
+// rest, which interrupts every other core.
 @(private = "file")
 POOL_WIPES :: 320 * mem.Kilobyte
+
+// An instance that handed out more memory than this in a turn is thrown away.
+@(private = "file")
+MOST_KEPT :: 1 * mem.Megabyte
 
 // What a question costs the handler, because the work for it is done here.
 @(private = "file")
@@ -46,12 +50,26 @@ BYTES_FOR_ONE_WORK :: 8
 
 @(private)
 Sandbox :: struct {
-	engine: ^wasmtime.Engine,
-	ready:  ^wasmtime.Instance_Pre, // the module, compiled and linked. nil runs handlers natively
+	engine:  ^wasmtime.Engine,
+	ready:   ^wasmtime.Instance_Pre, // the module, compiled and linked. nil runs handlers natively
+	data_at: int, // where the data of the module begins in its memory. Below it is the stack
+	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
+	idle:    [64]^Room, // a place for every thread
 }
 
-// Visit is one instance of the module, from its first question to its last.
-@(private = "file")
+// Room is one instance of the module. To make one takes longer than most turns, so it is used again once
+// its memory is as it was. A room where something went wrong is thrown away.
+@(private)
+Room :: struct {
+	visit:  Visit,
+	store:  ^wasmtime.Store,
+	inside: ^wasmtime.Context,
+	turn:   wasmtime.Func,
+	base:   [^]byte, // of its memory, which never moves
+}
+
+// Visit is one turn in a room, from its first question to its last.
+@(private)
 Visit :: struct {
 	start:   Start,
 	turn:    ^Turn, // nil when the module only describes its contract
@@ -63,6 +81,7 @@ Visit :: struct {
 	given:   int, // bytes that went in
 	taken:   int, // bytes of rows and responses that came out
 	charged: int, // rows the handler has paid for
+	used:    int, // the end of the memory that was handed out
 	strain:  int, // the largest part of a limit that it used, in percent
 	is_done: bool,
 	problem: string, // why this side stopped the handler
@@ -70,7 +89,7 @@ Visit :: struct {
 }
 
 // Answer is a value for the handler, or a list of rows. Nothing is copied before the handler has room.
-@(private = "file")
+@(private)
 Answer :: struct {
 	type:    ^runtime.Type_Info, // of each value
 	values:  []rawptr,
@@ -106,8 +125,10 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 	wasmtime.pooling_allocation_config_max_memory_size_set(pool, MEMORY_LIMIT)
 	wasmtime.pooling_allocation_config_linear_memory_keep_resident_set(pool, POOL_WIPES)
 	wasmtime.pooling_allocation_config_table_keep_resident_set(pool, POOL_WIPES)
-	wasmtime.config_memory_reservation_set(config, MEMORY_LIMIT)
-	wasmtime.config_memory_guard_size_set(config, 64 * mem.Kilobyte)
+	// With room for every address that 32 bits can name, the module needs no bounds checks: a wrong one
+	// lands where nothing is mapped, and traps. This takes addresses, not memory.
+	wasmtime.config_memory_reservation_set(config, 4 * mem.Gigabyte)
+	wasmtime.config_memory_guard_size_set(config, 32 * mem.Megabyte)
 	wasmtime.pooling_allocation_strategy_set(config, pool)
 	s.engine = wasmtime.engine_new_with_config(config)
 
@@ -140,74 +161,182 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 		return text_of(error)
 	}
 
-	v := Visit {
-		start = {operation = DESCRIBE},
-		outside = context,
+	room: ^Room
+	if room, problem = make_room(s); problem != "" {
+		problem = fmt.aprintf("the sandbox does not start: %s", problem)
+		close_room(room)
+		return
 	}
-	defer free_memory(&v.scratch)
-	if problem = run_module(s, &v); problem != "" {
-		return fmt.aprintf("the sandbox does not start: %s", problem)
-	}
-	if v.sees != app.fingerprint {
+	if room.visit.sees != app.fingerprint {
+		close_room(room)
 		return "the module in this program was built from another contract: build it again with ./release"
 	}
+	s.data_at = room.visit.used
+	memory := memory_of(&room.visit, room.inside)
+	end := len(memory)
+	for end > s.data_at && memory[end - 1] == 0 {
+		end -= 1
+	}
+	s.data = slice.clone(memory[s.data_at:end], app.memory)
+	leave(s, room)
 	return ""
 }
 
 @(private)
 close_sandbox :: proc(s: ^Sandbox) {
+	for room in s.idle {
+		close_room(room)
+	}
 	if s.ready != nil {
 		wasmtime.instance_pre_delete(s.ready)
 	}
 	if s.engine != nil {
 		wasmtime.engine_delete(s.engine)
 	}
+	delete(s.data)
 	s^ = {}
 }
 
 @(private)
 perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
-	v := Visit {
-		start = {t.route.number, t.now},
-		turn = t,
-		input = input,
-		outside = context,
-		scratch = {arena = {minimum_block_size = 16 * mem.Kilobyte}},
+	s := &t.app.sandbox
+	room, problem := enter(s)
+	strain: int
+	if problem == "" {
+		v := &room.visit
+		v.start, v.turn, v.input, v.outside = {t.route.number, t.now}, t, input, context
+		problem = run_module(room)
+		strain = v.strain
 	}
-	defer free_memory(&v.scratch)
-	if problem := run_module(&t.app.sandbox, &v); problem != "" && t.out.fault == "" {
+	if problem != "" && t.out.fault == "" {
 		fail(t, problem)
 	}
-	t.out.strain = v.strain
+	t.out.strain = strain
+	if problem == "" {
+		leave(s, room)
+	} else {
+		close_room(room) // not before fail, because the words of the problem are in there
+	}
+}
+
+@(private = "file", thread_local)
+my_place: int // in Sandbox.idle, counting from 1
+@(private = "file")
+places: int
+
+// enter finds a room that is as good as new.
+@(private = "file")
+enter :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
+	if my_place == 0 {
+		my_place = 1 + sync.atomic_add(&places, 1) % len(s.idle)
+	}
+	for i in 0 ..< len(s.idle) { // its own, or else one that another thread has left behind
+		if room = sync.atomic_exchange(&s.idle[(my_place - 1 + i) % len(s.idle)], nil); room != nil {
+			return
+		}
+	}
+	if room, problem = make_room(s); problem == "" {
+		put_back(s, room)
+	}
+	return
 }
 
 @(private = "file")
-run_module :: proc(s: ^Sandbox, v: ^Visit) -> (problem: string) {
-	store := wasmtime.store_new(s.engine, v, nil)
-	defer wasmtime.store_delete(store)
-	wasmtime.store_limiter(store, MEMORY_LIMIT, -1, -1, -1, -1)
-	inside := wasmtime.store_context(store)
-	wasmtime.context_set_fuel(inside, WORK_LIMIT)
+leave :: proc(s: ^Sandbox, room: ^Room) {
+	if room.visit.used > MOST_KEPT {
+		close_room(room)
+		return
+	}
+	put_back(s, room)
+	close_room(sync.atomic_exchange(&s.idle[max(my_place, 1) - 1], room))
+}
+
+// put_back makes the memory what it was before the turn.
+@(private = "file")
+put_back :: proc(s: ^Sandbox, room: ^Room) {
+	v := &room.visit
+	end := s.data_at + len(s.data)
+	mem.zero(room.base, s.data_at)
+	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), len(s.data))
+	mem.zero(&room.base[end], max(v.used - end, 0))
+	when SANITIZED {
+		// The module says itself how much it used. ./check does not take its word for it.
+		assert(mem.check_zero(memory_of(v, room.inside)[end:]), "a turn left something in its memory for the next one")
+	}
+	empty_memory(&v.scratch)
+	v^ = {
+		scratch = v.scratch,
+		memory  = v.memory,
+	}
+}
+
+// make_room makes an instance and lets it get ready: it reads its contract and describes it.
+@(private = "file")
+make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
+	room = new(Room, runtime.heap_allocator())
+	v := &room.visit
+	v.start = {operation = DESCRIBE}
+	v.outside = context
+	v.scratch.arena.minimum_block_size = 16 * mem.Kilobyte
+	room.store = wasmtime.store_new(s.engine, v, nil)
+	wasmtime.store_limiter(room.store, MEMORY_LIMIT, -1, -1, -1, -1)
+	room.inside = wasmtime.store_context(room.store)
+	wasmtime.context_set_fuel(room.inside, WORK_LIMIT)
 
 	instance: wasmtime.Instance
 	trap: ^wasmtime.Trap
-	error := wasmtime.instance_pre_instantiate(s.ready, inside, &instance, &trap)
-	if error == nil && trap == nil {
-		memory, turn: wasmtime.Extern
-		if !wasmtime.instance_export_get(inside, &instance, "memory", 6, &memory) || memory.kind != .Memory {
-			return "the module does not export its memory"
-		}
-		if !wasmtime.instance_export_get(inside, &instance, "turn", 4, &turn) || turn.kind != .Func {
-			return "the module does not export the procedure turn"
-		}
-		v.memory = memory.of.memory
-		error = wasmtime.func_call(inside, &turn.of.func, nil, 0, nil, 0, &trap)
-
-		work_left: u64
-		wasmtime.context_get_fuel(inside, &work_left)
-		memory_used := max(int(wasmtime.memory_data_size(inside, &v.memory)), v.given, v.taken)
-		v.strain = max((WORK_LIMIT - int(work_left)) * 100 / WORK_LIMIT, memory_used * 100 / MEMORY_LIMIT)
+	error := wasmtime.instance_pre_instantiate(s.ready, room.inside, &instance, &trap)
+	if problem = what_stopped(v, error, trap); problem != "" {
+		return
 	}
+	memory, turn: wasmtime.Extern
+	if !wasmtime.instance_export_get(room.inside, &instance, "memory", 6, &memory) || memory.kind != .Memory {
+		return room, "the module does not export its memory"
+	}
+	if !wasmtime.instance_export_get(room.inside, &instance, "turn", 4, &turn) || turn.kind != .Func {
+		return room, "the module does not export the procedure turn"
+	}
+	v.memory, room.turn = memory.of.memory, turn.of.func
+	room.base = wasmtime.memory_data(room.inside, &v.memory)
+	return room, run_module(room)
+}
+
+@(private = "file")
+close_room :: proc(room: ^Room) {
+	if room != nil {
+		wasmtime.store_delete(room.store)
+		free_memory(&room.visit.scratch)
+		free(room, runtime.heap_allocator())
+	}
+}
+
+@(private = "file")
+run_module :: proc(room: ^Room) -> (problem: string) {
+	v := &room.visit
+	wasmtime.context_set_fuel(room.inside, WORK_LIMIT)
+	trap: ^wasmtime.Trap
+	error: ^wasmtime.Error
+	if v.turn == nil {
+		error = wasmtime.func_call(room.inside, &room.turn, nil, 0, nil, 0, &trap)
+	} else {
+		// The first call has seen that the procedure takes nothing and returns nothing.
+		nothing: wasmtime.Value
+		error = wasmtime.func_call_unchecked(room.inside, &room.turn, &nothing, 0, &trap)
+	}
+	work_left: u64
+	wasmtime.context_get_fuel(room.inside, &work_left)
+	memory_used := max(v.used, v.given, v.taken)
+	v.strain = max((WORK_LIMIT - int(work_left)) * 100 / WORK_LIMIT, memory_used * 100 / MEMORY_LIMIT)
+	problem = what_stopped(v, error, trap)
+	if problem == "" && !v.is_done {
+		problem = "it ended without an answer"
+	}
+	return
+}
+
+// what_stopped is empty when nothing did. It takes the error and the trap.
+@(private = "file")
+what_stopped :: proc(v: ^Visit, error: ^wasmtime.Error, trap: ^wasmtime.Trap) -> (problem: string) {
 	switch {
 	case v.problem != "":
 		problem = v.problem
@@ -215,8 +344,6 @@ run_module :: proc(s: ^Sandbox, v: ^Visit) -> (problem: string) {
 		problem = why(trap)
 	case error != nil:
 		return text_of(error)
-	case !v.is_done:
-		problem = "it ended without an answer"
 	}
 	if trap != nil {
 		wasmtime.trap_delete(trap)
@@ -356,7 +483,10 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	case .Start:
 		return prepare(v, {type = type_info_of(Start), values = one_value(&v.start)})
 	case .Describe:
-		v.sees = q.value
+		if t != nil || q.limit < 0 || q.limit > len(memory) {
+			return stop(v, "it describes its contract at the wrong time")
+		}
+		v.sees, v.used = q.value, q.limit
 		v.is_done = true
 		return true
 	}
@@ -370,6 +500,10 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	case .Finish:
 		done: Finish
 		copy_out(v, memory, q.value, type_info_of(Finish), &done, 0) or_return
+		if done.used > u64(len(memory)) {
+			return stop(v, "it was given more memory than there is")
+		}
+		v.used = int(done.used)
 		if done.failure < 0 || done.failure > len(t.route.failures) {
 			return stop(v, "it failed in a way the contract does not have")
 		}
