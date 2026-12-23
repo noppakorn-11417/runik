@@ -1,12 +1,12 @@
-# Every outside name a handler may use. ./check builds this from vow/words.odin
+# Every outside name a handler may use. ./check builds this from hetianxia/words.odin
 # and tools/lint/lint.odin. A change needs ./accept.
-vow.Id
-vow.Time
-vow.create
-vow.drop
-vow.find
-vow.read
-vow.update
+hetianxia.Id
+hetianxia.Time
+hetianxia.create
+hetianxia.drop
+hetianxia.find
+hetianxia.read
+hetianxia.update
 core:fmt.aprintf
 core:fmt.tprintf
 core:math.ceil

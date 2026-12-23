@@ -1,0 +1,19 @@
+{
+  "name": "hetianxia-tsp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": {
+      "typespec": "./lib/main.tsp",
+      "default": "./src/index.js"
+    }
+  },
+  "peerDependencies": {
+    "@typespec/compiler": "1.19.0",
+    "@typespec/http": "1.19.0",
+    "@typespec/openapi3": "1.19.0"
+  }
+}

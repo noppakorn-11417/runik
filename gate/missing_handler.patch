@@ -1,15 +1,15 @@
 Nobody wrote the handler of an operation.
 
 expect: compile FAILED
-shows: the handler notes_delete is missing
+shows: this handler is missing: notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request)
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
 @@ -40,7 +40,3 @@
- 	vow.update(&caps.notes, note)
+ 	hetianxia.update(&caps.notes, note)
  	return note, nil
  }
 -
 -notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request) {
--	vow.drop(&caps.notes, input.id)
+-	hetianxia.drop(&caps.notes, input.id)
 -}

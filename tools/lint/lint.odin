@@ -74,7 +74,7 @@ LANGUAGE := []string {
 }
 
 // Builtins that take a dynamic array by address. The other uses of `&` are `for &x in xs` and what an
-// operation may do with a table, as in vow.read(&caps.notes, id).
+// operation may do with a table, as in hetianxia.read(&caps.notes, id).
 GROWS := []string{"append", "inject_at", "ordered_remove", "unordered_remove", "pop"}
 
 Lint :: struct {
@@ -109,12 +109,12 @@ main :: proc() {
 }
 
 print_words :: proc() {
-	fmt.println("# Every outside name a handler may use. ./check builds this from vow/words.odin")
+	fmt.println("# Every outside name a handler may use. ./check builds this from hetianxia/words.odin")
 	fmt.println("# and tools/lint/lint.odin. A change needs ./accept.")
 	words: [dynamic]string
-	for decl in parse("vow/words.odin").decls {
+	for decl in parse("hetianxia/words.odin").decls {
 		value := decl.derived.(^ast.Value_Decl) or_continue
-		append(&words, fmt.aprintf("vow.%s", value.names[0].derived.(^ast.Ident).name))
+		append(&words, fmt.aprintf("hetianxia.%s", value.names[0].derived.(^ast.Ident).name))
 	}
 	slice.sort(words[:])
 	for word in words {
@@ -260,8 +260,8 @@ check_decl :: proc(l: ^Lint, decl: ^ast.Stmt) {
 	case ^ast.Import_Decl:
 		path := strings.trim(d.relpath.text, `"`)
 		name := path[strings.last_index_any(path, "/:") + 1:]
-		if strings.has_suffix(path, "/vow") {
-			path = "vow"
+		if strings.has_suffix(path, "/hetianxia") {
+			path = "hetianxia"
 		}
 		known := false
 		for word in l.words {
@@ -342,13 +342,13 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if callee, ok := n.expr.derived.(^ast.Selector_Expr); ok {
 			pkg, is_ident := callee.expr.derived.(^ast.Ident)
 			_, is_field := address_of(n.args[0]).derived.(^ast.Selector_Expr)
-			if is_ident && is_field && l.imports[pkg.name] == "vow" {
+			if is_ident && is_field && l.imports[pkg.name] == "hetianxia" {
 				l.addresses[n.args[0]] = true
 			}
 		}
 	case ^ast.Unary_Expr:
 		if n.op.kind == .And && !l.addresses[n] {
-			complain(l, n.pos, "a handler has no pointers: & is only for vow.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs")
+			complain(l, n.pos, "a handler has no pointers: & is only for hetianxia.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs")
 		}
 	case ^ast.Selector_Expr:
 		if strings.has_prefix(n.field.name, "_") {

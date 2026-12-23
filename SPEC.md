@@ -11,7 +11,7 @@
 `contract.tsp` คือสิ่งที่คนอนุมัติ `./generate` แปลงเป็น `contract.gen.odin` กับ `openapi.json` ทั้งคู่ถูก commit ไว้ แอปจึง build และรันได้โดยไม่มี Node
 
 - ทุก operation มี type ของตัวเอง handler ที่ไม่ตรง type, ใช้สิทธิ์เกิน หรือคืน failure ที่ไม่ได้ประกาศจะ compile ไม่ผ่าน
-- ตัวแปลงปฏิเสธทุกอย่างที่ framework ยังทำตามไม่ได้ พร้อมบรรทัดใน `contract.tsp` ดูรายการทั้งหมดใน `vow-tsp/test/refused.tsp`
+- ตัวแปลงปฏิเสธทุกอย่างที่ framework ยังทำตามไม่ได้ พร้อมบรรทัดใน `contract.tsp` ดูรายการทั้งหมดใน `hetianxia-tsp/test/refused.tsp`
 - `accepted.txt` เก็บ hash ของ contract กับ story ที่คนยอมรับแล้ว `./check` จะบอกถ้าไฟล์ไหนเปลี่ยนไปจากนั้น
 
 ## ลำดับ
@@ -31,8 +31,8 @@ Operation ที่มีสิทธิ์เขียนทำทีละห�
 **Postgres** ตารางคือข้อมูลจริง ส่วน memory เป็นสำเนาสำหรับอ่าน
 
 - `@table` ละหนึ่งตาราง field ละหนึ่ง column ใช้ชื่อเดียวกับใน JSON ส่วน list กับ model ข้างในเป็น `jsonb` และเวลาเป็น `timestamptz`
-- หนึ่ง turn คือหนึ่ง transaction ที่มีสิ่งที่เขียน, id ที่ใช้ไป (`vow_ids`) และบรรทัด journal (`vow_journal`)
-- `vow_journal` เก็บเฉพาะ operation ที่มีสิทธิ์เขียนกับ turn ที่พัง การอ่านปกติไม่ลง
+- หนึ่ง turn คือหนึ่ง transaction ที่มีสิ่งที่เขียน, id ที่ใช้ไป (`hetianxia_ids`) และบรรทัด journal (`hetianxia_journal`)
+- `hetianxia_journal` เก็บเฉพาะ operation ที่มีสิทธิ์เขียนกับ turn ที่พัง การอ่านปกติไม่ลง
 - เปิดได้ทีละแอปต่อหนึ่ง database แอปที่สองจะไม่ยอมเปิด
 - ถ้า connection หลุด ยังอ่านได้ การเขียนตอบ 503 แล้วการเขียนครั้งถัดไปจะต่อใหม่และโหลดทุกตารางใหม่ เพราะ commit สุดท้ายอาจสำเร็จโดยที่คำตอบหายไป
 - Field ใหม่ที่ไม่บังคับ (`?`) ได้ column ใหม่เอง ถ้าเพิ่ม field บังคับในตารางที่มี row อยู่แล้ว หรือลบ เปลี่ยนชื่อ เปลี่ยน type ของ field แอปจะไม่ยอมเปิดจนกว่าคนจะจัดการ column นั้น
@@ -53,13 +53,13 @@ Operation ที่มีสิทธิ์เขียนทำทีละห�
 
 ## Handler ที่ทำผิดกติกา
 
-ตอบ 500 และทิ้งทุกอย่างที่เขียน เมื่อ `vow.update` row ที่ไม่มี, ค่าเขียนเป็น JSON ไม่ได้ (NaN หรือเวลาหลังปี 9999) หรือ response มี slice ที่ชี้เข้า stack ของ handler เอง
+ตอบ 500 และทิ้งทุกอย่างที่เขียน เมื่อ `hetianxia.update` row ที่ไม่มี, ค่าเขียนเป็น JSON ไม่ได้ (NaN หรือเวลาหลังปี 9999) หรือ response มี slice ที่ชี้เข้า stack ของ handler เอง
 
 ถ้า index เกินขอบเขต process จะตาย เพราะ Odin ไม่มี recover แต่ journal ได้บรรทัดที่มี status 500 กับ request ต้นเหตุก่อน เปิดใหม่แล้ว state กลับมาครบ และ `replay` ทำให้พังซ้ำได้
 
 ## Journal และ story
 
-หนึ่งบรรทัดต่อ turn เจ็ดช่อง คั่นด้วย tab รูปแบบเดียวกันทั้งในไฟล์, ใน `vow_journal` และใน story:
+หนึ่งบรรทัดต่อ turn เจ็ดช่อง คั่นด้วย tab รูปแบบเดียวกันทั้งในไฟล์, ใน `hetianxia_journal` และใน story:
 
 ```
 time  caller  operation  input  status  response  writes
@@ -74,7 +74,7 @@ time  caller  operation  input  status  response  writes
 เอาออกจาก Postgres มา replay:
 
 ```
-docker compose exec -T db psql -U notes -Atc 'select line from vow_journal order by n' > old.tsv
+docker compose exec -T db psql -U notes -Atc 'select line from hetianxia_journal order by n' > old.tsv
 build/notes replay old.tsv
 ```
 
@@ -99,4 +99,4 @@ build/notes stories <dir>        รันทุก story และบอกว�
 - Loop ไม่รู้จบใน handler ทำให้แอปค้าง และ stack overflow ไม่ลง journal สองเรื่องนี้รอ Wasm ส่วน `./check` จับ loop ที่ story ไปถึงได้
 - Journal เก็บ input กับ response เป็น text รวมถึงความลับและ row ที่ลบแล้ว
 - การเขียนทำทีละหนึ่ง commit จึงเร็วได้เท่าที่ Postgres commit ทีละครั้ง
-- `vow.find` ไล่ดูทุก row ในตาราง ยังไม่มี index
+- `hetianxia.find` ไล่ดูทุก row ในตาราง ยังไม่มี index

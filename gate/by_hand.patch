@@ -8,9 +8,9 @@ shows: notes/contract.gen.odin: it changed since a human accepted it
 @@ -27,7 +27,7 @@
  Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
  Notes_Read_Caps :: struct {
- 	now:   vow.Time,
--	notes: vow.Cap(Note, {.Read}),
-+	notes: vow.Cap(Note, {.Read, .Delete}),
+ 	now:   hetianxia.Time,
+-	notes: hetianxia.Cap(Note, {.Read}),
++	notes: hetianxia.Cap(Note, {.Read, .Delete}),
  }
  Notes_Read_Request :: struct {
- 	id: vow.Id,
+ 	id: hetianxia.Id,

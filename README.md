@@ -5,7 +5,7 @@
 
 A web framework for [Odin](https://odin-lang.org), built for clear boundaries and fast review. You read two things: the contract, which says what each endpoint may do, and the stories, which show what it answers. `./check` takes care of the rest.
 
-Hetianxia is a temporary name. In the code the package is still called `vow`.
+Hetianxia is a temporary name.
 
 ## What it looks like
 
@@ -22,17 +22,17 @@ rename(@path id: Id, @minLength(1) @maxLength(80) title: string): Note | NotFoun
 
 ```odin
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
-	note, found := vow.read(&caps.notes, input.id)
+	note, found := hetianxia.read(&caps.notes, input.id)
 	if !found {
 		return {}, Not_Found{"no such note"}
 	}
-	for other in vow.find(&caps.notes, "title", input.title) {
+	for other in hetianxia.find(&caps.notes, "title", input.title) {
 		if other.id != note.id {
 			return {}, Title_Taken{"another note has this title"}
 		}
 	}
 	note.title = input.title
-	vow.update(&caps.notes, note)
+	hetianxia.update(&caps.notes, note)
 	return note, nil
 }
 ```
@@ -79,7 +79,7 @@ To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afte
 | Phase | What | Status |
 |---|---|---|
 | 0 | Handlers, the journal, `./check` and Postgres | Done |
-| 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | In progress |
+| 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
 | 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Next |
 | 2 | Users, ownership of data and calls to other services | After that |
 

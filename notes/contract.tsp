@@ -1,8 +1,8 @@
 import "@typespec/http";
-import "vow-tsp";
+import "hetianxia-tsp";
 
 using Http;
-using Vow;
+using Hetianxia;
 
 @service(#{ title: "Notes" })
 namespace Notes;

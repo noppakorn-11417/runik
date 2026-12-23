@@ -13,15 +13,15 @@ shows: notes/stories: no story shows GET /count succeeding
 +	count: i64,
 +}
 +
- Not_Found :: distinct vow.Failure(404)
- Title_Taken :: distinct vow.Failure(409)
+ Not_Found :: distinct hetianxia.Failure(404)
+ Title_Taken :: distinct hetianxia.Failure(409)
  
 +// GET /count
 +// How many notes there are.
 +Notes_Count :: #type proc(caps: ^Notes_Count_Caps) -> Count
 +Notes_Count_Caps :: struct {
-+	now:   vow.Time,
-+	notes: vow.Cap(Note, {.Read}),
++	now:   hetianxia.Time,
++	notes: hetianxia.Cap(Note, {.Read}),
 +}
 +
  // GET /notes
@@ -29,12 +29,12 @@ shows: notes/stories: no story shows GET /count succeeding
  Notes_List :: #type proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note
 @@ -71,6 +83,7 @@
  
- contract :: proc(app: ^vow.App) {
- 	vow.table(app, "notes", Note)
-+	vow.route(app, "GET /count", Notes_Count, notes_count)
- 	vow.route(app, "GET /notes", Notes_List, notes_list)
- 	vow.route(app, "GET /notes/:id", Notes_Read, notes_read)
- 	vow.route(app, "POST /notes", Notes_Create, notes_create)
+ contract :: proc(app: ^hetianxia.App) {
+ 	hetianxia.table(app, "notes", Note)
++	hetianxia.route(app, "GET /count", Notes_Count, notes_count)
+ 	hetianxia.route(app, "GET /notes", Notes_List, notes_list)
+ 	hetianxia.route(app, "GET /notes/:id", Notes_Read, notes_read)
+ 	hetianxia.route(app, "POST /notes", Notes_Create, notes_create)
 --- a/notes/contract.tsp
 +++ b/notes/contract.tsp
 @@ -17,6 +17,16 @@
@@ -57,11 +57,11 @@ shows: notes/stories: no story shows GET /count succeeding
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
 @@ -3,6 +3,10 @@
- import "../vow"
+ import "../hetianxia"
  import "core:strings"
  
 +notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
-+	return {i64(len(vow.find(&caps.notes)))}
++	return {i64(len(hetianxia.find(&caps.notes)))}
 +}
 +
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
@@ -114,6 +114,6 @@ shows: notes/stories: no story shows GET /count succeeding
 +          "not": {}
 +        }
 +      },
-       "Vow.Id": {
+       "Hetianxia.Id": {
          "type": "integer",
          "format": "int64",

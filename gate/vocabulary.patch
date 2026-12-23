@@ -1,10 +1,10 @@
 The framework gains a word.
 
 expect: accepted WAITS
-shows: +vow.now
+shows: +hetianxia.now
 
---- a/vow/words.odin
-+++ b/vow/words.odin
+--- a/hetianxia/words.odin
++++ b/hetianxia/words.odin
 @@ -8,6 +8,11 @@
  // Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
  Time :: distinct i64

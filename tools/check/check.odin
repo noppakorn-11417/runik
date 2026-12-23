@@ -167,7 +167,7 @@ contract :: proc() -> Step {
 	if !os.exists(TSP) {
 		return {name = NAME, status = .skipped, note = "./generate installs what it needs to read contract.tsp"}
 	}
-	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "vow-tsp", "--pretty=false", "--option", fmt.aprintf("vow-tsp.emitter-output-dir=%sbuild/contract", root)})
+	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "hetianxia-tsp", "--pretty=false", "--option", fmt.aprintf("hetianxia-tsp.emitter-output-dir=%sbuild/contract", root)})
 	if exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
 	}
@@ -202,18 +202,18 @@ test :: proc() -> Step {
 	NAME :: "test"
 	STAMP :: "build/tests_passed"
 	has_node := os.exists("node_modules/@typespec")
-	database := os.get_env("VOW_TEST_DATABASE", context.allocator)
+	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat vow/*.odin vow-tsp/*/*.js vow-tsp/*/*.tsp vow-tsp/test/everything/* tools/check/*.odin setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
-		append(&missing, "Postgres (docker compose up -d --wait)")
+		append(&missing, "Postgres (./serve starts it)")
 	}
 	if !has_node {
-		append(&missing, "the emitter (./generate)")
+		append(&missing, "the emitter (./generate installs it)")
 	}
-	note := fmt.aprintf("without %s", strings.join(missing[:], " and ")) if len(missing) > 0 else ""
+	note := fmt.aprintf("without the tests that need %s", strings.join(missing[:], " or ")) if len(missing) > 0 else ""
 	if last, err := os.read_entire_file(STAMP, context.allocator); err == nil && string(last) == fingerprint {
 		return passed(NAME, note)
 	}
@@ -224,12 +224,12 @@ test :: proc() -> Step {
 			append(problems, ..problems_in(output))
 		}
 	}
-	tests := []string{ODIN, "test", "vow", "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
-	expect(&problems, odin(tests, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/vow_test"}))
-	expect(&problems, odin(tests, STRICT, ASAN, {"-out:build/vow_test_asan"}))
-	expect(&problems, odin({ODIN, "check", "vow-tsp/test/everything"}, STRICT))
+	tests := []string{ODIN, "test", "hetianxia", "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
+	expect(&problems, odin(tests, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/hetianxia_test"}))
+	expect(&problems, odin(tests, STRICT, ASAN, {"-out:build/hetianxia_test_asan"}))
+	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
 	if has_node {
-		expect(&problems, {"node", "--test", "--test-reporter=dot", "vow-tsp/test"})
+		expect(&problems, {"node", "--test", "--test-reporter=dot", "hetianxia-tsp/test"})
 	}
 	if len(problems) > 0 {
 		os.remove(STAMP)
@@ -393,9 +393,9 @@ explain :: proc(output: string) -> []Problem {
 					problem.message = fmt.aprintf("the contract does not let this operation %s %s: it has no @%s(%s)", strings.to_lower(right), row, pair[1], row)
 				}
 			}
-		case strings.contains(first, "procedure group 'vow.find'"):
+		case strings.contains(first, "procedure group 'hetianxia.find'"):
 			row := between(text, "$Row=", ",")
-			problem.message = fmt.aprintf("this vow.find does not fit. The operation needs @reads(%s), the text names a field of %s, and the value has the type of that field, as in i64(5) or Order_State.paid", row, row)
+			problem.message = fmt.aprintf("this hetianxia.find does not fit. The operation needs @reads(%s), the text names a field of %s, and the value has the type of that field, as in i64(5) or Order_State.paid", row, row)
 		case strings.contains(first, "_Caps' has no field"):
 			problem.message = fmt.aprintf("the contract gives this operation nothing called %s", between(first, "has no field '", "'"))
 		case strings.contains(first, "_Error' in return statement"):
@@ -406,7 +406,7 @@ explain :: proc(output: string) -> []Problem {
 				problem.file, problem.line = file, line
 				problem.message = fmt.aprintf("%s does not have the type the contract gives it\n%s", name, strings.join(error.msgs[2:], "\n"))
 			} else {
-				problem.message = fmt.aprintf("the handler %s is missing: write a procedure of the type this line names", name)
+				problem.message = fmt.aprintf("this handler is missing: %s", signature_of(name))
 			}
 		}
 
@@ -425,6 +425,19 @@ explain :: proc(output: string) -> []Problem {
 		}
 	}
 	return problems[:]
+}
+
+// signature_of gives the first line of a handler as the contract wants it: "notes_pin :: proc(...) -> (...)".
+signature_of :: proc(handler: string) -> string {
+	text, _ := os.read_entire_file(in_app("contract.gen.odin"), context.allocator)
+	rest := string(text)
+	for line in strings.split_lines_iterator(&rest) {
+		type, _, signature := strings.partition(line, " :: #type ")
+		if signature != "" && strings.to_lower(type) == handler {
+			return fmt.aprintf("%s :: %s", handler, signature)
+		}
+	}
+	return handler
 }
 
 declaration_of :: proc(name: string) -> (file: string, line: int, ok: bool) {

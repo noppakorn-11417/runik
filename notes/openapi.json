@@ -109,7 +109,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Vow.Id"
+              "$ref": "#/components/schemas/Hetianxia.Id"
             }
           }
         ],
@@ -155,7 +155,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Vow.Id"
+              "$ref": "#/components/schemas/Hetianxia.Id"
             }
           }
         ],
@@ -234,7 +234,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Vow.Id"
+              "$ref": "#/components/schemas/Hetianxia.Id"
             }
           }
         ],
@@ -258,7 +258,7 @@
   },
   "components": {
     "schemas": {
-      "Vow.Id": {
+      "Hetianxia.Id": {
         "type": "integer",
         "format": "int64",
         "description": "The id of a row. The framework hands them out, counting from 1 for each table."
@@ -272,7 +272,7 @@
         ],
         "properties": {
           "id": {
-            "$ref": "#/components/schemas/Vow.Id"
+            "$ref": "#/components/schemas/Hetianxia.Id"
           },
           "title": {
             "type": "string"

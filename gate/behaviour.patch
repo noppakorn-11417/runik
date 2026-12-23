@@ -11,6 +11,6 @@ shows: notes/stories/rename.tsv:4: PATCH /notes/:id
  	}
 -	note.title = input.title
 +	note = Note{id = note.id, title = input.title}
- 	vow.update(&caps.notes, note)
+ 	hetianxia.update(&caps.notes, note)
  	return note, nil
  }

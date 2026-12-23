@@ -1,5 +1,5 @@
 # What a human accepted, by the git hash of each file. ./accept writes this.
-9dc8f6f916aa9e892797b790df463388034c7252 notes/contract.tsp
-05c73940d547ebdd3874d3d976e2a37f83e1e119 notes/contract.gen.odin
+d1d86f78ac6f2b270b4ad8f155b502c40472e2f1 notes/contract.tsp
+103d626c70f080c4e5ff61fa62e336affc784808 notes/contract.gen.odin
 0e3b739c4d6743a8daaa3de3e0efb3e2e9b54117 notes/stories/notes.tsv
 57b5978240dec6847c95c1fa1c651cdb50dbaf4e notes/stories/rename.tsv

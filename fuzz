@@ -21,7 +21,7 @@ trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
 if [ -f "$app/openapi.json" ]; then
 	cp "$app/openapi.json" "$work/"
 else
-	node_modules/.bin/tsp compile "$app/contract.tsp" --emit vow-tsp --option "vow-tsp.emitter-output-dir=$work" >/dev/null
+	node_modules/.bin/tsp compile "$app/contract.tsp" --emit hetianxia-tsp --option "hetianxia-tsp.emitter-output-dir=$work" >/dev/null
 fi
 .odin/odin build "$app" -debug -sanitize:address -out:"$work/app"
 cd "$work"

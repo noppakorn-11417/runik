@@ -8,12 +8,12 @@ cd "$(dirname "$0")" || exit 1
 [ -x .odin/odin ] || { echo "run ./setup first"; exit 1; }
 mkdir -p build
 
-# The Postgres tests need the server of compose.yaml. They use a database of their own, vow_test.
+# The Postgres tests need the server of compose.yaml. They use a database of their own, hetianxia_test.
 postgres="docker compose exec -T db"
 if [ -f .env ] && $postgres psql -U notes -qc 'select 1' >/dev/null 2>&1; then
 	. ./.env
-	$postgres createdb -U notes vow_test >/dev/null 2>&1
-	export VOW_TEST_DATABASE="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/vow_test"
+	$postgres createdb -U notes hetianxia_test >/dev/null 2>&1
+	export HETIANXIA_TEST_DATABASE="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/hetianxia_test"
 fi
 # The runtime of AddressSanitizer has to come from the LLVM that built the compiler.
 export ODIN_CLANG_PATH="$PWD/.odin/clang"

@@ -9,7 +9,7 @@ shows: notes/notes.odin:22: the contract does not let this operation update Note
  	if !found {
  		return {}, Not_Found{"no such note"}
  	}
-+	vow.update(&caps.notes, note)
++	hetianxia.update(&caps.notes, note)
  	return note, nil
  }
  

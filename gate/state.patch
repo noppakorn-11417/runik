@@ -12,6 +12,6 @@ shows: notes_list: it changed the store without its caps
 +	for entry in caps.notes._rows.list {
 +		(^Note)(entry.row).body = "seen"
 +	}
- 	for note in vow.find(&caps.notes) {
+ 	for note in hetianxia.find(&caps.notes) {
  		if strings.contains(note.title, q) {
  			append(&found, note)

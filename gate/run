@@ -14,7 +14,7 @@ for change in gate/*.patch; do
 	copy="$work/project"
 	rm -rf "$copy"
 	mkdir -p "$copy/build"
-	cp -R vow vow-tsp notes tools check setup package.json compose.yaml vocabulary.txt "$copy/"
+	cp -R hetianxia hetianxia-tsp notes tools check setup package.json compose.yaml vocabulary.txt "$copy/"
 	# With these the copy skips the tests of the framework, unless the change touches it.
 	cp -p build/lint build/check build/tests_passed "$copy/build/"
 	for shared in .odin .env node_modules; do

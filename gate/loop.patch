@@ -10,6 +10,6 @@ shows: notes/stories/notes.tsv:4: notes_list GET /notes {} is still running afte
  	q := input.q.? or_else ""
  	found: [dynamic]Note
 +	for i := 0; i >= 0; {}
- 	for note in vow.find(&caps.notes) {
+ 	for note in hetianxia.find(&caps.notes) {
  		if strings.contains(note.title, q) {
  			append(&found, note)
