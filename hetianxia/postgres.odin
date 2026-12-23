@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "base:runtime"

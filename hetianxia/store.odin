@@ -1,6 +1,6 @@
+#+build !freestanding
 package hetianxia
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -70,16 +70,8 @@ Key :: struct {
 
 @(private)
 write_effect :: proc(t: ^Turn, rows: ^Rows, id: Id, row: rawptr) {
-	kept: rawptr
-	if row != nil {
-		// A copy, because the handler may go on to change what its row points at.
-		type := type_info_of(rows.type)
-		kept = new_value(type)
-		mem.copy(kept, row, type.size)
-		own(kept, type)
-	}
 	t.latest[{rows, id}] = len(t.effects)
-	append(&t.effects, Effect{rows = rows, id = id, row = kept})
+	append(&t.effects, Effect{rows = rows, id = id, row = row})
 }
 
 @(private)
@@ -100,44 +92,88 @@ visible :: proc(t: ^Turn, rows: ^Rows, id: Id) -> (row: rawptr) {
 	return nil
 }
 
+// ask is how a word reaches the store when the handler is part of this program. guest.odin has the other
+// one. Copies go both ways, so that neither side can change what the other holds.
 @(private)
-find_all :: proc(cap: ^Cap($Row, $Allowed), after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed) {
-	walk := walk_rows(cap._turn, cap._rows, after, newest)
-	found := make([dynamic]Row, 0, clamp(limit, 0, len(walk.stored) + len(walk.changed)))
-	for len(found) < limit {
-		row := next_row(&walk)
-		if row == nil {
-			break
-		}
-		append(&found, copy_of(Row, row))
+ask :: proc(cap: ^Cap($Row, $Allowed), question: Question) -> []Row {
+	question := question
+	if question.verb == .Create || question.verb == .Update {
+		question.value = address_of(copy_of(rawptr(uintptr(question.value)), type_info_of(Row)))
 	}
-	return found[:]
+	found := reply(cap._turn, cap._rows, question)
+	rows := make([]Row, len(found))
+	for row, i in found {
+		rows[i] = (^Row)(row)^
+		own(&rows[i], type_info_of(Row))
+	}
+	return rows
 }
 
+// reply does what a question asks, for a handler in this program and for one in the sandbox. The rows it
+// returns still belong to the store or to the turn. A row to write belongs to the turn already.
 @(private)
-find_by :: proc(cap: ^Cap($Row, $Allowed), $field: string, value: $V, after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed),
-	intrinsics.type_has_field(Row, field),
-	(intrinsics.type_field_type(Row, field) == V || intrinsics.type_field_type(Row, field) == Maybe(V)) {
-	F :: intrinsics.type_field_type(Row, field)
-	found: [dynamic]Row
-	walk := walk_rows(cap._turn, cap._rows, after, newest)
-	for len(found) < limit {
-		row := next_row(&walk)
-		if row == nil {
+reply :: proc(t: ^Turn, rows: ^Rows, q: Question) -> (found: []rawptr) {
+	list: [dynamic]rawptr
+	value := rawptr(uintptr(q.value))
+	#partial switch q.verb {
+	case .Read:
+		if row := visible(t, rows, q.id); row != nil {
+			append(&list, row)
+		}
+	case .Find:
+		fields := runtime.type_info_base(type_info_of(rows.type)).variant.(^runtime.Type_Info_Struct)
+		walk := walk_rows(t, rows, q.id, q.newest)
+		for len(list) < q.limit {
+			row := next_row(&walk)
+			if row == nil {
+				break
+			}
+			t.looked_at += 1
+			if q.field == EVERY_ROW || same(rawptr(uintptr(row) + fields.offsets[q.field]), value, fields.types[q.field]) {
+				append(&list, row)
+			}
+		}
+	case .Create:
+		id := next_id(t, rows)
+		(^Id)(uintptr(value) + rows.id_at)^ = id
+		write_effect(t, rows, id, value)
+		append(&list, value)
+	case .Update:
+		id := (^Id)(uintptr(value) + rows.id_at)^
+		if visible(t, rows, id) == nil {
+			fail(t, fmt.aprintf("it updated row %d of %s, which is not there", i64(id), rows.name))
 			break
 		}
-		has := (^F)(uintptr(row) + offset_of_by_string(Row, field))^
-		when F == V {
-			is_match := has == value
-		} else {
-			inner, is_match := has.?
-			is_match &&= inner == value
-		}
-		if is_match {
-			append(&found, copy_of(Row, row))
+		write_effect(t, rows, id, value)
+	case .Drop:
+		if visible(t, rows, q.id) != nil {
+			write_effect(t, rows, q.id, nil)
 		}
 	}
-	return found[:]
+	return list[:]
+}
+
+// same is `==` for two values of a plain type.
+@(private = "file")
+same :: proc(a, b: rawptr, type: ^runtime.Type_Info) -> bool {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		return (^string)(a)^ == (^string)(b)^
+	case ^runtime.Type_Info_Float:
+		// 0 equals -0, which has other bytes.
+		return (^f32)(a)^ == (^f32)(b)^ if type.size == 4 else (^f64)(a)^ == (^f64)(b)^
+	case ^runtime.Type_Info_Union:
+		has := has_value(a, type)
+		return has == has_value(b, type) && (!has || same(a, b, t.variants[0]))
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			if !same(rawptr(uintptr(a) + t.offsets[i]), rawptr(uintptr(b) + t.offsets[i]), t.types[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return mem.compare_ptrs(a, b, type.size) == 0
 }
 
 // Walk goes over the rows a turn sees: the stored ones and its own changes, which hide the stored row
@@ -223,10 +259,7 @@ apply :: proc(app: ^App, effects: []Effect) {
 			free_row(rows, rows.list[index].row)
 		}
 		if effect.row != nil {
-			type := type_info_of(rows.type)
-			row := new_value(type)
-			mem.copy(row, effect.row, type.size)
-			own(row, type)
+			row := copy_of(effect.row, type_info_of(rows.type))
 			if found {
 				rows.list[index].row = row
 			} else {
@@ -239,11 +272,13 @@ apply :: proc(app: ^App, effects: []Effect) {
 	}
 }
 
+// copy_of copies a value and everything it points at to context.allocator.
 @(private)
-copy_of :: proc($Row: typeid, row: rawptr) -> Row {
-	value := (^Row)(row)^
-	own(&value, type_info_of(Row))
-	return value
+copy_of :: proc(value: rawptr, type: ^runtime.Type_Info) -> rawptr {
+	copied := new_value(type)
+	mem.copy(copied, value, type.size)
+	own(copied, type)
+	return copied
 }
 
 // own replaces everything a value points at with a copy from context.allocator.
@@ -296,18 +331,4 @@ free_row :: proc(rows: ^Rows, row: rawptr) {
 	}
 	disown(row, type_info_of(rows.type))
 	free(row)
-}
-
-// dump writes the whole state as text, to compare two states.
-@(private)
-dump :: proc(app: ^App) -> string {
-	b := strings.builder_make()
-	for rows in app.tables {
-		fmt.sbprintf(&b, "%s next=%d\n", rows.name, i64(rows.next))
-		for entry in rows.list {
-			text, _ := to_json({entry.row, rows.type})
-			fmt.sbprintf(&b, "  %s\n", text)
-		}
-	}
-	return strings.to_string(b)
 }

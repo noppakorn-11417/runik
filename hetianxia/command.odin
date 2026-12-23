@@ -1,8 +1,14 @@
+#+build !freestanding
 package hetianxia
 
 import "core:fmt"
 import "core:os"
 import "core:strconv"
+
+// run is the whole main procedure of an app.
+run :: proc(contract: proc(app: ^App)) {
+	os.exit(command(contract, os.args[1:]))
+}
 
 @(private)
 USAGE :: `usage:
@@ -10,7 +16,20 @@ USAGE :: `usage:
                     DATABASE_URL names, or in journal.tsv when it is not set
   replay <file>     run today's handlers on a journal or a story and print the differences
   stories <dir>     run every story in a directory, and check that together they show every way an
-                    operation can end`
+                    operation can end
+
+Handlers run in the sandbox when this program was built with their module inside, and natively when not.
+Then stories runs them both ways.`
+
+// The handlers as a module, nil in a program without one.
+@(private)
+module_inside :: proc() -> []byte {
+	when MODULE != "" {
+		return #load(MODULE)
+	} else {
+		return nil
+	}
+}
 
 @(private)
 command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
@@ -27,7 +46,7 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	case name == "replay" && argument != "":
 		text, err := os.read_entire_file(argument, context.allocator)
 		if err == nil {
-			return 0 if replay(contract, argument, string(text)) == 0 else 1
+			return 0 if replay(contract, argument, string(text), module_inside()) == 0 else 1
 		}
 		problem = fmt.aprintf("cannot read %s: %v", argument, err)
 	}
@@ -50,7 +69,7 @@ serve_command :: proc(contract: proc(app: ^App), port_text: string) -> (problem:
 	}
 	app: App
 	defer close(&app)
-	if problem = open(&app, contract, store); problem != "" {
+	if problem = open(&app, contract, store, module_inside()); problem != "" {
 		return
 	}
 	return serve(&app, port)

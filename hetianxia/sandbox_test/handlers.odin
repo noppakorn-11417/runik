@@ -1,0 +1,142 @@
+// An app whose handler goes wrong in every way a handler can. It is built twice: as the module, and into
+// the tests next to it, which ask for each way and see what is left of the app.
+package sandbox_test
+
+import "../../hetianxia"
+
+Thing :: struct {
+	id:   hetianxia.Id,
+	name: string,
+	tags: []string,
+	size: Maybe(f64),
+}
+
+Way :: enum {
+	none,
+	index,
+	unwrap,
+	divide,
+	loop,
+	find_forever,
+	recurse,
+	grow,
+	write_forever,
+	huge_answer,
+	dangling,
+	no_such_row,
+	not_a_number,
+	remember,
+	much,
+}
+
+Refused :: distinct hetianxia.Failure(409)
+
+Go_Wrong :: #type proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> ([]Thing, Go_Wrong_Error)
+Go_Wrong_Caps :: struct {
+	now:    hetianxia.Time,
+	things: hetianxia.Cap(Thing, {.Read, .Create, .Update}),
+}
+Go_Wrong_Request :: struct {
+	way:    Way,
+	number: int,
+}
+Go_Wrong_Error :: union {
+	Refused,
+}
+
+List :: #type proc(caps: ^List_Caps) -> []Thing
+List_Caps :: struct {
+	things: hetianxia.Cap(Thing, {.Read}),
+}
+
+contract :: proc(app: ^hetianxia.App) {
+	hetianxia.table(app, "things", Thing)
+	hetianxia.route(app, "GET /things", List, list)
+	hetianxia.route(app, "POST /wrong", Go_Wrong, go_wrong)
+	hetianxia.route(app, "POST /words", Use_Words, use_words)
+}
+
+when ODIN_OS == .Freestanding {
+	@(export)
+	turn :: proc "c" () {
+		hetianxia.run(contract)
+	}
+}
+
+list :: proc(caps: ^List_Caps) -> []Thing {
+	return hetianxia.find(&caps.things)
+}
+
+remembered: int
+
+go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Thing, error: Go_Wrong_Error) {
+	// This row is only there if the turn succeeds.
+	thing := hetianxia.create(&caps.things, Thing{name = "written first"})
+	things := make([]Thing, 1)
+
+	switch input.way {
+	case .none:
+		things[0] = thing
+	case .index:
+		things[input.number] = thing
+	case .unwrap:
+		thing.size = 1 + thing.size.?
+	case .divide:
+		thing.size = f64(input.number / (input.number - input.number))
+		things[0] = thing
+	case .loop:
+		for {
+			remembered += 1
+		}
+	case .find_forever:
+		for {
+			remembered += len(hetianxia.find(&caps.things, "name", "nobody has this name"))
+		}
+	case .recurse:
+		things[0].size = f64(recurse(input.number, {}))
+	case .grow:
+		list: [dynamic]int
+		for {
+			append(&list, len(list))
+		}
+	case .write_forever:
+		for {
+			thing.name = "written again"
+			hetianxia.update(&caps.things, thing)
+		}
+	case .huge_answer:
+		text := make([]byte, 1024 * 1024)
+		for &c in text {
+			c = 'a'
+		}
+		things = make([]Thing, 100)
+		for &t in things {
+			t.name = string(text)
+		}
+	case .dangling:
+		things[0].tags = {"a", "b"}
+	case .no_such_row:
+		hetianxia.update(&caps.things, Thing{id = 999})
+	case .not_a_number:
+		zero := f64(input.number - input.number)
+		things[0].size = zero / zero
+	case .remember:
+		remembered += 1
+		if remembered > 1 {
+			return nil, Refused{"this is not the first time"}
+		}
+		things[0] = thing
+	case .much:
+		// Nothing is wrong with this one, but it uses more than half of the memory.
+		_ = make([]byte, 9 * 1024 * 1024)
+		things[0] = thing
+	}
+	return things, nil
+}
+
+@(private)
+recurse :: proc(depth: int, over: [8]int) -> int {
+	mine := over
+	mine[depth % 8] += 1
+	return recurse(depth + 1, mine) + mine[0]
+}

@@ -7,6 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
 
+[ -d node_modules ] || { echo "run ./generate first: some of the changes only show with the emitter"; exit 1; }
 ./check >/dev/null
 [ $? = 1 ] && { echo "./check has to pass before anything is broken on purpose"; exit 1; }
 

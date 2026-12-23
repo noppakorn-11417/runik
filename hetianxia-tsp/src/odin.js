@@ -53,5 +53,14 @@ export function writeOdin({ package: name, enums, models, failures, tables, oper
     "}",
   ]);
   blocks.push(["main :: proc() {", "\thetianxia.run(contract)", "}"]);
+  blocks.push([
+    "// The sandbox starts here instead.",
+    "when ODIN_OS == .Freestanding {",
+    "\t@(export)",
+    '\tturn :: proc "c" () {',
+    "\t\thetianxia.run(contract)",
+    "\t}",
+    "}",
+  ]);
   return `${blocks.map((lines) => lines.join("\n")).join("\n\n")}\n`;
 }

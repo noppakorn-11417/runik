@@ -18,11 +18,29 @@
 
 1. **Match** หา operation จาก method กับ path ถ้าเข้าได้สองตัว ตัวที่มี segment คงที่ก่อนชนะ parameter ไม่พบตอบ 404, path ถูกแต่ method ผิดตอบ 405
 2. **Bind** สร้าง input จากที่เดียวต่อหนึ่ง field: path ถ้า pattern มีชื่อนั้น นอกนั้นมาจาก body ของ POST, PUT, PATCH หรือจาก query ของ GET กับ DELETE ค่าต้องตรงกับ type พอดี (`5.0` นับเป็นจำนวนเต็ม 5 เพราะ JSON มีเลขแบบเดียว) ตอบ 400 และจบโดยไม่บันทึกอะไรเมื่อ field ขาด (ยกเว้น `Maybe`), ส่งซ้ำ, ไม่รู้จัก, เป็น `null`, type ผิด, เลขเกินช่วง หรือผิด `rule`
-3. **Handler** ถูกเรียกหนึ่งครั้ง สิ่งที่เขียนเก็บไว้ใน turn ของตัวเอง handler เห็นสิ่งที่ตัวเองเพิ่งเขียน ส่วน turn อื่นยังไม่เห็น ถ้าคืน failure ทุกอย่างที่เขียนถูกทิ้ง
+3. **Handler** ถูกเรียกหนึ่งครั้งใน sandbox ที่เปิดใหม่ให้ turn นี้ สิ่งที่เขียนเก็บไว้ใน turn ของตัวเอง handler เห็นสิ่งที่ตัวเองเพิ่งเขียน ส่วน turn อื่นยังไม่เห็น ถ้าคืน failure ทุกอย่างที่เขียนถูกทิ้ง
 4. **Save** บันทึกลงที่เก็บจริงก่อน ถ้าไม่สำเร็จตอบ 503 และ state ยังเหมือนเดิม
 5. **Apply** copy สิ่งที่เขียนเข้า memory แล้วส่ง response
 
 Operation ที่มีสิทธิ์เขียนทำทีละหนึ่งตั้งแต่ข้อ 3 ถึง 5 ส่วนที่อ่านอย่างเดียวทำพร้อมกันได้ และไม่รอใคร จะเห็น state ก่อนหน้าไปจนกว่าข้อ 5 จะเสร็จ
+
+## Sandbox
+
+`./release` compile handler เป็น module ของ WebAssembly แล้วฝังไว้ในโปรแกรม handler รันอยู่ในนั้น ส่วนโปรแกรมที่ build ธรรมดารัน handler ตรง ๆ มีไว้ debug กับใช้ AddressSanitizer ไฟล์ handler เป็นไฟล์เดียวกัน และ `./check` รันทุก story ทั้งสองแบบ ต่างกันแม้ช่องเดียวคือไม่ผ่าน
+
+- ทุก turn ได้ instance ใหม่ ตัวแปร global จึงไม่ข้าม request
+- Module ติดต่อข้างนอกได้สองทาง คือ `ask` ถามหรือสั่งที่เก็บข้อมูล กับ `take` รับคำตอบ จึงเปิดไฟล์ ต่อ network หรืออ่านนาฬิกาเองไม่ได้ module ที่ขออย่างอื่นจะเปิดไม่ขึ้น
+- ทุกคำถามถูกเทียบกับสิทธิ์ใน contract อีกครั้งตอนรัน และทุก pointer ที่ออกมาต้องชี้อยู่ใน memory ของ module
+- ตอนเปิด แอปเทียบ contract ของตัวเองกับของ module (table, operation และการวาง type ใน memory) ถ้าไม่ตรงจะไม่ยอมเปิด
+
+เพดานของหนึ่ง turn ถ้าเกินได้ 500 และเมื่อ operation ไหนใช้เกินครึ่งของเพดานเป็นครั้งแรก แอปจะเตือนทาง stderr:
+
+| อะไร | เท่าไร |
+|---|---|
+| งาน | 200 ล้านคำสั่ง (ราว 0.1 วินาที) และการถามที่เก็บข้อมูลคิดเพิ่ม 200 ต่อคำถาม, 2,000 ต่อการเขียน, 20 ต่อ row ที่ `find` ดู, 1 ต่อ 8 byte ที่ได้มา |
+| Memory | 16 MB รวม stack 128 KB |
+| ข้อมูลที่อ่าน | 16 MB |
+| ข้อมูลที่เขียนรวมกับคำตอบ | 16 MB |
 
 ## ที่เก็บข้อมูล
 
@@ -55,7 +73,9 @@ Operation ที่มีสิทธิ์เขียนทำทีละห�
 
 ตอบ 500 และทิ้งทุกอย่างที่เขียน เมื่อ `hetianxia.update` row ที่ไม่มี, ค่าเขียนเป็น JSON ไม่ได้ (NaN หรือเวลาหลังปี 9999) หรือ response มี slice ที่ชี้เข้า stack ของ handler เอง
 
-ถ้า index เกินขอบเขต process จะตาย เพราะ Odin ไม่มี recover แต่ journal ได้บรรทัดที่มี status 500 กับ request ต้นเหตุก่อน เปิดใหม่แล้ว state กลับมาครบ และ `replay` ทำให้พังซ้ำได้
+ใน sandbox เรื่องต่อไปนี้ก็ได้ 500 แบบเดียวกัน และ request อื่นไม่กระทบ: index เกินขอบเขต, หารด้วยศูนย์, loop ไม่จบ, เรียกตัวเองไม่จบ และใช้เกินเพดาน สาเหตุกับที่เกิดเหตุออกทาง stderr พร้อมเวลาที่ตรงกับบรรทัดใน journal ซึ่งมี request ต้นเหตุ
+
+ถ้าไม่มี sandbox index เกินขอบเขตทำให้ process ตาย เพราะ Odin ไม่มี recover แต่ journal ได้บรรทัดที่มี status 500 ก่อน เปิดใหม่แล้ว state กลับมาครบ และ `replay` ทำให้พังซ้ำได้
 
 ## Journal และ story
 
@@ -81,22 +101,26 @@ build/notes replay old.tsv
 ## คำสั่ง
 
 ```
-./setup                          build compiler ที่ล็อกไว้ (ครั้งแรกครั้งเดียว)
+./setup                          build compiler ที่ล็อกไว้ และโหลด wasmtime (ครั้งแรกครั้งเดียว)
 ./serve [port]                   เปิด Postgres กับแอปที่ 127.0.0.1 (default 8080)
+./release [app]                  build โปรแกรมสำหรับ production ที่รัน handler ใน sandbox
 ./generate                       แปลง contract.tsp (ต้องมี Node)
 ./check [--json]                 ตรวจทั้งหมด 6 ขั้น
 ./accept                         คนยอมรับ contract กับ story ที่ check รออยู่
 build/notes serve [port]         เปิดแอปอย่างเดียว ใช้ DATABASE_URL หรือ journal.tsv
 build/notes replay <file>        รัน handler ปัจจุบันกับ journal หรือ story แล้วบอกจุดที่ต่าง
 build/notes stories <dir>        รันทุก story และบอกว่าทางไหนยังไม่มี story
-./gate/run                       ทำแอปให้พัง 13 แบบ แล้วดูว่า check จับได้ถูกขั้น
-./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปจริง (ต้องมี uv)
+./gate/run                       ทำแอปให้พัง 14 แบบ แล้วดูว่า check จับได้ถูกขั้น
+./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปใน sandbox แล้ว replay แบบไม่มี sandbox (ต้องมี uv)
 ```
+
+`build/notes` ที่ `./check` สร้างไว้ไม่มี sandbox ส่วน `build/notes_release` ที่ `./release` สร้างมี ทั้งคู่รับคำสั่งเดียวกัน
 
 ## สิ่งที่ยังไม่รับประกัน
 
 - แบบไฟล์ไม่มี fsync เครื่องดับอาจเสียบรรทัดท้าย ๆ
-- Loop ไม่รู้จบใน handler ทำให้แอปค้าง และ stack overflow ไม่ลง journal สองเรื่องนี้รอ Wasm ส่วน `./check` จับ loop ที่ story ไปถึงได้
+- Sandbox กันได้แค่ handler ถ้า framework เองมี bug แอปยังดับได้
+- Operation ที่อ่านทั้งตารางเริ่มได้ 500 เมื่อข้อมูลโตเกินเพดาน ต้องแบ่งหน้าใน contract
 - Journal เก็บ input กับ response เป็น text รวมถึงความลับและ row ที่ลบแล้ว
 - การเขียนทำทีละหนึ่ง commit จึงเร็วได้เท่าที่ Postgres commit ทีละครั้ง
 - `hetianxia.find` ไล่ดูทุก row ในตาราง ยังไม่มี index

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Sends requests made from openapi.json to the app, good ones and bad ones, and checks that every answer
-# is one the contract allows. Then it replays the journal of that traffic, which has to give the same
-# answers. The app runs under AddressSanitizer, with an empty store of its own.
+# is one the contract allows. The app runs its handlers in the sandbox. Then the journal of that traffic
+# is replayed natively, which has to give the same answers. Both run under AddressSanitizer, with an empty
+# store of their own.
 #
 #   ./fuzz [app] [examples]     default notes, 200 for each operation
 #
@@ -12,7 +13,7 @@ app=${1:-notes}
 examples=${2:-200}
 port=8097
 root=$PWD
-export ODIN_CLANG_PATH="$root/.odin/clang"
+export ODIN_CLANG_PATH="$root/.odin/clang" ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 # as in ./check
 command -v uvx >/dev/null || { echo "install uv first: https://docs.astral.sh/uv"; exit 1; }
 
 work=$(mktemp -d)
@@ -23,7 +24,9 @@ if [ -f "$app/openapi.json" ]; then
 else
 	node_modules/.bin/tsp compile "$app/contract.tsp" --emit hetianxia-tsp --option "hetianxia-tsp.emitter-output-dir=$work" >/dev/null
 fi
-.odin/odin build "$app" -debug -sanitize:address -out:"$work/app"
+tools/module "$app" "$work/app.wasm"
+.odin/odin build "$app" -debug -sanitize:address -define:HETIANXIA_MODULE="$work/app.wasm" -out:"$work/app"
+.odin/odin build "$app" -debug -sanitize:address -out:"$work/native"
 cd "$work"
 
 # The whole list of what is known to differ from the document, and accepted.
@@ -50,6 +53,6 @@ kill -TERM "$server" # a shell without job control has its children ignore INT
 wait "$server" || { result=1; cat server.log; }
 server=
 echo "replaying $(wc -l <journal.tsv | tr -d ' ') turns"
-./app replay journal.tsv || result=1
+./native replay journal.tsv || result=1
 [ $result = 0 ] || cp journal.tsv "$root/build/fuzz_journal.tsv"
 exit $result

@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "core:fmt"
@@ -83,7 +84,8 @@ SMALL :: `{"customer":"a","lines":[],"state":"open","paid":false,"total":0,"plac
 SMALL_ROW :: `"customer":"a","lines":[],"state":"open","paid":false,"total":0.0,"placed":"1970-01-01T00:00:00.000Z"}`
 
 // schema_for makes an empty schema and returns the URL of a database that uses it. `admin` is a second
-// connection, to look at the tables from outside or to get in the way.
+// connection, to look at the tables from outside or to get in the way. It holds a lock until it closes, so
+// a second ./check on this machine waits for its turn.
 @(private = "file")
 schema_for :: proc(t: ^testing.T, name: string, admin: ^Database) -> (url: string, ok: bool) {
 	context.allocator = context.temp_allocator
@@ -92,6 +94,7 @@ schema_for :: proc(t: ^testing.T, name: string, admin: ^Database) -> (url: strin
 		return
 	}
 	testing.expect_value(t, dial(admin), "") or_return
+	tell(t, admin, fmt.aprintf("select pg_advisory_lock(hashtextextended('test %s', 0))", name))
 	tell(t, admin, fmt.aprintf("set client_min_messages = warning; drop schema if exists %s cascade; create schema %s; set search_path = %s", name, name, name))
 	return fmt.aprintf("%s?options=-csearch_path%%3D%s", admin.url, name), true
 }
@@ -131,12 +134,6 @@ expect_ask :: proc(t: ^testing.T, app: ^App, method, target, body: string, statu
 	testing.expect_value(t, got, response, loc)
 }
 
-@(private = "file")
-state_of :: proc(app: ^App) -> string {
-	context.allocator = context.temp_allocator
-	return dump(app)
-}
-
 @(test)
 postgres_keeps_the_state :: proc(t: ^testing.T) {
 	admin: Database
@@ -153,7 +150,7 @@ postgres_keeps_the_state :: proc(t: ^testing.T) {
 	expect_ask(t, &first, "POST", "/refused", "", 409, `{"error":"never","message":"never"}`)
 	expect_ask(t, &first, "POST", "/swap/2", "", 200, `{"id":4,"customer":"new","lines":[],"state":"open","paid":true,"total":0.0,"placed":"1970-01-01T00:00:00.000Z"}`)
 	expect_ask(t, &first, "DELETE", "/orders/4", "", 204, "")
-	state := state_of(&first)
+	state := dump_of(&first)
 	close(&first)
 
 	testing.expect_value(t, tell(t, &admin, `select customer, lines->0->>'count', state, paid, total, placed from "order" where id = 1`), `สมชาย O'Neil \ "x" 2 sent t 0.1 2026-12-23 09:00:00.123456+00`)
@@ -163,7 +160,7 @@ postgres_keeps_the_state :: proc(t: ^testing.T) {
 	// Ids 2 to 4 are spent, though the tables no longer show them.
 	second: App
 	expect_open(t, &second, url)
-	testing.expect_value(t, state_of(&second), state)
+	testing.expect_value(t, dump_of(&second), state)
 	expect_ask(t, &second, "POST", "/orders", SMALL, 200, `{"id":5,` + SMALL_ROW)
 	close(&second)
 }
@@ -201,10 +198,10 @@ postgres_refusal_changes_nothing :: proc(t: ^testing.T) {
 	defer close(&app)
 	expect_ask(t, &app, "POST", "/orders", SMALL, 200, `{"id":1,` + SMALL_ROW)
 
-	state := state_of(&app)
+	state := dump_of(&app)
 	tell(t, &admin, `alter table "order" add constraint no_b check (customer <> 'b')`)
 	expect_ask(t, &app, "POST", "/orders", `{"customer":"b","lines":[],"state":"open","paid":false,"total":0,"placed":"1970-01-01T00:00:00Z"}`, 503, `{"error":"unavailable","message":"the database refused the change"}`)
-	testing.expect_value(t, state_of(&app), state)
+	testing.expect_value(t, dump_of(&app), state)
 	testing.expect_value(t, tell(t, &admin, `select count(*), (select count(*) from hetianxia_journal) from "order"`), "1 1")
 
 	expect_ask(t, &app, "POST", "/orders", SMALL, 200, `{"id":2,` + SMALL_ROW)
@@ -288,12 +285,12 @@ postgres_survives_many_writers :: proc(t: ^testing.T) {
 		thread.join(worker)
 		thread.destroy(worker)
 	}
-	state := state_of(&app)
+	state := dump_of(&app)
 	close(&app)
 
 	again: App
 	expect_open(t, &again, url)
-	testing.expect_value(t, state_of(&again), state)
+	testing.expect_value(t, dump_of(&again), state)
 	testing.expect_value(t, rows_of(&again, Order).next, 8 * 40 + 1)
 	close(&again)
 }
@@ -344,13 +341,13 @@ postgres_follows_the_row_type :: proc(t: ^testing.T) {
 		Thing :: struct {id: Id, name: Maybe(string), tags: Maybe([]string), state: Maybe(State), at: Maybe(Time)}
 		app: App
 		expect_open(t, &app, url, things(Thing))
-		testing.expect_value(t, state_of(&app), "thing next=8\n  {\"id\":7,\"name\":\"old\"}\n")
+		testing.expect_value(t, dump_of(&app), "thing next=8\n  {\"id\":7,\"name\":\"old\"}\n")
 		close(&app)
 		tell(t, &admin, `insert into thing values (8, null, '["x"]', 'sent', '2026-12-23 16:00:00.5+07')`)
 
 		again: App
 		expect_open(t, &again, url, things(Thing))
-		testing.expect_value(t, state_of(&again), "thing next=9\n  {\"id\":7,\"name\":\"old\"}\n  {\"id\":8,\"tags\":[\"x\"],\"state\":\"sent\",\"at\":\"2026-12-23T09:00:00.500Z\"}\n")
+		testing.expect_value(t, dump_of(&again), "thing next=9\n  {\"id\":7,\"name\":\"old\"}\n  {\"id\":8,\"tags\":[\"x\"],\"state\":\"sent\",\"at\":\"2026-12-23T09:00:00.500Z\"}\n")
 		close(&again)
 	}
 

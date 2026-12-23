@@ -5,7 +5,7 @@
 #
 # Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
 cd "$(dirname "$0")" || exit 1
-[ -x .odin/odin ] || { echo "run ./setup first"; exit 1; }
+[ -x .odin/odin ] && [ -f .odin/wasmtime/version ] || { echo "run ./setup first"; exit 1; }
 mkdir -p build
 
 # The Postgres tests need the server of compose.yaml. They use a database of their own, hetianxia_test.
@@ -15,8 +15,11 @@ if [ -f .env ] && $postgres psql -U notes -qc 'select 1' >/dev/null 2>&1; then
 	$postgres createdb -U notes hetianxia_test >/dev/null 2>&1
 	export HETIANXIA_TEST_DATABASE="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/hetianxia_test"
 fi
-# The runtime of AddressSanitizer has to come from the LLVM that built the compiler.
-export ODIN_CLANG_PATH="$PWD/.odin/clang"
+# The runtime of AddressSanitizer has to come from the LLVM that built the compiler. On Linux it does two
+# things more than on macOS. It reports memory that is there at the end, and a command that is done does
+# not free any. And it moves stack frames elsewhere, where the framework does not see that a response
+# points into them.
+export ODIN_CLANG_PATH="$PWD/.odin/clang" ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0
 
 for tool in lint check; do
 	[ "build/$tool" -nt "tools/$tool/$tool.odin" ] ||

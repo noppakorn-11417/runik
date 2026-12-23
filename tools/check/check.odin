@@ -2,10 +2,10 @@
 //
 //	lint      handlers stay inside the safe part of Odin and use only the words of vocabulary.txt
 //	contract  contract.gen.odin and openapi.json are what contract.tsp says
-//	compile   every handler fits its contract, and every warning is an error
+//	compile   every handler fits its contract, also in the sandbox, and every warning is an error
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
-//	stories   every story gets the answers it expects, twice, under AddressSanitizer. Together the
-//	          stories show every way an operation can end
+//	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
+//	          the sandbox. Together the stories show every way an operation can end
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
 //	./check [--json] [app]     default notes
@@ -190,11 +190,15 @@ contract :: proc() -> Step {
 }
 
 compile :: proc() -> Step {
-	output, exit_code := run(odin({ODIN, "build", app}, STRICT, {"-json-errors", fmt.aprintf("-out:build/%s", app)}))
-	if exit_code == 0 {
-		return passed("compile")
+	NAME :: "compile"
+	EXPLAINABLE := []string{"-json-errors"}
+	native := odin({ODIN, "build", app}, STRICT, {fmt.aprintf("-out:build/%s", app)})
+	for command in ([][]string{native, module_of(app)}) {
+		if output, exit_code := run(odin(command, EXPLAINABLE)); exit_code != 0 {
+			return {name = NAME, status = .failed, problems = explain(output)}
+		}
 	}
-	return {name = "compile", status = .failed, problems = explain(output)}
+	return passed(NAME)
 }
 
 // test takes seconds and tests nothing of the app, so it runs only when something it covers has changed.
@@ -204,7 +208,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -219,15 +223,24 @@ test :: proc() -> Step {
 	}
 
 	problems: [dynamic]Problem
-	expect :: proc(problems: ^[dynamic]Problem, command: []string) {
-		if output, exit_code := run(command); exit_code != 0 {
+	expect :: proc(problems: ^[dynamic]Problem, command: []string) -> bool {
+		output, exit_code := run(command)
+		if exit_code != 0 {
 			append(problems, ..problems_in(output))
 		}
+		return exit_code == 0
 	}
-	tests := []string{ODIN, "test", "hetianxia", "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
-	expect(&problems, odin(tests, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/hetianxia_test"}))
-	expect(&problems, odin(tests, STRICT, ASAN, {"-out:build/hetianxia_test_asan"}))
+	QUIET := []string{"-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
+	tests := []string{ODIN, "test", "hetianxia"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/hetianxia_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/hetianxia_test_asan"}))
+	if expect(&problems, module_of("hetianxia/sandbox_test")) {
+		tests = {ODIN, "test", "hetianxia/sandbox_test", with_module("hetianxia/sandbox_test")}
+		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
+		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
+	}
 	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
+	expect(&problems, module_of("hetianxia-tsp/test/everything"))
 	if has_node {
 		expect(&problems, {"node", "--test", "--test-reporter=dot", "hetianxia-tsp/test"})
 	}
@@ -242,7 +255,7 @@ test :: proc() -> Step {
 stories :: proc() -> Step {
 	NAME :: "stories"
 	program := fmt.aprintf("build/%s_asan", app)
-	if output, exit_code := run(odin({ODIN, "build", app}, STRICT, ASAN, {fmt.aprintf("-out:%s", program)})); exit_code != 0 {
+	if output, exit_code := run(odin({ODIN, "build", app, with_module(app)}, STRICT, ASAN, {fmt.aprintf("-out:%s", program)})); exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output)}
 	}
 	output, exit_code := run({program, "stories", in_app("stories")})
@@ -250,6 +263,19 @@ stories :: proc() -> Step {
 		return passed(NAME)
 	}
 	return {name = NAME, status = .failed, problems = problems_in(output)}
+}
+
+// module_of builds the handlers of an app for the sandbox, and with_module puts them inside the program.
+module_of :: proc(dir: string) -> []string {
+	return odin({"tools/module", dir, module_path(dir)}, STRICT)
+}
+
+with_module :: proc(dir: string) -> string {
+	return fmt.aprintf("-define:HETIANXIA_MODULE=%s%s", root, module_path(dir))
+}
+
+module_path :: proc(dir: string) -> string {
+	return fmt.aprintf("build/%s.wasm", dir[strings.last_index_byte(dir, '/') + 1:])
 }
 
 // accepted.txt has the git hash of every file that a human has to agree with. The contract is one, a story

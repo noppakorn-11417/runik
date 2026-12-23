@@ -15,7 +15,7 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `contract` | the generated files are what `contract.tsp` says |
 | `compile` | every operation has a handler that fits the contract |
 | `test` | the framework itself, nothing of yours. It may say that Postgres is not running |
-| `stories` | every story gets its answers, and nothing reads or writes outside its memory |
+| `stories` | every story gets its answers, natively and in the sandbox, and nothing reads or writes outside its memory |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
 Change nothing but handlers and stories. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `hetianxia/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
@@ -66,6 +66,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - A `Maybe(T)` may be missing. Read it with `input.body.? or_else ""`, or `if body, given := input.body.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow if you can find by a field or take a page with `limit`. `find` only knows "equal", so a range or another order does need a walk through `find(&caps.notes)`.
 - To delete rows that belong to another row, find them and drop them one by one, in the same handler.
+- A request may use 16 MB of memory, 200 million instructions, and read 16 MB from the tables. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
 
 ## Stories
 
@@ -97,4 +98,4 @@ Not available: other pointers, global variables (constants are fine), `map`, `co
 
 # Working on the framework
 
-`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in thirteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.
+`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in fourteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.

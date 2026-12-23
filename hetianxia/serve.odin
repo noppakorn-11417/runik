@@ -1,9 +1,11 @@
+#+build !freestanding
 package hetianxia
 
 import "core:fmt"
 import http "core:http/server"
 import "core:nbio"
 import "core:strings"
+import "core:sync"
 import "core:terminal"
 import "core:thread"
 
@@ -63,13 +65,13 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 
 	path, _, _ := strings.partition(job.target, "?")
 	r, _ := match(front.app.routes[:], job.method, path)
-	if r == nil || !r.writes || front.app.database.url == "" {
-		job.out, _ = call(front.app, job.method, job.target, job.body)
+	if r == nil || !r.writes {
+		run_job(&job)
 		send(ctx, job.out)
 		return
 	}
 
-	// This thread also carries the connections of other clients, so it must not wait for Postgres.
+	// This thread also carries the connections of other clients, so it must not wait for its turn to write.
 	for _ in thread.pool_pop_done(&front.writer) {}
 	job.loop = nbio.current_thread_event_loop()
 	thread.pool_add_task(&front.writer, front.writer.allocator, write_turn, http.context_add(ctx, job))
@@ -79,11 +81,28 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 write_turn :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
 	context.allocator = http.temp_allocator(job.ctx)
-	job.out, _ = call(job.front.app, job.method, job.target, job.body)
+	run_job(job)
 	nbio.next_tick_poly(job, proc(_: ^nbio.Operation, job: ^Job) {
 		context.temp_allocator = http.temp_allocator(job.ctx)
 		send(job.ctx, job.out)
 	}, l = job.loop)
+}
+
+@(private)
+run_job :: proc(job: ^Job) {
+	r: ^Route
+	job.out, r = call(job.front.app, job.method, job.target, job.body)
+	switch {
+	case job.out.fault != "":
+		// The client only learns that the handler failed. Whoever runs the app gets the reason, and the
+		// line of the journal with this time has the request.
+		now, _ := time_text(job.out.now)
+		fmt.eprintfln("hetianxia: %s %s: %s", now, r.pattern, job.out.fault)
+	case job.out.strain > 50 && !sync.atomic_exchange(&r.strained, true):
+		// Tests have little data, and tables grow. Somebody should know before it starts to fail.
+		now, _ := time_text(job.out.now)
+		fmt.eprintfln("hetianxia: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should ask for less at once", now, r.pattern, job.out.strain)
+	}
 }
 
 @(private)

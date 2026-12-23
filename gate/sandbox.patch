@@ -1,0 +1,16 @@
+The sandbox loses what a handler says when it fails. Natively everything is right.
+
+expect: stories FAILED
+shows: these differences appear only in the sandbox
+
+--- a/hetianxia/guest.odin
++++ b/hetianxia/guest.odin
+@@ -104,7 +104,7 @@
+ 		if _, is_error := runtime.type_info_base(type_info_of(result.id)).variant.(^runtime.Type_Info_Union); !is_error {
+ 			done.data = address_of(result.data)
+ 		} else if done.failure = int(reflect.get_union_variant_raw_tag(result)); done.failure > 0 {
+-			done.message = (^string)(result.data)^
++			done.message = "it failed"
+ 		}
+ 	}
+ 	ask_host(&Question{verb = .Finish, value = address_of(&done)})

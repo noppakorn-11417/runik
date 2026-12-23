@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "base:runtime"
@@ -12,6 +13,8 @@ App :: struct {
 	routes:       [dynamic]Route,
 	tables:       [dynamic]^Rows,
 	problem:      string, // the first thing that is wrong with the contract
+	fingerprint:  u64, // of the contract, to compare with the one in the sandbox
+	sandbox:      Sandbox,
 	memory:       runtime.Allocator, // of all of the above and of the rows
 	writer:       sync.Mutex, // held by the one turn that may write, until its change is saved and applied
 	lock:         sync.RW_Mutex, // of the rows: shared while a handler reads, exclusive while they change
@@ -27,32 +30,44 @@ Outcome :: struct {
 	response: string, // JSON, empty when there is no body
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing
 	fault:    string, // set when the handler broke a rule of the framework
+	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
+	now:      Time, // of the turn, as in the journal
 }
 
 @(private)
 Turn :: struct {
-	app:     ^App,
-	route:   ^Route,
-	now:     Time,
-	at:      string, // the line of a story or a journal this turn comes from, empty for a live one
-	input:   string, // as JSON
-	effects: [dynamic]Effect, // in the order the handler wrote them
-	latest:  map[Key]int, // the last effect on each row
-	next:    map[^Rows]Id, // of the next new row, for tables this turn already added to
-	failure: typeid, // what the handler failed with, nil when it succeeded
-	out:     Outcome,
+	app:       ^App,
+	route:     ^Route,
+	now:       Time,
+	at:        string, // the line of a story or a journal this turn comes from, empty for a live one
+	input:     string, // as JSON
+	effects:   [dynamic]Effect, // in the order the handler wrote them
+	latest:    map[Key]int, // the last effect on each row
+	next:      map[^Rows]Id, // of the next new row, for tables this turn already added to
+	looked_at: int, // how many rows a find went through
+	failure:   typeid, // what the handler failed with, nil when it succeeded
+	out:       Outcome,
 }
 
 // open reads the contract, then loads the state from `store`: a postgres:// URL or the path of a journal
-// file. Without either the state lives in memory only. The app keeps using context.allocator.
-open :: proc(app: ^App, contract: proc(app: ^App), store := "") -> (problem: string) {
+// file. Without either the state lives in memory only. With a module, as in the bytes of a .wasm file, the
+// handlers run in the sandbox. The app keeps using context.allocator.
+open :: proc(app: ^App, contract: proc(app: ^App), store := "", module: []byte = nil) -> (problem: string) {
 	app.memory = context.allocator
 	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
 	contract(app)
-	switch {
-	case app.problem != "":
+	if app.problem != "" {
 		return app.problem
+	}
+	when MODULE != "" {
+		if module != nil {
+			problem = open_sandbox(app, module)
+		}
+	}
+	switch {
+	case problem != "":
+		return
 	case store == "":
 		return ""
 	case is_database(store):
@@ -78,6 +93,9 @@ close :: proc(app: ^App) {
 	}
 	delete(app.routes)
 	delete(app.problem)
+	when MODULE != "" {
+		close_sandbox(&app.sandbox)
+	}
 	os.close(app.journal)
 	disconnect(&app.database)
 }
@@ -162,6 +180,7 @@ turn :: proc(app: ^App, r: ^Route, input: rawptr) -> Outcome {
 	{
 		sync.shared_guard(&app.lock)
 		perform(&t, input)
+		t.out.now = t.now
 
 		// The line of a read goes in the journal file before a write can change what it saw. A database
 		// only gets the reads that failed: the rest would cost a trip each, and loading does not need them.
@@ -196,6 +215,12 @@ turn :: proc(app: ^App, r: ^Route, input: rawptr) -> Outcome {
 @(private)
 perform :: proc(t: ^Turn, input: rawptr) {
 	t.input, _ = to_json({input, request_type(t.route).id})
+	when MODULE != "" {
+		if t.app.sandbox.ready != nil {
+			perform_in_sandbox(t, input)
+			return
+		}
+	}
 	caps := new_value(type_info_of(t.route.caps))
 	for grant in t.route.grants {
 		Raw_Cap :: struct {
@@ -211,7 +236,7 @@ perform :: proc(t: ^Turn, input: rawptr) {
 	}
 
 	context.user_ptr = t
-	// Odin cannot recover from a failed bounds check, so the process still dies.
+	// Odin cannot recover from a failed bounds check, so without the sandbox the process still dies.
 	// The journal keeps the request that did it.
 	context.assertion_failure_proc = proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 		t := (^Turn)(context.user_ptr)
@@ -227,33 +252,47 @@ perform :: proc(t: ^Turn, input: rawptr) {
 	t.route.call(t, caps, input)
 }
 
-// finish receives the results of the handler. What they point at still belongs to the turn.
+// finish receives the results of a handler in this program. What they point at still belongs to the turn.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
+	data: rawptr
+	failure: int
+	message: string
+	for result in results {
+		type := type_info_of(result.id)
+		if _, is_error := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_error {
+			if failure = int(reflect.get_union_variant_raw_tag(result)); failure > 0 {
+				message = (^string)(result.data)^
+			}
+		} else if data = result.data; dangles(data, type, uintptr(t)) {
+			fail(t, DANGLING)
+		}
+	}
+	conclude(t, data, failure, message)
+}
+
+@(private)
+DANGLING :: "the response holds a slice of the handler's own stack; build it with make or append"
+
+// conclude turns what a handler returned into the outcome of the turn. `failure` counts the failures of the
+// operation from 1, and is 0 when it succeeded.
+@(private)
+conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 	if t.out.fault != "" {
 		clear(&t.effects) // the handler went on after a fault
 		return
 	}
+	if failure > 0 {
+		kind := t.route.failures[failure - 1]
+		t.failure = kind.type
+		t.out = refuse(kind.status, code_of(kind.type), message)
+		clear(&t.effects)
+		return
+	}
 	t.out.status = 204
-	for result in results {
-		type := type_info_of(result.id)
-		if _, is_error := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_error {
-			t.failure = reflect.union_variant_typeid(result)
-			for kind in t.route.failures {
-				if kind.type == t.failure {
-					t.out = refuse(kind.status, code_of(kind.type), (^string)(result.data)^)
-					clear(&t.effects)
-					return
-				}
-			}
-			continue
-		}
-		if dangles(result.data, type, uintptr(t)) {
-			fail(t, "the response holds a slice of the handler's own stack; build it with make or append")
-			return
-		}
+	if data != nil {
 		ok: bool
-		if t.out.response, ok = to_json(result); !ok {
+		if t.out.response, ok = to_json({data, t.route.data}); !ok {
 			fail(t, "the response holds a number or a time that JSON cannot")
 			return
 		}
@@ -273,13 +312,14 @@ finish :: proc(t: ^Turn, results: ..any) {
 	t.out.writes = write_effects(t.effects[:])
 }
 
+@(private)
+FRAMES :: 64 * 1024
+
 // dangles finds slices that point into a frame the handler has already left, such as a literal
 // `{a, b}` stored in a field. The compiler warns about most of them, not all. The Turn itself sits
 // just above those frames, and a heap address cannot be inside them.
 @(private)
 dangles :: proc(value: rawptr, type: ^runtime.Type_Info, turn: uintptr) -> bool {
-	FRAMES :: 64 * 1024
-
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)
@@ -312,11 +352,6 @@ fail :: proc(t: ^Turn, fault: string) {
 	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)
 	clear(&t.effects)
-}
-
-@(private)
-fail_missing :: proc(t: ^Turn, rows: ^Rows, id: Id) {
-	fail(t, fmt.aprintf("it updated row %d of %s, which is not there", i64(id), rows.name))
 }
 
 @(private)

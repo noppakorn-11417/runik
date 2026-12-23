@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "core:encoding/json"
@@ -209,9 +210,9 @@ Turns :: map[string]int
 // every difference. The state moves on by what the line says was written, so one difference does not
 // cause the next. A line that says "?" there leaves it to the handler.
 @(private)
-replay :: proc(contract: proc(app: ^App), name, text: string, seen: ^Turns = nil, journal: ^strings.Builder = nil) -> (differences: int) {
+replay :: proc(contract: proc(app: ^App), name, text: string, module: []byte = nil, seen: ^Turns = nil, journal: ^strings.Builder = nil) -> (differences: int) {
 	app: App
-	if problem := open(&app, contract); problem != "" {
+	if problem := open(&app, contract, module = module); problem != "" {
 		fmt.eprintln(problem)
 		return 1
 	}
@@ -262,14 +263,9 @@ replay :: proc(contract: proc(app: ^App), name, text: string, seen: ^Turns = nil
 		}
 		input: rawptr
 		if input, problem = from_request_json(r, line.input); problem == "" {
-			// Comparing the whole state is for stories, which are short.
-			before := dump(&app) if seen != nil else ""
 			watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, line.input))
 			perform(&t, input)
 			watch("")
-			if seen != nil && dump(&app) != before {
-				fail(&t, "it changed the store without its caps")
-			}
 			if seen != nil && t.out.fault == "" {
 				key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
 				seen[strings.clone(key, caller)] += 1

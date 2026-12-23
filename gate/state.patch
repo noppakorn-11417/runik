@@ -1,7 +1,7 @@
 A handler writes to the store behind the back of the framework.
 
-expect: lint FAILED, stories FAILED
-shows: notes_list: it changed the store without its caps
+expect: lint FAILED, compile FAILED
+shows: notes/notes.odin:9: 'caps.notes._rows' of type '^Rows' has no field 'list'
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin

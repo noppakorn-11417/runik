@@ -163,3 +163,11 @@ contract :: proc(app: ^hetianxia.App) {
 main :: proc() {
 	hetianxia.run(contract)
 }
+
+// The sandbox starts here instead.
+when ODIN_OS == .Freestanding {
+	@(export)
+	turn :: proc "c" () {
+		hetianxia.run(contract)
+	}
+}

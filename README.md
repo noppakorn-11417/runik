@@ -44,6 +44,7 @@ The whole example app is in [`notes/`](notes).
 - **One contract for code and documentation.** `./generate` turns `contract.tsp` into Odin and OpenAPI, and refuses anything the framework cannot keep its word on.
 - **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
 - **One request is one transaction.** When it fails, everything it wrote is undone. Readers never wait for writers.
+- **Handlers run in a sandbox.** One that crashes, never ends or takes too much memory only fails its own request. It can reach the tables its contract names, and nothing else: no files, no network, no clock.
 - **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
 - **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and points out what still needs review.
 
@@ -52,18 +53,18 @@ The whole example app is in [`notes/`](notes).
 - Logins and permissions of users.
 - HTTPS. Put a proxy such as Caddy in front.
 - Calling other services, background jobs, file uploads and WebSockets.
-- A handler that reads past the end of a slice still takes the whole app down. No data is lost, but it has to be started again.
-- One app per database, and all data has to fit in memory.
+- One app per database, and all data has to fit in memory. A request that goes through a whole table fails once the table is too big for the sandbox: 16 MB.
 
 ## Try it
 
-Only tested on macOS with Apple silicon. You need Docker and Homebrew.
+Tested on macOS with Apple silicon, and on Debian 13 on ARM. You need Docker.
 
 ```sh
-brew install llvm@22 libpq
+brew install llvm@22 lld@22 libpq
+# on Debian: apt install git curl make clang llvm-dev lld libclang-rt-dev libpq5 openssl xz-utils
 git clone https://github.com/noppakorn-11417/Hetianxia.git
 cd Hetianxia
-./setup      # builds the pinned Odin compiler, once
+./setup      # builds the pinned Odin compiler and fetches wasmtime, once
 ./serve      # starts Postgres and the example app on http://127.0.0.1:8080
 ```
 
@@ -80,8 +81,8 @@ To change a `contract.tsp` you also need Node 20 or newer. Run `./generate` afte
 |---|---|---|
 | 0 | Handlers, the journal, `./check` and Postgres | Done |
 | 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
-| 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Next |
-| 2 | Users, ownership of data and calls to other services | After that |
+| 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Done |
+| 2 | Users, ownership of data and calls to other services | Next |
 
 ## Documentation
 

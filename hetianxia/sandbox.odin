@@ -1,0 +1,604 @@
+#+build !freestanding
+package hetianxia
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:reflect"
+import "core:strings"
+import "wasmtime"
+
+// The sandbox runs the handlers of an app inside a WebAssembly module. A handler that crashes, never ends
+// or takes too much memory fails its own request, and the program goes on. Every turn gets a new instance
+// of the module, so a handler cannot remember anything either.
+//
+// The module is the same source built for freestanding_wasm64p32. There `int` is as wide as here and plain
+// data lies in memory the same way, except that a pointer is an offset into the memory of the instance. So
+// values cross as they are: this side copies them, moves the pointers, and trusts none of what comes out.
+
+// MODULE is the path of the module. A program built with it has the module inside and runs its handlers
+// there. Without it they run natively, which is for debugging and for AddressSanitizer.
+MODULE :: #config(HETIANXIA_MODULE, "")
+
+// WORK_LIMIT is what one turn may do, in instructions of the module, more or less. A loop that does not end
+// is stopped after a tenth of a second. A handler that only looks through what it read runs out of memory
+// before it runs out of this.
+@(private = "file")
+WORK_LIMIT :: 200_000_000
+
+// The pool wipes this much of the memory of an instance itself before the next one gets it, and has the
+// kernel replace the rest, which takes a lock that every thread waits for. It is enough for the stack and
+// what a usual turn touches after it. On Linux this makes 12 threads do 1.7 times as much.
+@(private = "file")
+POOL_WIPES :: 320 * mem.Kilobyte
+
+// What a question costs the handler, because the work for it is done here.
+@(private = "file")
+WORK_OF_ASKING :: 200
+@(private = "file")
+WORK_OF_WRITING :: 2000
+@(private = "file")
+WORK_OF_ROW :: 20
+@(private = "file")
+BYTES_FOR_ONE_WORK :: 8
+
+@(private)
+Sandbox :: struct {
+	engine: ^wasmtime.Engine,
+	ready:  ^wasmtime.Instance_Pre, // the module, compiled and linked. nil runs handlers natively
+}
+
+// Visit is one instance of the module, from its first question to its last.
+@(private = "file")
+Visit :: struct {
+	start:   Start,
+	turn:    ^Turn, // nil when the module only describes its contract
+	input:   rawptr,
+	outside: runtime.Context,
+	scratch: Memory, // for answering one question, until the next one
+	memory:  wasmtime.Memory,
+	answer:  Answer, // to the last question, until the handler takes it
+	given:   int, // bytes that went in
+	taken:   int, // bytes of rows and responses that came out
+	charged: int, // rows the handler has paid for
+	strain:  int, // the largest part of a limit that it used, in percent
+	is_done: bool,
+	problem: string, // why this side stopped the handler
+	sees:    u64, // the fingerprint of the contract in the module
+}
+
+// Answer is a value for the handler, or a list of rows. Nothing is copied before the handler has room.
+@(private = "file")
+Answer :: struct {
+	type:    ^runtime.Type_Info, // of each value
+	values:  []rawptr,
+	is_list: bool,
+	size:    int,
+}
+
+// A string or a slice in the memory of the module.
+@(private = "file")
+Slice_Inside :: struct {
+	address: u32,
+	_:       u32,
+	len:     int,
+}
+#assert(size_of(Slice_Inside) == size_of(runtime.Raw_Slice) && size_of(Slice_Inside) == size_of(runtime.Raw_String))
+
+@(private)
+open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
+	s := &app.sandbox
+	config := wasmtime.config_new()
+	wasmtime.config_consume_fuel_set(config, true)
+	wasmtime.config_max_wasm_stack_set(config, 512 * mem.Kilobyte)
+	wasmtime.config_concurrency_support_set(config, false)
+	// Instances get their memory from a pool. If each one mapped and unmapped its own, that work would
+	// queue up in the kernel, and on Linux 12 threads would do less than one. A thread runs one turn at a
+	// time, and there are never as many threads as this.
+	at_once := u32(16 + 2 * os.get_processor_core_count())
+	pool := wasmtime.pooling_allocation_config_new()
+	defer wasmtime.pooling_allocation_config_delete(pool)
+	wasmtime.pooling_allocation_config_total_core_instances_set(pool, at_once)
+	wasmtime.pooling_allocation_config_total_memories_set(pool, at_once)
+	wasmtime.pooling_allocation_config_total_tables_set(pool, at_once)
+	wasmtime.pooling_allocation_config_max_memory_size_set(pool, MEMORY_LIMIT)
+	wasmtime.pooling_allocation_config_linear_memory_keep_resident_set(pool, POOL_WIPES)
+	wasmtime.config_memory_reservation_set(config, MEMORY_LIMIT)
+	wasmtime.config_memory_guard_size_set(config, 64 * mem.Kilobyte)
+	wasmtime.pooling_allocation_strategy_set(config, pool)
+	s.engine = wasmtime.engine_new_with_config(config)
+
+	module: ^wasmtime.Module
+	if error := wasmtime.module_new(s.engine, raw_data(module_bytes), len(module_bytes), &module); error != nil {
+		return text_of(error)
+	}
+	defer wasmtime.module_delete(module)
+
+	linker := wasmtime.linker_new(s.engine)
+	defer wasmtime.linker_delete(linker)
+	define :: proc(linker: ^wasmtime.Linker, name: cstring, returns: []wasmtime.Value_Kind, callback: wasmtime.Callback) {
+		types :: proc(kinds: []wasmtime.Value_Kind) -> (list: wasmtime.Value_Types) {
+			room: [1]^wasmtime.Value_Type
+			for kind, i in kinds {
+				room[i] = wasmtime.valtype_new(kind)
+			}
+			wasmtime.valtype_vec_new(&list, len(kinds), &room[0])
+			return
+		}
+		params, results := types({.I32}), types(returns)
+		type := wasmtime.functype_new(&params, &results)
+		defer wasmtime.functype_delete(type)
+		wasmtime.linker_define_func_unchecked(linker, "hetianxia", 9, name, len(name), type, callback, nil, nil)
+	}
+	define(linker, "ask", {.I64}, on_ask)
+	define(linker, "take", {}, on_take)
+	// A module that wants anything else from outside does not get past this.
+	if error := wasmtime.linker_instantiate_pre(linker, module, &s.ready); error != nil {
+		return text_of(error)
+	}
+
+	v := Visit {
+		start = {operation = DESCRIBE},
+		outside = context,
+	}
+	defer free_memory(&v.scratch)
+	if problem = run_module(s, &v); problem != "" {
+		return fmt.aprintf("the sandbox does not start: %s", problem)
+	}
+	if v.sees != app.fingerprint {
+		return "the module in this program was built from another contract: build it again with ./release"
+	}
+	return ""
+}
+
+@(private)
+close_sandbox :: proc(s: ^Sandbox) {
+	if s.ready != nil {
+		wasmtime.instance_pre_delete(s.ready)
+	}
+	if s.engine != nil {
+		wasmtime.engine_delete(s.engine)
+	}
+	s^ = {}
+}
+
+@(private)
+perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
+	v := Visit {
+		start = {t.route.number, t.now},
+		turn = t,
+		input = input,
+		outside = context,
+		scratch = {arena = {minimum_block_size = 16 * mem.Kilobyte}},
+	}
+	defer free_memory(&v.scratch)
+	if problem := run_module(&t.app.sandbox, &v); problem != "" && t.out.fault == "" {
+		fail(t, problem)
+	}
+	t.out.strain = v.strain
+}
+
+@(private = "file")
+run_module :: proc(s: ^Sandbox, v: ^Visit) -> (problem: string) {
+	store := wasmtime.store_new(s.engine, v, nil)
+	defer wasmtime.store_delete(store)
+	wasmtime.store_limiter(store, MEMORY_LIMIT, -1, -1, -1, -1)
+	inside := wasmtime.store_context(store)
+	wasmtime.context_set_fuel(inside, WORK_LIMIT)
+
+	instance: wasmtime.Instance
+	trap: ^wasmtime.Trap
+	error := wasmtime.instance_pre_instantiate(s.ready, inside, &instance, &trap)
+	if error == nil && trap == nil {
+		memory, turn: wasmtime.Extern
+		if !wasmtime.instance_export_get(inside, &instance, "memory", 6, &memory) || memory.kind != .Memory {
+			return "the module does not export its memory"
+		}
+		if !wasmtime.instance_export_get(inside, &instance, "turn", 4, &turn) || turn.kind != .Func {
+			return "the module does not export the procedure turn"
+		}
+		v.memory = memory.of.memory
+		error = wasmtime.func_call(inside, &turn.of.func, nil, 0, nil, 0, &trap)
+
+		work_left: u64
+		wasmtime.context_get_fuel(inside, &work_left)
+		memory_used := max(int(wasmtime.memory_data_size(inside, &v.memory)), v.given, v.taken)
+		v.strain = max((WORK_LIMIT - int(work_left)) * 100 / WORK_LIMIT, memory_used * 100 / MEMORY_LIMIT)
+	}
+	switch {
+	case v.problem != "":
+		problem = v.problem
+	case trap != nil:
+		problem = why(trap)
+	case error != nil:
+		return text_of(error)
+	case !v.is_done:
+		problem = "it ended without an answer"
+	}
+	if trap != nil {
+		wasmtime.trap_delete(trap)
+	}
+	if error != nil {
+		wasmtime.error_delete(error)
+	}
+	return
+}
+
+@(private = "file")
+why :: proc(trap: ^wasmtime.Trap) -> string {
+	what: string
+	code: wasmtime.Trap_Code
+	has_code := wasmtime.trap_code(trap, &code)
+	#partial switch code {
+	case .Out_Of_Fuel:
+		what = "it does too much: a loop in it does not end, or it goes through far too many rows"
+	case .Stack_Overflow, .Memory_Out_Of_Bounds:
+		// Its stack is at the start of the memory, so running out of that leaves the memory.
+		what = "it calls itself too many times"
+	case .Integer_Division_By_Zero, .Unreachable_Code_Reached:
+		// Odin checks for the zero itself. Its other checks say more, and come as a Crash.
+		what = "it divides by zero"
+	case:
+		has_code = false
+	}
+	if !has_code {
+		message: wasmtime.Bytes
+		wasmtime.trap_message(trap, &message)
+		defer wasmtime.byte_vec_delete(&message)
+		return strings.clone(strings.trim_right_null(string(message.data[:message.size])))
+	}
+
+	frames: wasmtime.Frames
+	wasmtime.trap_trace(trap, &frames)
+	defer wasmtime.frame_vec_delete(&frames)
+	if frames.size > 0 {
+		if name := wasmtime.frame_func_name(frames.data[0]); name != nil {
+			return fmt.aprintf("%s, in %s", what, string(name.data[:name.size]))
+		}
+	}
+	return what
+}
+
+@(private = "file")
+text_of :: proc(error: ^wasmtime.Error) -> string {
+	message: wasmtime.Bytes
+	wasmtime.error_message(error, &message)
+	defer wasmtime.byte_vec_delete(&message)
+	defer wasmtime.error_delete(error)
+	return strings.clone(string(message.data[:message.size]))
+}
+
+@(private = "file")
+memory_of :: proc(v: ^Visit, inside: ^wasmtime.Context) -> []byte {
+	return wasmtime.memory_data(inside, &v.memory)[:wasmtime.memory_data_size(inside, &v.memory)]
+}
+
+@(private = "file")
+on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
+	inside := wasmtime.caller_context(caller)
+	v := (^Visit)(wasmtime.context_get_data(inside))
+	context = v.outside
+
+	v.answer = {}
+	memory := memory_of(v, inside)
+	question: Question
+	if copy_out(v, memory, u64(u32(values[0].i32)), type_info_of(Question), &question, 0) {
+		v.taken -= size_of(Question)
+		// What a write or a response needs has to last as long as the turn. The rest is over with the
+		// next question. If it stayed, a loop that only asks would fill the memory of this side.
+		lasts := question.verb == .Create || question.verb == .Update || question.verb == .Drop || question.verb == .Finish
+		if !lasts {
+			empty_memory(&v.scratch)
+		}
+		context.allocator = context.allocator if lasts else allocator_of(&v.scratch)
+		answer_question(v, memory, question)
+	}
+	if v.problem != "" {
+		return wasmtime.trap_new("", 0)
+	}
+
+	looked_at := v.turn.looked_at if v.turn != nil else 0
+	work := u64(WORK_OF_ASKING + WORK_OF_ROW * (looked_at - v.charged) + v.answer.size / BYTES_FOR_ONE_WORK)
+	#partial switch question.verb {
+	case .Create, .Update, .Drop:
+		work += WORK_OF_WRITING
+	}
+	v.charged = looked_at
+	left: u64
+	wasmtime.context_get_fuel(inside, &left)
+	if work > left {
+		return wasmtime.trap_new_code(.Out_Of_Fuel)
+	}
+	wasmtime.context_set_fuel(inside, left - work)
+	values[0].i64 = i64(v.answer.size)
+	return nil
+}
+
+@(private = "file")
+on_take :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
+	inside := wasmtime.caller_context(caller)
+	v := (^Visit)(wasmtime.context_get_data(inside))
+	context = v.outside
+
+	if v.answer.size == 0 {
+		stop(v, "it takes an answer that is not there")
+		return wasmtime.trap_new("", 0)
+	}
+	memory := memory_of(v, inside)
+	to := int(u32(values[0].i32))
+	if to % 8 != 0 || to + v.answer.size > len(memory) {
+		stop(v, "it wants the answer where there is no room for it")
+		return wasmtime.trap_new("", 0)
+	}
+	write_answer(memory, to, v.answer)
+	v.answer = {}
+	return nil
+}
+
+@(private = "file")
+stop :: proc(v: ^Visit, problem: string) -> bool {
+	if v.problem == "" {
+		v.problem = problem
+	}
+	return false
+}
+
+// answer_question is where the module meets the contract. The compiler has checked the handlers, but a
+// module is only bytes, so every right is checked again.
+@(private = "file")
+answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
+	q := question
+	t := v.turn
+	#partial switch q.verb {
+	case .Start:
+		return prepare(v, {type = type_info_of(Start), values = one_value(&v.start)})
+	case .Describe:
+		v.sees = q.value
+		v.is_done = true
+		return true
+	}
+	if t == nil || v.is_done {
+		return stop(v, "it asks for something outside its turn")
+	}
+
+	#partial switch q.verb {
+	case .Input:
+		return prepare(v, {type = request_type(t.route), values = one_value(v.input)})
+	case .Finish:
+		done: Finish
+		copy_out(v, memory, q.value, type_info_of(Finish), &done, 0) or_return
+		if done.failure < 0 || done.failure > len(t.route.failures) {
+			return stop(v, "it failed in a way the contract does not have")
+		}
+		data: rawptr
+		if done.failure == 0 && t.route.data != nil {
+			type := type_info_of(t.route.data)
+			data = new_value(type)
+			copy_out(v, memory, done.data, type, data, done.frames) or_return
+		}
+		v.is_done = true
+		conclude(t, data, done.failure, done.message)
+		return true
+	case .Crash:
+		crash: Crash
+		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
+		return stop(v, fmt.aprintf("%s%s%s, at %s:%d", crash.prefix, ": " if crash.message != "" else "", crash.message, crash.file, crash.line))
+	case .Read, .Find, .Create, .Update, .Drop:
+	case:
+		return stop(v, "it asks a question that does not exist")
+	}
+
+	NEEDS := [Verb]Rights {
+		.Read     = {.Read},
+		.Find     = {.Read},
+		.Create   = {.Create},
+		.Update   = {.Update},
+		.Drop     = {.Delete},
+		.Start    = {},
+		.Input    = {},
+		.Finish   = {},
+		.Crash    = {},
+		.Describe = {},
+	}
+	rows: ^Rows
+	for grant in t.route.grants {
+		if q.table >= 0 && q.table < len(t.app.tables) && grant.rows == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
+			rows = grant.rows
+		}
+	}
+	if rows == nil {
+		return stop(v, fmt.aprintf("it asks to %v table %d, which the contract does not let it", q.verb, q.table))
+	}
+	type := type_info_of(rows.type)
+
+	#partial switch q.verb {
+	case .Create, .Update:
+		row := new_value(type)
+		copy_out(v, memory, q.value, type, row, 0) or_return
+		q.value = address_of(row)
+	case .Find:
+		// More rows than this cannot fit, whatever is in them.
+		q.limit = min(q.limit, MEMORY_LIMIT / type.size + 1)
+		if q.field == EVERY_ROW {
+			break
+		}
+		fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+		if q.field < 0 || q.field >= int(fields.field_count) {
+			return stop(v, "it looks for a field that does not exist")
+		}
+		wanted := new_value(fields.types[q.field])
+		copy_out(v, memory, q.value, fields.types[q.field], wanted, 0) or_return
+		q.value = address_of(wanted)
+	}
+	found := reply(t, rows, q)
+	if t.out.fault != "" {
+		return stop(v, t.out.fault)
+	}
+	if len(found) == 0 {
+		return true
+	}
+	return prepare(v, {type = type, values = found, is_list = true})
+}
+
+@(private = "file")
+one_value :: proc(value: rawptr) -> []rawptr {
+	values := make([]rawptr, 1)
+	values[0] = value
+	return values
+}
+
+// prepare works out how much room an answer needs.
+@(private = "file")
+prepare :: proc(v: ^Visit, answer: Answer) -> bool {
+	v.answer = answer
+	size := size_of(Slice_Inside) if answer.is_list else 0
+	size += len(answer.values) * mem.align_forward_int(answer.type.size, 8)
+	for value in answer.values {
+		if size += size_behind(value, answer.type); v.given + size > MEMORY_LIMIT {
+			return stop(v, "it reads more than 16 MB: find by a field, or take a page with limit")
+		}
+	}
+	v.answer.size = size
+	v.given += size
+	return true
+}
+
+// size_behind is the room for everything a value points at.
+@(private = "file")
+size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		return len((^string)(value)^)
+	case ^runtime.Type_Info_Slice:
+		elements := (^runtime.Raw_Slice)(value)
+		size = elements.len * t.elem_size + t.elem.align
+		for i in 0 ..< elements.len {
+			size += size_behind(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem)
+		}
+	case ^runtime.Type_Info_Union:
+		if has_value(value, type) {
+			return size_behind(value, t.variants[0])
+		}
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			size += size_behind(rawptr(uintptr(value) + t.offsets[i]), t.types[i])
+		}
+	}
+	return
+}
+
+@(private = "file")
+write_answer :: proc(memory: []byte, to: int, answer: Answer) {
+	at := to
+	if answer.is_list {
+		(^Slice_Inside)(&memory[to])^ = {
+			address = u32(to + size_of(Slice_Inside)),
+			len     = len(answer.values),
+		}
+		at += size_of(Slice_Inside)
+	}
+	size := answer.type.size
+	free := at + len(answer.values) * size
+	for value, i in answer.values {
+		if size > 0 {
+			mem.copy(&memory[at + i * size], value, size)
+			copy_in(memory, &free, &memory[at + i * size], answer.type)
+		}
+	}
+}
+
+// copy_in puts what a value points at in the memory of the module. The value itself is there already, with
+// the pointers of this side, and gets the new ones.
+@(private = "file")
+copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_Info) {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		text := (^string)(value)^
+		(^Slice_Inside)(value)^ = {
+			address = u32(free^),
+			len     = len(text),
+		}
+		free^ += copy(memory[free^:], text)
+	case ^runtime.Type_Info_Slice:
+		elements := (^runtime.Raw_Slice)(value)^
+		free^ = mem.align_forward_int(free^, t.elem.align)
+		at := free^
+		(^Slice_Inside)(value)^ = {
+			address = u32(at),
+			len     = elements.len,
+		}
+		if elements.len == 0 || t.elem_size == 0 {
+			return
+		}
+		free^ += elements.len * t.elem_size
+		mem.copy(&memory[at], elements.data, elements.len * t.elem_size)
+		for i in 0 ..< elements.len {
+			copy_in(memory, free, &memory[at + i * t.elem_size], t.elem)
+		}
+	case ^runtime.Type_Info_Union:
+		if has_value(value, type) {
+			copy_in(memory, free, value, t.variants[0])
+		}
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			copy_in(memory, free, rawptr(uintptr(value) + t.offsets[i]), t.types[i])
+		}
+	}
+}
+
+// copy_out copies a value out of the memory of the module, with everything it points at. `frames` is an
+// address just above the stack frames of a handler that has returned: nothing in them is worth copying.
+@(private = "file")
+copy_out :: proc(v: ^Visit, memory: []byte, address: u64, type: ^runtime.Type_Info, out: rawptr, frames: u64) -> bool {
+	bytes := reach(v, memory, address, 1, type.size) or_return
+	mem.copy(out, raw_data(bytes), type.size)
+	return copy_out_behind(v, memory, type, out, frames)
+}
+
+@(private = "file")
+copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out: rawptr, frames: u64) -> bool {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		text := (^Slice_Inside)(out)^
+		bytes := reach(v, memory, u64(text.address), text.len, 1) or_return
+		(^string)(out)^ = strings.clone(string(bytes))
+	case ^runtime.Type_Info_Slice:
+		elements := (^Slice_Inside)(out)^
+		bytes := reach(v, memory, u64(elements.address), elements.len, t.elem_size) or_return
+		if elements.len > 0 && frames - u64(elements.address) < FRAMES {
+			return stop(v, DANGLING)
+		}
+		data, _ := mem.alloc(len(bytes), t.elem.align)
+		mem.copy(data, raw_data(bytes), len(bytes))
+		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
+		for i in 0 ..< elements.len {
+			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames) or_return
+		}
+	case ^runtime.Type_Info_Union:
+		switch reflect.get_union_variant_raw_tag({out, type.id}) {
+		case 0:
+		case 1:
+			return copy_out_behind(v, memory, t.variants[0], out, frames)
+		case:
+			return stop(v, "it has a value that is neither there nor missing")
+		}
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames) or_return
+		}
+	}
+	return true
+}
+
+// reach gives a piece of the memory of the module, if it is all there.
+@(private = "file")
+reach :: proc(v: ^Visit, memory: []byte, address: u64, count, size: int) -> (bytes: []byte, ok: bool) {
+	if address > u64(len(memory)) || count < 0 || count > (len(memory) - int(address)) / max(size, 1) {
+		return nil, stop(v, "it points outside its memory")
+	}
+	if v.taken += count * size; v.taken > MEMORY_LIMIT {
+		return nil, stop(v, "it writes and returns more than 16 MB")
+	}
+	return memory[address:][:count * size], true
+}

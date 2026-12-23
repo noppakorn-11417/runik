@@ -1,0 +1,159 @@
+package hetianxia
+
+import "base:intrinsics"
+import "base:runtime"
+
+// Question is what a word asks of the store. From the sandbox it arrives as the bytes the handler wrote, so
+// its layout is the same on both sides. That is why it holds addresses as numbers: a pointer is 4 bytes
+// wide there.
+@(private)
+Question :: struct {
+	verb:   Verb,
+	table:  int, // which table of the contract. Only a question from the sandbox needs it
+	id:     Id, // of the row to read or drop, or of the last row of the page before
+	field:  int, // the field that has to equal the value, or EVERY_ROW
+	limit:  int,
+	newest: bool,
+	value:  u64, // address of the row to write, or of what the field has to equal
+}
+
+@(private)
+Verb :: enum {
+	Read,
+	Find,
+	Create,
+	Update,
+	Drop,
+	// The rest is between guest.odin and sandbox.odin.
+	Start,
+	Input,
+	Finish,
+	Crash,
+	Describe,
+}
+
+@(private)
+EVERY_ROW :: -1
+
+// Start is the answer to the first question of a turn in the sandbox.
+@(private)
+Start :: struct {
+	operation: int, // which one of the contract, or DESCRIBE
+	now:       Time,
+}
+
+@(private)
+DESCRIBE :: -1
+
+// Finish is how a handler in the sandbox ends.
+@(private)
+Finish :: struct {
+	data:    u64, // address of what it returned, 0 for nothing
+	failure: int, // which failure of the operation, counting from 1. 0 when it succeeded
+	message: string,
+	frames:  u64, // an address just above the stack frames the handler had
+}
+
+@(private)
+Crash :: struct {
+	prefix, message, file: string,
+	line:                  int,
+}
+
+// MEMORY_LIMIT is what an instance of the module may have, and what may go in and come out of it.
+@(private)
+MEMORY_LIMIT :: 16 * 1024 * 1024
+@(private)
+OUT_OF_MEMORY :: "it needs more than 16 MB of memory"
+
+@(private)
+address_of :: proc(value: rawptr) -> u64 {
+	return u64(uintptr(value))
+}
+
+// A fingerprint covers the tables and operations of a contract in their order, and how their types lie in
+// memory. The program compares its own with that of the module before the first turn, because each side
+// reads the memory of the other.
+@(private)
+mix_table :: proc(fingerprint: ^u64, name: string, row_type: typeid) {
+	mix_text(fingerprint, name)
+	mix_type(fingerprint, type_info_of(row_type))
+}
+
+@(private)
+mix_route :: proc(fingerprint: ^u64, r: ^Route) {
+	mix_text(fingerprint, r.pattern)
+	for type in ([]typeid{r.input, r.data}) {
+		mix(fingerprint, type != nil)
+		if type != nil {
+			mix_type(fingerprint, type_info_of(type))
+		}
+	}
+	for kind in r.failures {
+		mix(fingerprint, kind.status)
+		mix_text(fingerprint, type_info_of(kind.type).variant.(^runtime.Type_Info_Named).name)
+	}
+}
+
+@(private = "file")
+mix :: proc(fingerprint: ^u64, value: $T) {
+	fingerprint^ = (fingerprint^ ~ u64(value)) * 0x100_0000_01b3
+}
+
+@(private = "file")
+mix_text :: proc(fingerprint: ^u64, text: string) {
+	mix(fingerprint, len(text))
+	for c in transmute([]byte)text {
+		mix(fingerprint, c)
+	}
+}
+
+@(private = "file")
+mix_type :: proc(fingerprint: ^u64, type: ^runtime.Type_Info) {
+	mix(fingerprint, type.size)
+	mix(fingerprint, type.align)
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_Integer:
+		mix(fingerprint, t.signed)
+	case ^runtime.Type_Info_Float:
+		mix_text(fingerprint, "float")
+	case ^runtime.Type_Info_Boolean:
+		mix_text(fingerprint, "bool")
+	case ^runtime.Type_Info_String:
+		mix_text(fingerprint, "string")
+	case ^runtime.Type_Info_Enum:
+		for name, i in t.names {
+			mix_text(fingerprint, name)
+			mix(fingerprint, i64(t.values[i]))
+		}
+	case ^runtime.Type_Info_Slice:
+		mix_text(fingerprint, "list")
+		mix_type(fingerprint, t.elem)
+	case ^runtime.Type_Info_Union:
+		mix(fingerprint, t.tag_offset)
+		for variant in t.variants {
+			mix_type(fingerprint, variant)
+		}
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			mix_text(fingerprint, t.names[i])
+			mix(fingerprint, t.offsets[i])
+			mix_type(fingerprint, t.types[i])
+		}
+	}
+}
+
+@(private)
+find_all :: proc(cap: ^Cap($Row, $Allowed), after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed) {
+	return ask(cap, {verb = .Find, field = EVERY_ROW, id = after, limit = limit, newest = newest})
+}
+
+@(private)
+find_by :: proc(cap: ^Cap($Row, $Allowed), $field: string, value: $V, after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed),
+	intrinsics.type_has_field(Row, field),
+	intrinsics.type_is_comparable(V),
+	(intrinsics.type_field_type(Row, field) == V || intrinsics.type_field_type(Row, field) == Maybe(V)) {
+	wanted: intrinsics.type_field_type(Row, field) = value
+	FIELD :: intrinsics.type_field_index_of(Row, field)
+	return ask(cap, {verb = .Find, field = int(FIELD), id = after, limit = limit, newest = newest, value = address_of(&wanted)})
+}

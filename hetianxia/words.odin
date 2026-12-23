@@ -10,11 +10,11 @@ Time :: distinct i64
 
 // read copies one row into the memory of the turn.
 read :: proc(cap: ^Cap($Row, $Allowed), id: Id) -> (row: Row, found: bool) where (.Read in Allowed) {
-	stored := visible(cap._turn, cap._rows, id)
-	if stored == nil {
+	rows := ask(cap, {verb = .Read, id = id})
+	if len(rows) == 0 {
 		return
 	}
-	return copy_of(Row, stored), true
+	return rows[0], true
 }
 
 // find copies the rows whose field equals a value, or every row when no field is named. They come in id
@@ -26,25 +26,17 @@ find :: proc {
 
 // create adds a row and returns it with its id. The id in the row it is given does not matter.
 create :: proc(cap: ^Cap($Row, $Allowed), row: Row) -> Row where (.Create in Allowed) {
-	added := row
-	added.id = next_id(cap._turn, cap._rows)
-	write_effect(cap._turn, cap._rows, added.id, &added)
-	return added
+	row := row
+	return ask(cap, {verb = .Create, value = address_of(&row)})[0]
 }
 
 // update replaces the row with the same id, which has to be there.
 update :: proc(cap: ^Cap($Row, $Allowed), row: Row) where (.Update in Allowed) {
-	changed := row
-	if visible(cap._turn, cap._rows, row.id) == nil {
-		fail_missing(cap._turn, cap._rows, row.id)
-		return
-	}
-	write_effect(cap._turn, cap._rows, row.id, &changed)
+	row := row
+	ask(cap, {verb = .Update, value = address_of(&row)})
 }
 
 // drop removes a row. Dropping one that is not there succeeds.
 drop :: proc(cap: ^Cap($Row, $Allowed), id: Id) where (.Delete in Allowed) {
-	if visible(cap._turn, cap._rows, id) != nil {
-		write_effect(cap._turn, cap._rows, id, nil)
-	}
+	ask(cap, {verb = .Drop, id = id})
 }

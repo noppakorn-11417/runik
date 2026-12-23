@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the pinned Odin compiler into .odin/.
-# Needs git, clang and LLVM 17 to 22 (macOS: brew install llvm@22).
+# Builds the pinned Odin compiler into .odin/ and puts what the sandbox needs next to it.
+# Needs git, curl, clang, and LLVM 17 to 22 with lld (macOS: brew install llvm@22 lld@22).
 #
 # The pin is a commit because core:http/server is not in release dev-2026-12:
 # it was merged on 2026-12-05. Nightly downloads are deleted after about a week.
@@ -8,6 +8,9 @@ set -eu
 cd "$(dirname "$0")"
 
 commit=a0f85adaeb7ba85b7c0aed902172cf5cf9023076
+# Every twelfth version of wasmtime gets security fixes for two years, the others for two months.
+# So stay on 48 until 60, and move to a new 48.0.x when there is one.
+wasmtime=48.0.12
 
 if [ -z "${LLVM_CONFIG:-}" ]; then
 	if command -v brew >/dev/null; then
@@ -29,5 +32,33 @@ fi
 # The AddressSanitizer runtime has to come from the LLVM the compiler was built
 # with. Apple's clang ships a different one and the link fails.
 ln -sf "$("$LLVM_CONFIG" --bindir)/clang" .odin/clang
+
+# wasm-ld makes the module that the handlers run in. Homebrew has it in a package of its own.
+wasm_ld="$("$LLVM_CONFIG" --bindir)/wasm-ld"
+if [ ! -x "$wasm_ld" ] && command -v brew >/dev/null; then
+	wasm_ld="$(brew --prefix lld@22)/bin/wasm-ld"
+fi
+[ -x "$wasm_ld" ] || { echo "wasm-ld is missing: install lld, the same version as your LLVM"; exit 1; }
+ln -sf "$wasm_ld" .odin/wasm-ld
+
+if [ "$(cat .odin/wasmtime/version 2>/dev/null)" != "$wasmtime" ]; then
+	case "$(uname -s)-$(uname -m)" in
+	Darwin-arm64) machine=aarch64-macos sum=68d78134443917d4b57c32c5c899f48a78d0c0916c82f12e448ee52ada45876d ;;
+	Darwin-x86_64) machine=x86_64-macos sum=6003b71bfc41a1bc9ca327e14c45236206438ff8f2124c0b8a9d5ad8bbbfa3ee ;;
+	Linux-aarch64) machine=aarch64-linux sum=2c2407ed739838156898a7b07f66ff79785a50ecf05340e942b3ea5f29057423 ;;
+	Linux-x86_64) machine=x86_64-linux sum=90dc896b79480ac4725cad43cb2a3b9173eaf7501e3bdae919dc1c285723455c ;;
+	*) echo "there is no pinned wasmtime for this machine"; exit 1 ;;
+	esac
+	echo "downloading wasmtime $wasmtime"
+	rm -rf .odin/wasmtime
+	mkdir .odin/wasmtime
+	archive=.odin/wasmtime/download.tar.xz
+	curl -fL -# --retry 5 --speed-limit 100 --speed-time 60 -o "$archive" \
+		"https://github.com/bytecodealliance/wasmtime/releases/download/v$wasmtime/wasmtime-v$wasmtime-$machine-c-api.tar.xz"
+	[ "$(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f 1)" = "$sum" ] || { echo "that download of wasmtime is not the pinned one"; exit 1; }
+	tar -xf "$archive" -C .odin/wasmtime --strip-components 1
+	rm "$archive"
+	echo "$wasmtime" >.odin/wasmtime/version
+fi
 
 .odin/odin version

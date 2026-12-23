@@ -1,0 +1,12 @@
+#!/bin/sh
+# Builds an app the way it runs in production: one program, build/<app>_release, that has its handlers
+# inside it as a module and runs them in the sandbox.
+#
+#   ./release [app]     default notes
+set -eu
+cd "$(dirname "$0")"
+app=${1:-notes}
+name=$(basename "$app")
+mkdir -p build
+tools/module "$app" "build/$name.wasm"
+.odin/odin build "$app" -o:speed -define:HETIANXIA_MODULE="$PWD/build/$name.wasm" -out:"build/${name}_release"

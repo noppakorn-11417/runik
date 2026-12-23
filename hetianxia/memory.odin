@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "base:runtime"
@@ -38,6 +39,16 @@ free_memory :: proc(memory: ^Memory) {
 		memory.pieces = {}
 	} else {
 		runtime.arena_destroy(&memory.arena)
+	}
+}
+
+// empty_memory frees everything in it, and keeps a block for what comes next.
+@(private)
+empty_memory :: proc(memory: ^Memory) {
+	when SANITIZED {
+		free_memory(memory)
+	} else {
+		runtime.arena_free_all(&memory.arena)
 	}
 }
 

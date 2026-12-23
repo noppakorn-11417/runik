@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "core:fmt"
@@ -192,10 +193,19 @@ temp_path :: proc(name: string) -> string {
 	return path
 }
 
-@(private = "file")
+// dump_of writes the whole state as text, to compare two states.
+@(private)
 dump_of :: proc(app: ^App) -> string {
 	context.allocator = context.temp_allocator
-	return dump(app)
+	b := strings.builder_make()
+	for rows in app.tables {
+		fmt.sbprintf(&b, "%s next=%d\n", rows.name, i64(rows.next))
+		for entry in rows.list {
+			text, _ := to_json({entry.row, rows.type})
+			fmt.sbprintf(&b, "  %s\n", text)
+		}
+	}
+	return strings.to_string(b)
 }
 
 @(test)

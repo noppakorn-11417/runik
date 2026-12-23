@@ -1,3 +1,4 @@
+#+build !freestanding
 package hetianxia
 
 import "core:fmt"
@@ -34,13 +35,20 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 			continue
 		}
 		journal := strings.builder_make()
-		differences := replay(contract, path, string(text), &seen, &journal)
+		differences := replay(contract, path, string(text), nil, &seen, &journal)
 		if differences == 0 {
 			// Once more, from the journal of the first time. A handler that remembers something outside
 			// the tables gives another answer now, and so does a row that changes by being written down.
 			differences = replay(contract, path, strings.to_string(journal))
 			if differences > 0 {
 				fmt.eprintfln("%s: these differences appear only the second time it runs", path)
+			}
+		}
+		if module := module_inside(); differences == 0 && module != nil {
+			// The same journal in the sandbox, where every column has to be what it is here.
+			differences = replay(contract, path, strings.to_string(journal), module)
+			if differences > 0 {
+				fmt.eprintfln("%s: these differences appear only in the sandbox", path)
 			}
 		}
 		problems += differences
