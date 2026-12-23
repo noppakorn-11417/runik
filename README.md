@@ -43,7 +43,7 @@ The whole example app is in [`notes/`](notes).
 
 - **One contract for code and documentation.** `./generate` turns `contract.tsp` into Odin and OpenAPI, and refuses anything the framework cannot keep its word on.
 - **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
-- **One request is one transaction.** When it fails, everything it wrote is undone. Readers never wait for writers.
+- **One request is one transaction.** When it fails, everything it wrote is undone. Reading does not wait for a change to be saved.
 - **Handlers run in a sandbox.** One that crashes, never ends or takes too much memory only fails its own request. It can reach the tables its contract names, and nothing else: no files, no network, no clock.
 - **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
 - **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and points out what still needs review.

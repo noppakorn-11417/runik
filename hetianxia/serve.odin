@@ -45,8 +45,12 @@ serve :: proc(app: ^App, port: int) -> (problem: string) {
 	terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 		return http.shutdown_async((^http.Server)(server))
 	}, &server)
+	if err := http.listen(&server); err != nil {
+		return fmt.aprintf("cannot listen on port %d: %v", port, err)
+	}
+	defer http.server_destroy(&server)
 	fmt.printfln("http://127.0.0.1:%d", port)
-	if err := http.listen_and_serve(&server); err != nil {
+	if err := http.serve(&server); err != nil {
 		return fmt.aprintf("%v", err)
 	}
 	return ""
@@ -66,7 +70,8 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	job := Job {
 		front  = front,
 		ctx    = ctx,
-		method = http.method_string(ctx.req.line.method),
+		// The server leaves out the body of the answer to a HEAD itself.
+		method = "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method),
 		target = ctx.req.line.target,
 		body   = string(body),
 	}

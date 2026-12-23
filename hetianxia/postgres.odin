@@ -30,7 +30,7 @@ Database :: struct {
 // building and checking an app does not need Postgres.
 @(private = "file")
 Libpq :: struct {
-	connectdb:        proc "c" (url: cstring) -> rawptr,
+	connectdbParams:  proc "c" (keywords, values: [^]cstring, expand_url: c.int) -> rawptr,
 	status:           proc "c" (conn: rawptr) -> c.int,
 	errorMessage:     proc "c" (conn: rawptr) -> cstring,
 	finish:           proc "c" (conn: rawptr),
@@ -115,12 +115,16 @@ connect :: proc(app: ^App) -> (problem: string) {
 @(private)
 dial :: proc(db: ^Database) -> (problem: string) {
 	sync.once_do(&pq_once, load_libpq)
-	if pq.connectdb == nil {
-		return "cannot load libpq: brew install libpq, or set LIBPQ to the path of the library"
+	if pq.connectdbParams == nil {
+		return "cannot load libpq: install it (macOS: brew install libpq, Debian: apt install libpq5), or set LIBPQ to the path of the library"
 	}
 	sync.guard(&db.lock)
 	pq.finish(db.conn)
-	db.conn = pq.connectdb(strings.clone_to_cstring(db.url))
+	// Without these a network that goes silent holds up a write for as long as the system likes, which can
+	// be hours. They come before the URL, so whatever the URL says wins.
+	keywords := [?]cstring{"connect_timeout", "tcp_user_timeout", "keepalives_idle", "keepalives_interval", "keepalives_count", "dbname", nil}
+	values := [?]cstring{"5", "5000", "5", "2", "3", strings.clone_to_cstring(db.url), nil}
+	db.conn = pq.connectdbParams(&keywords[0], &values[0], 1)
 	if pq.status(db.conn) != CONNECTION_OK {
 		return strings.trim_space(strings.clone_from_cstring(pq.errorMessage(db.conn)))
 	}
@@ -133,7 +137,11 @@ open_tables :: proc(app: ^App) -> (problem: string) {
 	if problem = dial(db); problem != "" {
 		return
 	}
-	locked, err := sql(db, "set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC'; select pg_try_advisory_lock(hashtextextended('hetianxia ' || current_schema(), 0))")
+	// The server has to notice a lost connection just as soon, because the lock is only free again then.
+	locked, err := sql(db, `
+		set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC';
+		set tcp_user_timeout = 10000; set tcp_keepalives_idle = 5; set tcp_keepalives_interval = 2; set tcp_keepalives_count = 3;
+		select pg_try_advisory_lock(hashtextextended('hetianxia ' || current_schema(), 0))`)
 	if err.message == "" && locked[0][0] != "t" {
 		return "another app is using this database"
 	}
