@@ -61,10 +61,10 @@ Only tested on macOS with Apple silicon. You need Docker and Homebrew.
 
 ```sh
 brew install llvm@22 libpq
-git clone [https://github.com/noppakorn-11417/Hetianxia.git](https://github.com/noppakorn-11417/Hetianxia.git)
+git clone https://github.com/noppakorn-11417/Hetianxia.git
 cd Hetianxia
 ./setup      # builds the pinned Odin compiler, once
-./serve      # starts Postgres and the example app on [http://127.0.0.1:8080](http://127.0.0.1:8080)
+./serve      # starts Postgres and the example app on http://127.0.0.1:8080
 ```
 
 ```sh
