@@ -3,6 +3,7 @@ package hetianxia
 
 import "core:fmt"
 import http "core:http/server"
+import "core:mem"
 import "core:nbio"
 import "core:strings"
 import "core:sync"
@@ -23,6 +24,7 @@ Job :: struct {
 	method, target: string,
 	body:           string,
 	out:            Outcome,
+	memory:         Memory, // of a turn that writes, a turn that reads uses that of the request
 }
 
 // serve puts HTTP in front of `call`.
@@ -61,7 +63,13 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		send(ctx, refuse(400, "invalid", "the body cannot be read"))
 		return
 	}
-	job := Job{front, ctx, nil, http.method_string(ctx.req.line.method), ctx.req.line.target, string(body), {}}
+	job := Job {
+		front  = front,
+		ctx    = ctx,
+		method = http.method_string(ctx.req.line.method),
+		target = ctx.req.line.target,
+		body   = string(body),
+	}
 
 	path, _, _ := strings.partition(job.target, "?")
 	r, _ := match(front.app.routes[:], job.method, path)
@@ -77,14 +85,23 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	thread.pool_add_task(&front.writer, front.writer.allocator, write_turn, http.context_add(ctx, job))
 }
 
+// write_turn does not use the memory of the request. The server keeps that for the next request on the same
+// thread, and this is another thread: what it added would never be used again, and pile up with every write.
 @(private)
 write_turn :: proc(task: thread.Task) {
 	job := (^Job)(task.data)
-	context.allocator = http.temp_allocator(job.ctx)
+	job.memory.arena.minimum_block_size = 16 * mem.Kilobyte
+	context.allocator = allocator_of(&job.memory)
 	run_job(job)
 	nbio.next_tick_poly(job, proc(_: ^nbio.Operation, job: ^Job) {
 		context.temp_allocator = http.temp_allocator(job.ctx)
-		send(job.ctx, job.out)
+		// The copy is made here, on the thread of the server, for the same reason.
+		out := Outcome {
+			status   = job.out.status,
+			response = strings.clone(job.out.response, context.temp_allocator),
+		}
+		free_memory(&job.memory)
+		send(job.ctx, out)
 	}, l = job.loop)
 }
 
