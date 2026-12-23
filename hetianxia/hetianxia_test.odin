@@ -345,6 +345,7 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 		{One(int), `{}`, "v: missing"},
 		{One(int), ``, "not valid JSON"},
 		{One(int), `{"v":01}`, "not valid JSON"},
+		{One(int), "{\"v\":1}\x00", "not valid JSON"},
 		{One(string), "{\"v\":\"\xff\"}", "not valid JSON"},
 		{One(Time), `{"v":1798016400}`, "v: wrong type"},
 		{One(Time), `{"v":"2026-12-23"}`, NO_TIME},

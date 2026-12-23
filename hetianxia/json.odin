@@ -46,7 +46,8 @@ new_value :: proc(type: ^runtime.Type_Info) -> rawptr {
 // start_reading checks the syntax of the whole text, so what follows only has to look at the types.
 @(private)
 start_reading :: proc(r: ^Reader, text: string) -> bool {
-	if !utf8.valid_string(text) || !json.is_valid(transmute([]byte)text, .JSON, true) {
+	// core takes a zero byte at the end for the end of the text, and JSON has none anywhere.
+	if !utf8.valid_string(text) || strings.index_byte(text, 0) >= 0 || !json.is_valid(transmute([]byte)text, .JSON, true) {
 		return wrong(r, "not valid JSON")
 	}
 	r.tokens = json.make_parser(text, .JSON, true)
