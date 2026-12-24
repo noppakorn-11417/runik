@@ -10,6 +10,7 @@ import "../suite"
 import sq "c"
 import "core:c"
 import "core:fmt"
+import "core:math/rand"
 import "core:nbio"
 import "core:os"
 import "core:strings"
@@ -1486,6 +1487,183 @@ a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, shared.other, 0)
 	testing.expect_value(t, look(t, path, "select count(*), count(*) filter (where parent = 99) from children"), fmt.tprintf("%d 0", shared.saved))
+}
+
+// ---- what a parameter is compared with
+
+// Gen writes a condition at random, with parameters that are given what they are compared with.
+@(private = "file")
+Gen :: struct {
+	b:     strings.Builder,
+	kinds: [dynamic]bool, // what each parameter is: text or a number
+	depth: int,
+}
+
+@(private = "file")
+param :: proc(g: ^Gen, text: bool) {
+	if len(g.kinds) > 0 && rand.int_max(3) == 0 {
+		for kind, i in g.kinds {
+			if kind == text {
+				fmt.sbprintf(&g.b, "?%d", i + 1)
+				return
+			}
+		}
+	}
+	append(&g.kinds, text)
+	fmt.sbprintf(&g.b, "?%d", len(g.kinds))
+}
+
+@(private = "file")
+put :: proc(g: ^Gen, s: string) {
+	strings.write_string(&g.b, s)
+}
+
+@(private = "file")
+expr :: proc(g: ^Gen, text: bool) {
+	g.depth += 1
+	defer g.depth -= 1
+	if g.depth > 4 || rand.int_max(5) < 2 {
+		switch rand.int_max(3) {
+		case 0:
+			param(g, text)
+		case 1:
+			put(g, rand.choice([]string{"name", "note", "kind"}) if text else rand.choice([]string{"size", "id", "made", "ready"}))
+		case:
+			put(g, rand.choice([]string{"'x'", "''", "'now'", "'5'"}) if text else rand.choice([]string{"0", "1", "7"}))
+		}
+		return
+	}
+	if text {
+		switch rand.int_max(7) {
+		case 0:
+			put(g, "coalesce("); expr(g, true); put(g, ", "); expr(g, true); put(g, ")")
+		case 1:
+			put(g, "("); expr(g, true); put(g, " || "); expr(g, true); put(g, ")")
+		case 2:
+			put(g, "case when "); cond(g); put(g, " then "); expr(g, true); put(g, " else "); expr(g, true); put(g, " end")
+		case 3:
+			put(g, "substr("); expr(g, true); put(g, ", "); expr(g, false); put(g, ")")
+		case 4:
+			put(g, "nullif("); expr(g, true); put(g, ", "); expr(g, true); put(g, ")")
+		case 5:
+			put(g, "(select max(name) from things where "); cond(g); put(g, ")")
+		case 6:
+			put(g, "upper("); expr(g, true); put(g, ")")
+		}
+	} else {
+		switch rand.int_max(7) {
+		case 0:
+			put(g, "coalesce("); expr(g, false); put(g, ", "); expr(g, false); put(g, ")")
+		case 1:
+			put(g, "("); expr(g, false); put(g, " + "); expr(g, false); put(g, ")")
+		case 2:
+			put(g, "case when "); cond(g); put(g, " then "); expr(g, false); put(g, " else "); expr(g, false); put(g, " end")
+		case 3:
+			put(g, "length("); expr(g, true); put(g, ")")
+		case 4:
+			put(g, "max("); expr(g, false); put(g, ", "); expr(g, false); put(g, ")")
+		case 5:
+			put(g, "(select count(*) from things where "); cond(g); put(g, ")")
+		case 6:
+			put(g, "instr("); expr(g, true); put(g, ", "); expr(g, true); put(g, ")")
+		}
+	}
+}
+
+@(private = "file")
+cond :: proc(g: ^Gen) {
+	g.depth += 1
+	defer g.depth -= 1
+	if g.depth <= 4 && rand.int_max(3) == 0 {
+		put(g, "("); cond(g); put(g, rand.choice([]string{" and ", " or "})); cond(g); put(g, ")")
+		return
+	}
+	text := rand.int_max(2) == 0
+	switch rand.int_max(5) {
+	case 0, 1, 2:
+		expr(g, text); put(g, rand.choice([]string{" = ", " <> ", " < ", " >= ", " is "})); expr(g, text)
+	case 3:
+		expr(g, text); put(g, " in ("); expr(g, text); put(g, ", "); expr(g, text); put(g, ")")
+	case 4:
+		expr(g, text); put(g, " between "); expr(g, text); put(g, " and "); expr(g, text)
+	}
+}
+
+// honest_parameters says why a query is refused when each of its parameters gets a value of its kind.
+@(private = "file")
+honest_parameters :: proc(conn: ^Conn, text: string, texts: []bool) -> string {
+	query := runik.Query{name = "q.sql", text = text}
+	st, problem := learn(conn, nil, &query)
+	if problem != "" {
+		return problem
+	}
+	defer sq.finalize(st)
+	for want, i in wants_of(st) {
+		if i < len(texts) && (want == .Text && !texts[i] || want == .Number && texts[i]) {
+			return fmt.tprintf("$%d is %s, and it wants %v", i + 1, "text" if texts[i] else "a number", want)
+		}
+	}
+	return ""
+}
+
+// A value of the wrong kind for what SQL compares it with is refused. When it is not certain what that is, as
+// after a cast, in a function, or in a register that holds something else at another time, it is not.
+@(test)
+what_a_parameter_is_compared_with :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		tries = true,
+	}
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		runik.table(app, "things", suite.Thing)
+		runik.index(app, suite.Thing, "kind", "size")
+		runik.index(app, suite.Thing, "name")
+		runik.table(app, "tags", suite.Tag)
+		runik.unique(app, suite.Tag, "name")
+	}, ""), "")
+	defer runik.close(&app)
+	conn := &(^Store)(app.held).writer
+	T, N :: true, false
+	Case :: struct {
+		text:  string,
+		texts: []bool,
+	}
+	honest := []Case {
+		{"select id from things where name = ?1 or size = ?2", {T, N}},
+		{"select id from things where (?1 is null or name = ?1) and (?2 is null or size >= ?2)", {T, N}},
+		{"select id from things where name = cast(?1 as text)", {N}},
+		{"select id from things where size = cast(?1 as integer)", {T}},
+		{"select id from things where size >= cast(?1 as integer) and name = ?2", {T, T}},
+		{"select id from things where (name, size) > (?1, ?2) order by name, size limit ?3", {T, N, N}},
+		{"select id from things where size in (?1, ?2) and name in (?3, ?4)", {N, N, T, T}},
+		{"select id from things where id in (select value from json_each(?1))", {T}},
+		{"select id from things order by case ?1 when 'size' then size when 'name' then name end, id limit ?2 offset ?3", {T, N, N}},
+		{"update things set name = coalesce(?1, name), size = coalesce(?2, size), note = ?3 where id = ?4", {T, N, T, N}},
+		{"insert into tags (name, thing) values (?1, ?2) on conflict (name) do update set thing = thing + ?2 where name <> ?1 returning id", {T, N}},
+		{"select id from things where date(made / 1000000, 'unixepoch', ?1) = ?2", {T, T}},
+		{"with p(n, s) as (select ?1, ?2) select id from things, p where name = p.n or size > p.s", {T, N}},
+		{"select id from things where name like '%' || ?1 || '%' and size > ?2", {T, N}},
+	}
+	for one in honest {
+		testing.expect_value(t, honest_parameters(conn, one.text, one.texts), "")
+	}
+	wrong := []Case {
+		{"select id from things where kind = ?1", {N}},
+		{"select id from things where id = ?1", {T}},
+		{"select id from things where size = ?1 and name = ?2", {T, N}},
+	}
+	for one in wrong {
+		testing.expect(t, honest_parameters(conn, one.text, one.texts) != "", one.text)
+	}
+	rand.reset(7)
+	for _ in 0 ..< 3000 {
+		g: Gen
+		put(&g, "select id from things where ")
+		cond(&g)
+		text := strings.to_string(g.b)
+		testing.expect_value(t, honest_parameters(conn, text, g.kinds[:]), "")
+	}
 }
 
 // A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.

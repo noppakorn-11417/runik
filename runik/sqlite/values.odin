@@ -22,7 +22,9 @@ Want :: enum u8 {
 }
 
 // wants_of reads the program of a statement for what each parameter is compared with: the value goes into a
-// register, and that register is compared with a column, or made a number that finds a row by its id. The
+// register, and that register is compared with a column, or made a number that finds a row by its id. A
+// register that anything else writes or uses, such as a cast or a function, or that holds another value at
+// another time, says nothing: when it is not certain what a parameter is compared with, it may be anything. The
 // result lives in context.allocator.
 wants_of :: proc(st: ^sq.Stmt) -> []Want {
 	wants := make([]Want, sq.bind_parameter_count(st))
@@ -31,12 +33,69 @@ wants_of :: proc(st: ^sq.Stmt) -> []Want {
 	}
 	defer sq.stmt_explain(st, 0)
 	defer sq.reset(st)
-	of := make(map[i64]int, allocator = context.temp_allocator) // the parameter that a register holds, from 1
-	want :: proc(wants: []Want, of: map[i64]int, register: i64, it: Want) {
-		if n := of[register]; n > 0 && wants[n - 1] == .Any {
-			wants[n - 1] = it
+	Op :: struct {
+		code:       string,
+		p1, p2, p3: i64,
+		p4:         string,
+		p5:         i64,
+	}
+	ops := make([dynamic]Op, context.temp_allocator)
+	for sq.step(st) == .ROW {
+		append(&ops, Op{strings.clone(sq.column_string(st, 1), context.temp_allocator), sq.column_int64(st, 2), sq.column_int64(st, 3), sq.column_int64(st, 4), strings.clone(sq.column_string(st, 5), context.temp_allocator), sq.column_int64(st, 6)})
+	}
+	// The parameter that a register holds, from 1, and how often something puts a value there. A constant such
+	// as a parameter is put into its register at the end of a program, after what uses it.
+	of := make(map[i64]int, allocator = context.temp_allocator)
+	written := make(map[i64]int, allocator = context.temp_allocator)
+	for op in ops {
+		switch op.code {
+		case "Variable":
+			of[op.p2] = int(op.p1)
+			written[op.p2] += 1
+		case "SCopy", "Copy":
+			written[op.p2] += 1
 		}
 	}
+	for op in ops {
+		if (op.code == "SCopy" || op.code == "Copy") && op.p3 == 0 && op.p1 in of {
+			of[op.p2] = of[op.p1]
+		}
+	}
+	// reads says whether an operation only reads a register, or does not touch it. An operation that this does
+	// not know may write or use it in any way. Many operands are no registers: cursors, places to jump to, pages.
+	reads :: proc(op: Op, register: i64) -> bool {
+		switch op.code {
+		case "Variable", "SCopy", "Copy":
+			return op.p3 == 0 || (register != op.p1 && register != op.p2) // a copy of more than one is no copy of one
+		case "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "IsNull", "NotNull", "MustBeInt", "If", "IfNot", "SeekRowid", "NotExists",
+		     "Affinity", "ResultRow", "SeekGE", "SeekGT", "SeekLE", "SeekLT", "IdxGE", "IdxGT", "IdxLE", "IdxLT",
+		     "Init", "Goto", "Halt", "Noop", "Transaction", "TableLock", "Explain", "OpenRead", "OpenWrite",
+		     "OpenEphemeral", "OpenAutoindex", "OpenDup", "ReopenIdx", "SorterOpen", "Close", "Rewind", "Last", "Next",
+		     "Prev", "SorterSort", "SorterNext", "Sort", "NullRow", "CursorHint", "ColumnsUsed", "Once", "Insert",
+		     "IdxInsert", "Delete", "IdxDelete":
+			return true
+		case "Column", "MakeRecord":
+			return register != op.p3
+		case "Rowid", "IdxRowid", "NewRowid", "Integer", "Int64", "Real", "String8", "String", "Blob":
+			return register != op.p2
+		case "Null":
+			return register < op.p2 || register > max(op.p2, op.p3)
+		}
+		return register != op.p1 && register != op.p2 && register != op.p3
+	}
+	for register in of {
+		if written[register] != 1 {
+			delete_key(&of, register)
+			continue
+		}
+		for op in ops {
+			if !reads(op, register) {
+				delete_key(&of, register)
+				break
+			}
+		}
+	}
+	// A parameter that is compared with text in one place and with a number in another may be either.
 	affinity :: proc(code: i64) -> Want {
 		switch code & 0x47 {
 		case 'B':
@@ -46,40 +105,47 @@ wants_of :: proc(st: ^sq.Stmt) -> []Want {
 		}
 		return .Any
 	}
-	// A constant such as a parameter is put into its register at the end of a program, after what uses it.
-	Op :: struct {
-		code:       string,
-		p1, p2, p3: i64,
-		p4:         string,
-		p5:         i64,
+	sure := make([]bool, len(wants), context.temp_allocator) // nothing says otherwise yet
+	for &one in sure {
+		one = true
 	}
-	ops := make([dynamic]Op, context.temp_allocator)
-	for sq.step(st) == .ROW {
-		op := Op{strings.clone(sq.column_string(st, 1), context.temp_allocator), sq.column_int64(st, 2), sq.column_int64(st, 3), sq.column_int64(st, 4), strings.clone(sq.column_string(st, 5), context.temp_allocator), sq.column_int64(st, 6)}
-		append(&ops, op)
-		if op.code == "Variable" {
-			of[op.p2] = int(op.p1)
-		}
-	}
-	for op in ops {
-		if (op.code == "SCopy" || op.code == "Copy") && op.p1 in of {
-			of[op.p2] = of[op.p1]
+	want :: proc(wants: []Want, sure: []bool, of: map[i64]int, register: i64, it: Want) {
+		n, known := of[register]
+		switch {
+		case !known || it == .Any:
+		case wants[n - 1] == .Any && sure[n - 1]:
+			wants[n - 1] = it
+		case wants[n - 1] != it:
+			wants[n - 1], sure[n - 1] = .Any, false
 		}
 	}
 	for op in ops {
 		switch op.code {
 		case "Eq", "Ne", "Lt", "Le", "Gt", "Ge":
 			it := affinity(op.p5)
-			want(wants, of, op.p1, it)
-			want(wants, of, op.p3, it)
+			want(wants, sure, of, op.p1, it)
+			want(wants, sure, of, op.p3, it)
 		case "Affinity":
 			for code, i in op.p4 {
-				want(wants, of, op.p1 + i64(i), affinity(i64(code)))
+				want(wants, sure, of, op.p1 + i64(i), affinity(i64(code)))
 			}
 		case "MustBeInt":
-			want(wants, of, op.p1, .Number)
+			want(wants, sure, of, op.p1, .Number)
 		case "SeekRowid", "NotExists":
-			want(wants, of, op.p3, .Number)
+			want(wants, sure, of, op.p3, .Number)
+		}
+	}
+	// A parameter of which one register is not certain may be anything.
+	for n in 1 ..= len(wants) {
+		uses, trusted := 0, 0
+		for op in ops {
+			if op.code == "Variable" && int(op.p1) == n {
+				uses += 1
+				trusted += int(op.p2 in of)
+			}
+		}
+		if uses != trusted {
+			wants[n - 1] = .Any
 		}
 	}
 	return wants
