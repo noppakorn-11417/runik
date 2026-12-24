@@ -1431,6 +1431,63 @@ values_that_could_not_be_read_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":1,"name":"one"}]`)
 }
 
+// A foreign key that somebody else made, and that the file checks only at the end of the transaction. The turn
+// that breaks it fails, and those that are saved together with it are saved.
+@(test)
+a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("deferred")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	look(t, path, "create table parents (id integer primary key); insert into parents values (1); create table children (id integer primary key autoincrement, parent integer not null references parents (id) deferrable initially deferred)")
+	Child :: struct {
+		id:     runik.Id,
+		parent: i64,
+	}
+	Parent :: struct {
+		id: runik.Id,
+	}
+	Shared :: struct {
+		app:          runik.App,
+		stop:         bool,
+		saved, other: int,
+	}
+	@(static) shared: Shared
+	shared = {}
+	testing.expect_value(t, runik.open(&shared.app, proc(app: ^runik.App) {
+		add: proc(caps: ^Adds(Child), input: Child) -> Child = add_one_of
+		runik.table(app, "children", Child)
+		runik.table(app, "parents", Parent)
+		runik.route(app, "POST /children", type_of(add), add)
+	}, path), "")
+	defer runik.close(&shared.app)
+	writers: [8]^thread.Thread
+	for &writer in writers {
+		writer = thread.create_and_start(proc() {
+			nbio.ensure_thread_event_loop()
+			for !sync.atomic_load(&shared.stop) {
+				status := suite.ask(&shared.app, "POST /children", Child{parent = 1}).status
+				sync.atomic_add(&shared.saved if status == 200 else &shared.other, 1)
+				free_all(context.temp_allocator)
+			}
+		})
+	}
+	wrong: [20]int
+	for &status in wrong {
+		status = suite.ask(&shared.app, "POST /children", Child{parent = 99}).status
+	}
+	sync.atomic_store(&shared.stop, true)
+	for writer in writers {
+		thread.join(writer)
+		thread.destroy(writer)
+	}
+	for status in wrong {
+		testing.expect_value(t, status, 503)
+	}
+	testing.expect_value(t, shared.other, 0)
+	testing.expect_value(t, look(t, path, "select count(*), count(*) filter (where parent = 99) from children"), fmt.tprintf("%d 0", shared.saved))
+}
+
 // A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.
 @(test)
 the_clock :: proc(t: ^testing.T) {

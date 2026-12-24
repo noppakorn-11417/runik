@@ -126,6 +126,9 @@ WRITE_LIMIT :: 1 * time.Second
 // longer than the app is patient hears 503: see watch_queues.
 MOST_WAITING :: 4096
 
+// SQLITE_DBSTATUS_DEFERRED_FKS: how many foreign keys that are checked at the end the transaction breaks now.
+DEFERRED_FKS :: 10
+
 // No answer brings more than this.
 LIMIT :: 16 * 1024 * 1024
 
@@ -630,6 +633,13 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	if keep && time.tick_diff(h.until, time.tick_now()) >= 0 {
 		// Its handler had the writer for longer than a change may: every other change waited for it.
 		runik.say_lost(fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, min(WRITE_LIMIT, t.app.patience)))
+		keep = false
+	}
+	broken, most: c.int
+	if keep && sq.db_status(conn.db, DEFERRED_FKS, &broken, &most, 0) == .OK && broken > 0 {
+		// A foreign key that the file checks only at the end of the transaction: without this, the commit of
+		// the whole group would fail.
+		runik.say_lost(fmt.tprintf("%s left a row that a foreign key of %s does not allow, so its change is not saved", t.route.pattern, store.path))
 		keep = false
 	}
 	if keep && go(conn, conn.release) {
