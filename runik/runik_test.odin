@@ -948,7 +948,7 @@ files_of_web :: proc(t: ^testing.T) {
 	expect_open(t, &running.app, proc(app: ^App) {
 		test_contract(app)
 		web(app, "web", {{"index.html", transmute([]byte)string("<p>hello</p>")}, {".DS_Store", {1, 2}}, {"logo.svg", transmute([]byte)string("<svg/>")}})
-		web(app, "web/css", {{"site.css", transmute([]byte)string("p {}")}, {"long.css", #load("../SPEC.md")}})
+		web(app, "web/css", {{"site.css", transmute([]byte)string("p {}")}, {"long.css", #load("turn.odin")}})
 		route(app, "GET /many", type_of(many_tags), many_tags)
 	})
 	server := thread.create_and_start(proc() {
@@ -1470,7 +1470,7 @@ files_of_web_go_out_compressed :: proc(t: ^testing.T) {
 	@(static) running: Running
 	running.app.compress = true
 	expect_open(t, &running.app, proc(app: ^App) {
-		web(app, "web", {{"index.html", #load("../SPEC.md")}, {"photo.png", #load("../SPEC.md")}, {"site.css", transmute([]byte)string("p {}")}})
+		web(app, "web", {{"index.html", #load("turn.odin")}, {"photo.png", #load("turn.odin")}, {"site.css", transmute([]byte)string("p {}")}})
 	})
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
@@ -1482,7 +1482,7 @@ files_of_web_go_out_compressed :: proc(t: ^testing.T) {
 	})
 	sync.wait(&running.is_open)
 	port := running.server.endpoint.port
-	page := string(#load("../SPEC.md"))
+	page := string(#load("turn.odin"))
 
 	etags: [Coding]string
 	bodies: [Coding]string
