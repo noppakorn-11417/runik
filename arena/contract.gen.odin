@@ -49,6 +49,10 @@ Fortune_Page :: struct {
 	fortunes: []Fortune,
 }
 
+Delayed :: struct {
+	ms: i32,
+}
+
 // GET /async-db
 // Items with a price from min to max. There are never more than 50, and never less than 1 is asked for.
 Arena_Items :: #type proc(caps: ^Arena_Items_Caps, input: Arena_Items_Request) -> Items
@@ -72,12 +76,24 @@ Arena_Fortunes_Caps :: struct {
 	sql:     runik.Sql({.Read}, runik.No_Failure),
 }
 
+// GET /delay/:ms
+// Answers with ms after that many milliseconds. Nobody waits on a thread meanwhile.
+Arena_Delay :: #type proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> Delayed
+Arena_Delay_Caps :: struct {
+	now:  runik.Time,
+	wait: runik.Wait,
+}
+Arena_Delay_Request :: struct {
+	ms: i32 `rule:"min=0 max=60000"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "items", Item)
 	runik.table(app, "fortune", Fortune)
 	runik.route(app, "GET /async-db", Arena_Items, arena_items)
 	runik.route(app, "GET /fortunes", Arena_Fortunes, arena_fortunes, page = "pages/fortunes.html")
+	runik.route(app, "GET /delay/:ms", Arena_Delay, arena_delay)
 	runik.queries(app, #load_directory("queries"))
 }
 

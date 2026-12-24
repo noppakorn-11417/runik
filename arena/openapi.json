@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "HttpArena",
-    "description": "The two tasks of https://http-arena.com that read a database. Its tables are not ours: they are there before the\napp starts, with 100,000 items and 200 fortunes in them.",
+    "description": "The two tasks of https://http-arena.com that read a database, and the one that waits. Its tables are not ours: they\nare there before the app starts, with 100,000 items and 200 fortunes in them.",
     "version": "0.0.0"
   },
   "tags": [],
@@ -88,6 +88,47 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/delay/{ms}": {
+      "get": {
+        "operationId": "delay",
+        "description": "Answers with ms after that many milliseconds. Nobody waits on a thread meanwhile.",
+        "parameters": [
+          {
+            "name": "ms",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0,
+              "maximum": 60000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Delayed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
                 }
               }
             }
@@ -232,6 +273,23 @@
             "items": {
               "$ref": "#/components/schemas/Fortune"
             }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Delayed": {
+        "type": "object",
+        "required": [
+          "ms"
+        ],
+        "properties": {
+          "ms": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
           }
         },
         "unevaluatedProperties": {

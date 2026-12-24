@@ -2,3 +2,4 @@
 # power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
 GET /async-db	8 KB
 GET /fortunes	1 KB
+GET /delay/:ms	1 KB

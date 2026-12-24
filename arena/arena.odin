@@ -15,3 +15,8 @@ arena_fortunes :: proc(caps: ^Arena_Fortunes_Caps) -> Fortune_Page {
 	slice.sort_by(fortunes[:], proc(a, b: Fortune) -> bool {return a.message < b.message})
 	return {fortunes[:]}
 }
+
+arena_delay :: proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> Delayed {
+	runik.wait(&caps.wait, runik.Time(input.ms) * runik.MILLISECOND)
+	return {input.ms}
+}

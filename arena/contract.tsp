@@ -5,8 +5,8 @@ using Http;
 using Runik;
 
 /**
- * The two tasks of https://http-arena.com that read a database. Its tables are not ours: they are there before the
- * app starts, with 100,000 items and 200 fortunes in them.
+ * The two tasks of https://http-arena.com that read a database, and the one that waits. Its tables are not ours: they
+ * are there before the app starts, with 100,000 items and 200 fortunes in them.
  */
 @service(#{ title: "HttpArena" })
 @database("postgres")
@@ -69,3 +69,13 @@ op items(@query min?: int32 = 10, @query max?: int32 = 50, @query limit?: int32 
 @reads(Fortune)
 @page("pages/fortunes.html")
 op fortunes(): FortunePage;
+
+model Delayed {
+  ms: int32;
+}
+
+/** Answers with ms after that many milliseconds. Nobody waits on a thread meanwhile. */
+@get
+@route("/delay/{ms}")
+@waits
+op delay(@path @minValue(0) @maxValue(60000) ms: int32): Delayed;
