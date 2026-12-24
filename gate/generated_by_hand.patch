@@ -1,0 +1,12 @@
+A file looks as if the generator wrote it, and has what the lint refuses in a handler.
+
+expect: lint FAILED
+shows: notes/helpers.gen.odin: only the generator writes a file that ends in .gen.odin
+
+--- /dev/null
++++ b/notes/helpers.gen.odin
+@@ -0,0 +1,4 @@
++package notes
++
++// Remembered between requests, where nobody should.
++counter: int
