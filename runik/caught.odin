@@ -23,7 +23,9 @@ import "core:time"
 MOST_WORK_OF_A_COPY :: 100 * WORK_LIMIT
 
 // A wrong query can go on for ever, such as a recursive one that never stops. That counts as noticed, so the
-// database does not have to work on it for long. The queries of a story take a few milliseconds.
+// database does not have to work on it for long. The queries of a story take a few milliseconds. On a busy
+// machine a right one can take longer, so a story that notices only because a question was stopped, or that the
+// database ended, runs again with the patience of the app, and only that counts.
 @(private = "file")
 PATIENCE_OF_A_MISTAKE :: 250 * time.Millisecond
 
@@ -277,6 +279,13 @@ try_mistakes :: proc(trial: ^Trial) {
 	app.sandbox = trial.sandbox
 	app.sandbox.idle = {} // an instance belongs to one thread
 	defer app.sandbox = {} // the others still use it
+	// A session keeps the patience it had when it was made, so the usual one needs a store of its own.
+	patient: App
+	is_patient_open := false
+	defer if is_patient_open {
+		patient.sandbox = {}
+		close(&patient)
+	}
 	for {
 		mistake := 1 + sync.atomic_add(&trial.next, 1)
 		if mistake >= len(trial.noticed) {
@@ -300,7 +309,33 @@ try_mistakes :: proc(trial: ^Trial) {
 			if !comes_by(story, mistake) {
 				continue
 			}
-			switch notices(&app, story, mistake, query) {
+			// A session that waits in a transaction longer than the patience is ended as well, and then the
+			// database did not answer. That says as little about the mistake.
+			outcome, is_stopped := notices(&app, story, mistake, query)
+			if (outcome == .Other && is_stopped) || outcome == .Lost {
+				if !is_patient_open {
+					if problem := open_to_try(&patient, trial.contract, nil); problem != "" {
+						panic(problem)
+					}
+					patient.sandbox = trial.sandbox
+					patient.sandbox.idle = {}
+					is_patient_open = true
+				}
+				// The adapter keeps what it made of a wrong query for the app that asked it.
+				again: ^Query
+				if query != nil {
+					again = new(Query)
+					again^ = {
+						key   = query.key,
+						name  = query.name,
+						text  = query.text,
+						wrong = query.wrong,
+					}
+					append(&queries, again)
+				}
+				outcome, _ = notices(&patient, story, mistake, again)
+			}
+			switch outcome {
 			case .Same:
 				continue
 			case .Other:
@@ -315,9 +350,10 @@ try_mistakes :: proc(trial: ^Trial) {
 
 // notices runs a story with a mistake switched on, until something is not as it should be. A crash and a loop
 // that never ends are not as it should be either. The rows move on by what the copy wrote and not by what the
-// story says, or a wrong write behind a "?" would be put right.
+// story says, or a wrong write behind a "?" would be put right. It also says whether the request that came out
+// otherwise failed after the patience of the app, so that the database may have stopped one of its questions.
 @(private = "file")
-notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query) -> Outcome {
+notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query) -> (outcome: Outcome, is_stopped: bool) {
 	if app.adapter != nil {
 		if problem := app.adapter.trying.empty(app); problem != "" {
 			panic(problem)
@@ -336,16 +372,17 @@ notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query) -> Outcome
 			continue
 		}
 		told.route = &app.routes[told.route.number]
+		started := time.tick_now()
 		t, got := retell(app, &told, scene.at, attempt = {mistake = mistake, limit = scene.limit, query = query})
 		if t.out.status == 503 {
-			return .Lost // no story expects that
+			return .Lost, false // no story expects that
 		}
 		if got != told.expected {
-			return .Other
+			return .Other, app.adapter != nil && t.out.status == 500 && time.tick_since(started) >= app.patience
 		}
 		empty_memory(&scratch)
 	}
-	return .Same
+	return .Same, false
 }
 
 @(private = "file")
