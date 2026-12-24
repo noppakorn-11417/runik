@@ -283,10 +283,10 @@ name_of :: proc(query: ^runik.Query) -> string {
 	return fmt.tprintf("queries/%s", query.name)
 }
 
-// is_read says whether a turn may ask a query. A store to try things in also learns one that came after it
-// opened, when it is first asked.
+// is_read says whether a turn may ask a query. A store to try things in, and the app of ./dev, also learn one
+// that came after they opened, when it is first asked.
 is_read :: proc(store: ^Store, query: ^runik.Query) -> bool {
-	return store.tries || query.key in store.read
+	return store.tries || store.app.learns || query.key in store.read
 }
 
 // run runs one statement of the framework with values, and says what went wrong.
