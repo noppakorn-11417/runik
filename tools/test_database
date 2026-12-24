@@ -1,0 +1,17 @@
+#!/bin/sh
+# Prints where tests and stories may make tables: HETIANXIA_TEST_DATABASE, or the database hetianxia_test in
+# the Postgres of compose.yaml, which it starts when it has been set up before. Prints nothing when there is none.
+cd "$(dirname "$0")/.." || exit 1
+if [ -n "${HETIANXIA_TEST_DATABASE:-}" ]; then
+	echo "$HETIANXIA_TEST_DATABASE"
+	exit
+fi
+# Without .env nobody has run ./serve here. Another password would lock out whoever uses this Postgres already.
+[ -f .env ] || exit 0
+is_up() {
+	docker compose exec -T db psql -U notes -qc 'select 1' >/dev/null 2>&1
+}
+is_up || { docker compose up -d --wait >/dev/null 2>&1 && is_up; } || exit 0
+. ./.env
+docker compose exec -T db createdb -U notes hetianxia_test >/dev/null 2>&1
+echo "postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/hetianxia_test"

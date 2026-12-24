@@ -14,4 +14,4 @@ speed=-o:speed
 for flag; do
 	case $flag in -o:*) speed= ;; esac # Odin takes only one of them
 done
-exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory $speed -extra-linker-flags:"-z stack-size=65536" -out:"$out" "$@"
+exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory $speed -extra-linker-flags:"-z stack-size=65536 --export=__stack_pointer" -out:"$out" "$@"

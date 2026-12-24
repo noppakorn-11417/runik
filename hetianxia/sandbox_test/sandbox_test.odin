@@ -46,13 +46,13 @@ a_handler_fails_alone :: proc(t: ^testing.T) {
 		{.unwrap, "go_wrong: "},
 		{.divide, "go_wrong: it divides by zero, in sandbox_test::go_wrong"},
 		{.loop, "go_wrong: it does too much: a loop in it does not end, or it goes through far too many rows, in sandbox_test::go_wrong"},
-		{.find_forever, "go_wrong: it does too much"},
+		{.find_forever, "go_wrong: it asks more than 1000 questions"},
 		{.recurse, "go_wrong: it calls itself too many times"},
 		{.grow, "go_wrong: it needs more than 16 MB of memory, at "},
-		{.write_forever, "go_wrong: it does too much"},
+		{.write_forever, "go_wrong: it asks more than 1000 questions"},
 		{.huge_answer, "go_wrong: it writes and returns more than 16 MB"},
 		{.dangling, "go_wrong: the response holds a slice of the handler's own stack"},
-		{.no_such_row, "go_wrong: it updated row 999 of things, which is not there"},
+		{.no_such_row, "go_wrong: things: it updated row 999, which is not there"},
 		{.not_a_number, "go_wrong: the response holds something that could not be read back"},
 		{.no_name, "go_wrong: a row of things holds something that could not be read back"},
 		{.half_a_letter, "go_wrong: a row of things holds something that could not be read back"},
@@ -204,14 +204,15 @@ foreign _ {
 a_module_is_not_trusted :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 
-	// A question at 0: verb, table, id, field, limit, newest, value. A Finish at 256: data, failure,
+	// A question at 0: verb, table, id, field, limit, newest, value, used. A Finish at 256: data, failure,
 	// message (address and length), frames, used. The verbs count from 0 in the order of question.odin.
 	IMPORTS :: `(import "hetianxia" "ask" (func $ask (param i32) (result i64))) (import "hetianxia" "take" (func $take (param i32)))`
-	MODULE :: `(module %s (memory (export "memory") 1)
+	STACK :: `(global (export "__stack_pointer") (mut i32) (i32.const 0))`
+	MODULE :: `(module %s (memory (export "memory") 1) ` + STACK + `
 		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
 		(func $ask_for (param $verb i64) (param $table i64) (param $value i64)
 			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 8) (local.get $table))
-			(call $put (i32.const 48) (local.get $value)) (drop (call $ask (i32.const 0))))
+			(call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
 		(func (export "turn")
 			(call $ask_for (i64.const 5) (i64.const 0) (i64.const 0)) (call $take (i32.const 128))
 			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
@@ -283,10 +284,11 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{fmt.aprintf(MODULE, IMPORTS + ` (import "wasi_snapshot_preview1" "clock_time_get" (func $more))`, i64(print), ""), "unknown import"},
 		{`(module (memory (export "memory") 1))`, "the sandbox does not start: the module does not export the procedure turn"},
 		{`(module (func (export "turn")))`, "the sandbox does not start: the module does not export its memory"},
-		{`(module (memory (export "memory") 1) (func (export "turn")))`, "the sandbox does not start: it ended without an answer"},
-		{`(module (memory (export "memory") 1) (func (export "turn") (param i64)))`, "the sandbox does not start: expected 1 arguments, got 0"},
-		{`(module (memory (export "memory") 1) (func (export "turn") (result i64) (i64.const 0)))`, "the sandbox does not start: expected 1 results, got 0"},
-		{`(module (memory (export "memory") 1) (func (export "turn") (loop (br 0))))`, "the sandbox does not start: it does too much"},
+		{`(module (memory (export "memory") 1) (func (export "turn")))`, "the sandbox does not start: the module does not export the pointer of its stack"},
+		{`(module (memory (export "memory") 1) ` + STACK + ` (func (export "turn")))`, "the sandbox does not start: it ended without an answer"},
+		{`(module (memory (export "memory") 1) ` + STACK + ` (func (export "turn") (param i64)))`, "the sandbox does not start: expected 1 arguments, got 0"},
+		{`(module (memory (export "memory") 1) ` + STACK + ` (func (export "turn") (result i64) (i64.const 0)))`, "the sandbox does not start: expected 1 results, got 0"},
+		{`(module (memory (export "memory") 1) ` + STACK + ` (func (export "turn") (loop (br 0))))`, "the sandbox does not start: it does too much"},
 		{`(module (memory (export "memory") 300) (func (export "turn")))`, "module memory does not fit"},
 	}
 	for c in unusable {

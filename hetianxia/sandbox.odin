@@ -44,8 +44,6 @@ WORK_OF_ASKING :: 200
 @(private = "file")
 WORK_OF_WRITING :: 2000
 @(private = "file")
-WORK_OF_ROW :: 20
-@(private = "file")
 BYTES_FOR_ONE_WORK :: 8
 
 @(private)
@@ -66,6 +64,8 @@ Room :: struct {
 	inside: ^wasmtime.Context,
 	turn:   wasmtime.Func,
 	base:   [^]byte, // of its memory, which never moves
+	stack:  wasmtime.Global, // how far its stack goes down
+	empty:  wasmtime.Kind_And_Value, // what that is between turns
 }
 
 // Visit is one turn in a room, from its first question to its last.
@@ -80,7 +80,6 @@ Visit :: struct {
 	answer:  Answer, // to the last question, until the handler takes it
 	given:   int, // bytes that went in
 	taken:   int, // bytes of rows and responses that came out
-	charged: int, // rows the handler has paid for
 	used:    int, // the end of the memory that was handed out
 	strain:  int, // the largest part of a limit that it used, in percent
 	is_done: bool,
@@ -208,6 +207,13 @@ perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
 		problem = run_module(room)
 		strain = v.strain
 	}
+	if t.stop != .No {
+		// It was stopped at a question, and starts again when the answer is there. Nobody has gone back
+		// through the procedures it was in, so the pointer of its stack is still down there.
+		wasmtime.global_set(room.inside, &room.stack, &room.empty)
+		leave(s, room)
+		return
+	}
 	if problem != "" && t.out.fault == "" {
 		fail(t, problem)
 	}
@@ -289,14 +295,18 @@ make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 	if problem = what_stopped(v, error, trap); problem != "" {
 		return
 	}
-	memory, turn: wasmtime.Extern
+	memory, turn, stack: wasmtime.Extern
 	if !wasmtime.instance_export_get(room.inside, &instance, "memory", 6, &memory) || memory.kind != .Memory {
 		return room, "the module does not export its memory"
 	}
 	if !wasmtime.instance_export_get(room.inside, &instance, "turn", 4, &turn) || turn.kind != .Func {
 		return room, "the module does not export the procedure turn"
 	}
-	v.memory, room.turn = memory.of.memory, turn.of.func
+	if !wasmtime.instance_export_get(room.inside, &instance, "__stack_pointer", 15, &stack) || stack.kind != .Global {
+		return room, "the module does not export the pointer of its stack"
+	}
+	v.memory, room.turn, room.stack = memory.of.memory, turn.of.func, stack.of.global
+	wasmtime.global_get(room.inside, &room.stack, &room.empty)
 	room.base = wasmtime.memory_data(room.inside, &v.memory)
 	return room, run_module(room)
 }
@@ -426,9 +436,10 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 	question: Question
 	if copy_out(v, memory, u64(u32(values[0].i32)), type_info_of(Question), &question, 0) {
 		v.taken -= size_of(Question)
-		// What a write or a response needs has to last as long as the turn. The rest is over with the
-		// next question. If it stayed, a loop that only asks would fill the memory of this side.
-		lasts := question.verb == .Create || question.verb == .Update || question.verb == .Drop || question.verb == .Finish
+		// A question to the database and its answer have to last as long as the turn, because the handler may
+		// start again and get the answer once more. So does a response. The rest is over with the next
+		// question. If it stayed, a loop that only asks would fill the memory of this side.
+		lasts := question.verb <= .Drop || question.verb == .Finish
 		if !lasts {
 			empty_memory(&v.scratch)
 		}
@@ -439,13 +450,11 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 		return wasmtime.trap_new("", 0)
 	}
 
-	looked_at := v.turn.looked_at if v.turn != nil else 0
-	work := u64(WORK_OF_ASKING + WORK_OF_ROW * (looked_at - v.charged) + v.answer.size / BYTES_FOR_ONE_WORK)
+	work := u64(WORK_OF_ASKING + v.answer.size / BYTES_FOR_ONE_WORK)
 	#partial switch question.verb {
 	case .Create, .Update, .Drop:
 		work += WORK_OF_WRITING
 	}
-	v.charged = looked_at
 	left: u64
 	wasmtime.context_get_fuel(inside, &left)
 	if work > left {
@@ -563,16 +572,16 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Mistake  = {},
 		.Passed   = {},
 	}
-	rows: ^Rows
+	table: ^Table
 	for grant in t.route.grants {
-		if q.table >= 0 && q.table < len(t.app.tables) && grant.rows == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
-			rows = grant.rows
+		if q.table >= 0 && q.table < len(t.app.tables) && grant.table == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
+			table = grant.table
 		}
 	}
-	if rows == nil {
+	if table == nil {
 		return stop(v, fmt.aprintf("it asks to %v table %d, which the contract does not let it", q.verb, q.table))
 	}
-	type := type_info_of(rows.type)
+	type := type_info_of(table.type)
 
 	#partial switch q.verb {
 	case .Create, .Update:
@@ -593,15 +602,31 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		copy_out(v, memory, q.value, fields.types[q.field], wanted, 0) or_return
 		q.value = address_of(wanted)
 	}
-	found := reply(t, rows, q)
-	if t.out.fault != "" {
-		return stop(v, t.out.fault)
+	if q.used > u64(len(memory)) {
+		return stop(v, "it was given more memory than there is")
 	}
-	if len(found) == 0 {
+	v.used = int(q.used)
+	answer, goes_on := ask_adapter(t, {
+		verb   = q.verb,
+		table  = table,
+		id     = q.id,
+		field  = q.field,
+		value  = rawptr(uintptr(q.value)),
+		limit  = q.limit,
+		newest = q.newest,
+	})
+	switch {
+	case !goes_on:
+		return stop(v, STOPPED)
+	case len(answer.rows) == 0:
 		return true
 	}
-	return prepare(v, {type = type, values = found, is_list = true})
+	return prepare(v, {type = type, values = answer.rows, is_list = true})
 }
+
+// What stops a module whose turn ends at a question: Turn.stop says why.
+@(private = "file")
+STOPPED :: "stopped"
 
 @(private = "file")
 one_value :: proc(value: rawptr) -> []rawptr {

@@ -8,7 +8,7 @@ import "core:time"
 import "core:time/datetime"
 
 // Time in JSON is RFC 3339 text. core:time reads exactly two digits of a fraction and drops the rest, so
-// the reading is done here. Microseconds are what Postgres keeps, and what every client can send.
+// the reading is done here. Microseconds are what a database keeps, and what every client can send.
 
 @(private = "file")
 SECOND :: 1_000_000

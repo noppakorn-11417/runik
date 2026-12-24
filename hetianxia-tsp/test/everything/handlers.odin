@@ -66,3 +66,10 @@ everything_add_numbers :: proc(caps: ^Everything_Add_Numbers_Caps, input: Everyt
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	return {}
 }
+
+customers_rename :: proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (customer: Customer, err: Customers_Rename_Error) {
+	customer = hetianxia.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
+	customer.name = input.name
+	hetianxia.update(&caps.customers, customer)
+	return
+}

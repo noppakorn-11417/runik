@@ -26,10 +26,22 @@ model Failure<Status extends int32, Code extends string> {
 }
 
 /**
+ * The database that keeps the rows of this app: the name of its adapter, a folder below `hetianxia`, as in
+ * `@database("postgres")`. An app without tables has none.
+ */
+extern dec database(target: Namespace, name: valueof string);
+
+/**
  * Rows of this model are stored in the table with this name. It needs a field `id: Id`, and everything
  * else that holds such an id says whose it is, as in `after?: Note.id`.
  */
 extern dec table(target: Model, name: valueof string);
+
+/**
+ * Rows are looked for by this field, so the database keeps them sorted by it. On a model it names the
+ * fields that rows are looked for by together, in their order: `@index("customer", "placed")`.
+ */
+extern dec index(target: ModelProperty | Model, ...fields: valueof string[]);
 
 /** The operation may read rows of these tables. */
 extern dec reads(target: Operation, ...tables: Model[]);
@@ -46,8 +58,12 @@ extern dec deletes(target: Operation, ...tables: Model[]);
 /** Whose row this is. Not supported yet. */
 extern dec owner(target: ModelProperty);
 
-/** No two rows may have the same value here. Not supported yet. */
-extern dec unique(target: ModelProperty, failure: Model);
+/**
+ * No two rows have the same value here. The database sees to that, and the framework answers with the
+ * failure when an operation would break it: no handler has to look. Without a failure no operation is
+ * meant to run into it.
+ */
+extern dec unique(target: ModelProperty, failure?: Model);
 
 /** What to ask another service, or a job of our own, once the operation has succeeded. Not supported yet. */
 extern dec calls(target: Operation, ...operations: Operation[]);

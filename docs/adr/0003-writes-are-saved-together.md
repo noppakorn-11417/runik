@@ -1,6 +1,6 @@
 # 3. Writes that wait are saved together
 
-Accepted on 2026-12-23.
+Accepted on 2026-12-23. Not in use since 2026-12-24, when step 1 of [ADR 6](0006-handlers-can-use-all-of-sql.md) took the rows out of memory: handlers that write run at the same time now, and Postgres itself saves together what waits. This comes back with the adapter for SQLite, where only one can write.
 
 ## Why
 

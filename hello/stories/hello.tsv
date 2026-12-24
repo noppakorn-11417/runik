@@ -1,0 +1,8 @@
+# Nothing is stored, so every line stands for itself. One capital letter is a name and not a shout.
+2026-12-23T09:00:00Z	-	GET /hello	{}	200	{"text":"hello, world","at":"2026-12-23T09:00:00.000Z"}	-
+2026-12-23T09:00:01Z	-	GET /hello	{"name":"Ann"}	200	{"text":"hello, Ann","at":"2026-12-23T09:00:01.000Z"}	-
+2026-12-23T09:00:02Z	-	GET /hello	{"name":"ANN"}	422	{"error":"too_loud","message":"not so loud"}	-
+2026-12-23T09:00:03Z	-	POST /hello/sum	{"numbers":[1,2,39]}	200	{"sum":42,"count":3}	-
+2026-12-23T09:00:04Z	-	POST /hello/sum	{"numbers":[]}	200	{"sum":0,"count":0}	-
+2026-12-23T09:00:05Z	-	GET /hello	{"name":"A"}	200	{"text":"hello, A","at":"2026-12-23T09:00:05.000Z"}	-
+2026-12-23T09:00:06Z	-	GET /hello	{"name":"AB"}	422	{"error":"too_loud","message":"not so loud"}	-

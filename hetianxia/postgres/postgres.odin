@@ -1,0 +1,1087 @@
+// Postgres as the database of an app. The framework itself knows nothing of what is in here: an app gets
+// it by naming it in its contract, @database("postgres").
+//
+//	the tables of the contract   a column for each field; lists and models are jsonb, a time is timestamptz
+//	a role for each set of rights  an operation runs as the role of what its contract lets it do
+//	hetianxia_turns              an empty table that turns lock, so that one which keeps losing gets its way
+//
+// A turn that writes is a serializable transaction. A turn that reads is one statement, or a snapshot when
+// its handler asks more than once. Nothing waits: see line.odin.
+package postgres
+
+import hx ".."
+import "base:runtime"
+import "core:c"
+import "core:dynlib"
+import "core:fmt"
+import "core:hash"
+import "core:nbio"
+import "core:os"
+import "core:reflect"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:time"
+
+adapter := hx.Adapter {
+	name   = "postgres",
+	open   = open,
+	close  = close,
+	begin  = begin,
+	ask    = ask,
+	finish = finish,
+	trying = &trying,
+}
+
+trying := hx.Trying {
+	empty   = empty,
+	changed = changed,
+	apply   = apply,
+}
+
+@(init)
+register :: proc "contextless" () {
+	hx.use(&adapter)
+}
+
+// The part of the C client that is used. It is loaded when an app opens its database, so building an app
+// needs no Postgres.
+Libpq :: struct {
+	connectdbParams:   proc "c" (keywords, values: [^]cstring, expand_url: c.int) -> rawptr,
+	status:            proc "c" (conn: rawptr) -> c.int,
+	errorMessage:      proc "c" (conn: rawptr) -> cstring,
+	finish:            proc "c" (conn: rawptr),
+	exec:              proc "c" (conn: rawptr, query: cstring) -> rawptr,
+	resultStatus:      proc "c" (result: rawptr) -> c.int,
+	resultErrorField:  proc "c" (result: rawptr, field: c.int) -> cstring,
+	ntuples:           proc "c" (result: rawptr) -> c.int,
+	nfields:           proc "c" (result: rawptr) -> c.int,
+	getvalue:          proc "c" (result: rawptr, row, column: c.int) -> cstring,
+	clear:             proc "c" (result: rawptr),
+	escapeLiteral:     proc "c" (conn: rawptr, text: cstring, length: c.size_t) -> cstring,
+	freemem:           proc "c" (memory: rawptr),
+	enterPipelineMode: proc "c" (conn: rawptr) -> c.int,
+	exitPipelineMode:  proc "c" (conn: rawptr) -> c.int,
+	prepare:           proc "c" (conn: rawptr, name, query: cstring, n: c.int, types: rawptr) -> rawptr,
+	describePrepared:  proc "c" (conn: rawptr, name: cstring) -> rawptr,
+	sendQueryPrepared: proc "c" (conn: rawptr, name: cstring, n: c.int, values: [^]rawptr, lengths, formats: [^]c.int, result_format: c.int) -> c.int,
+	getResult:         proc "c" (conn: rawptr) -> rawptr,
+	getlength:         proc "c" (result: rawptr, row, column: c.int) -> c.int,
+	getisnull:         proc "c" (result: rawptr, row, column: c.int) -> c.int,
+	nparams:           proc "c" (result: rawptr) -> c.int,
+	paramtype:         proc "c" (result: rawptr, n: c.int) -> u32,
+	fname:             proc "c" (result: rawptr, n: c.int) -> cstring,
+	ftype:             proc "c" (result: rawptr, n: c.int) -> u32,
+	cmdTuples:         proc "c" (result: rawptr) -> cstring,
+	flush:             proc "c" (conn: rawptr) -> c.int,
+	socket:            proc "c" (conn: rawptr) -> c.int,
+	backendPID:        proc "c" (conn: rawptr) -> c.int,
+	setnonblocking:    proc "c" (conn: rawptr, on: c.int) -> c.int,
+	consumeInput:      proc "c" (conn: rawptr) -> c.int,
+	isBusy:            proc "c" (conn: rawptr) -> c.int,
+	sendPipelineSync:  proc "c" (conn: rawptr) -> c.int,
+	setChunkedRowsMode: proc "c" (conn: rawptr, rows: c.int) -> c.int, // libpq 17 and later
+	setSingleRowMode:  proc "c" (conn: rawptr) -> c.int,
+	__handle:          dynlib.Library,
+}
+
+pq: Libpq
+@(private = "file")
+pq_once: sync.Once
+
+CONNECTION_OK :: 0
+COMMAND_OK :: 1
+TUPLES_OK :: 2
+FATAL_ERROR :: 7
+PIPELINE_SYNC :: 10
+PIPELINE_ABORTED :: 11
+TUPLES_CHUNK :: 12
+SINGLE_TUPLE :: 9
+NOT_NULL_VIOLATION :: "23502"
+INSUFFICIENT_PRIVILEGE :: "42501"
+UNIQUE_VIOLATION :: "23505"
+SERIALIZATION_FAILURE :: "40001"
+DEADLOCK :: "40P01"
+
+// While a program makes the tables, indexes and roles fit its contract, it holds this lock of its session.
+// Two that open at the same moment would otherwise make the same things, and one of them would fail.
+OPENING :: 7311
+
+// A store to try things in is a schema named after the connection that made it, as hetianxia_try_4711.
+MY_TRY :: "select 'hetianxia_try_' || pg_backend_pid()"
+TRIES_OF_THE_GONE :: `select nspname from pg_namespace where nspname ~ '^hetianxia_try_[0-9]+$' and substr(nspname, 15)::int not in (select pid from pg_stat_activity)`
+
+// Store is what an app has open.
+Store :: struct {
+	app:       ^hx.App,
+	url:       string,
+	owner:     Database, // makes tables and roles when the app opens, and no request ever uses it
+	schema:    string, // where the tables are
+	session:   string, // what every connection is told first
+	tries:     bool,
+	words:     []Words, // the statements of the five words, for each table
+	roles:     []Role, // for each operation
+	taken:     map[string]^hx.Index, // by the name of the unique index in Postgres
+	sequences: string, // one statement that says where the next ids are
+	shapes:    map[u64]^Shape, // every statement that a connection runs, by the hash of its text
+	shape_list: [dynamic]^Shape,
+	lines_each: int, // connections that a thread has at most
+	lock:      sync.Mutex, // of the lines
+	lines:     [dynamic]^Line,
+}
+
+Statement :: struct {
+	key:  u64,
+	text: string,
+}
+
+Words :: struct {
+	read, create, update, drop: Statement,
+	// 3 for no field and for each field: forward, newest, newest before a row. A field that is empty is found by
+	// other words, because Postgres uses an index for `= $3` and for `is null`, and for nothing that means both.
+	find, find_empty:           []Statement,
+}
+
+Role :: struct {
+	name:      string, // empty for an operation without a table
+	order:     Statement, // set role
+	asks_more: bool, // its handler asks more than once, so it needs a snapshot
+}
+
+// Database is a connection that waits for its answers.
+Database :: struct {
+	url:  string,
+	conn: rawptr,
+	lock: sync.Mutex,
+}
+
+Sql_Error :: struct {
+	state:   string,
+	message: string, // empty when there is no error
+}
+
+// sql runs statements and returns the rows of the last one, as text. Several statements in one text are one
+// transaction, and one trip to the server.
+sql :: proc(db: ^Database, text: string) -> (rows: [][]string, err: Sql_Error) {
+	if text == "" {
+		return
+	}
+	sync.guard(&db.lock)
+	result := pq.exec(db.conn, strings.clone_to_cstring(text))
+	defer pq.clear(result)
+	switch pq.resultStatus(result) {
+	case COMMAND_OK:
+		return
+	case TUPLES_OK:
+		rows = make([][]string, pq.ntuples(result))
+		for &row, i in rows {
+			row = make([]string, pq.nfields(result))
+			for &value, j in row {
+				value = strings.clone_from_cstring(pq.getvalue(result, c.int(i), c.int(j)))
+			}
+		}
+		return
+	}
+	err.state = strings.clone_from_cstring(pq.resultErrorField(result, 'C'))
+	err.message = strings.trim_space(strings.clone_from_cstring(pq.errorMessage(db.conn)))
+	if err.message == "" {
+		err.message = "the server did not say why"
+	}
+	return
+}
+
+// dial connects and waits until it is in. `name` is what the server shows of the connection, so that one can
+// tell those that answer requests from the one that makes the tables.
+dial :: proc(db: ^Database, name: cstring) -> (problem: string) {
+	sync.once_do(&pq_once, load_libpq)
+	if pq.connectdbParams == nil {
+		return "cannot load libpq: install it (macOS: brew install libpq, Debian: apt install libpq5), or set LIBPQ to the path of the library"
+	}
+	// Without these a network that goes silent holds up a write for as long as the system likes, which can
+	// be hours. They come before the URL, so whatever the URL says wins.
+	keywords := [?]cstring{"connect_timeout", "tcp_user_timeout", "keepalives_idle", "keepalives_interval", "keepalives_count", "application_name", "dbname", nil}
+	values := [?]cstring{"5", "5000", "5", "2", "3", name, strings.clone_to_cstring(db.url), nil}
+	db.conn = pq.connectdbParams(&keywords[0], &values[0], 1)
+	if pq.status(db.conn) != CONNECTION_OK {
+		problem = strings.trim_space(strings.clone_from_cstring(pq.errorMessage(db.conn)))
+		pq.finish(db.conn)
+		db.conn = nil
+	}
+	return
+}
+
+@(private = "file")
+load_libpq :: proc() {
+	NAME :: "libpq.5.dylib" when ODIN_OS == .Darwin else "libpq.so.5"
+	paths := [?]string{os.get_env("LIBPQ", context.temp_allocator), NAME, "/opt/homebrew/opt/libpq/lib/" + NAME, "/usr/local/opt/libpq/lib/" + NAME}
+	for path in paths {
+		if path == "" {
+			continue
+		}
+		if _, ok := dynlib.initialize_symbols(&pq, path, "PQ"); ok {
+			return
+		}
+	}
+}
+
+literal :: proc(db: ^Database, text: string) -> string {
+	sync.guard(&db.lock)
+	quoted := pq.escapeLiteral(db.conn, strings.clone_to_cstring(text), len(text))
+	defer pq.freemem(rawptr(quoted))
+	return strings.clone_from_cstring(quoted)
+}
+
+open :: proc(app: ^hx.App, address: string) -> (problem: string) {
+	if !strings.has_prefix(address, "postgres://") && !strings.has_prefix(address, "postgresql://") {
+		return "this app keeps its rows in Postgres: set DATABASE_URL to something like postgres://user:password@127.0.0.1:5432/name"
+	}
+	store := new(Store, app.memory)
+	store^ = {
+		app    = app,
+		url    = strings.clone(address, app.memory),
+		tries  = app.tries,
+		taken  = make(map[string]^hx.Index, app.memory),
+		lines  = make([dynamic]^Line, app.memory),
+		shapes = make(map[u64]^Shape, app.memory),
+		shape_list = make([dynamic]^Shape, app.memory),
+	}
+	store.owner.url = store.url
+	app.held = store
+	if problem = dial(&store.owner, "hetianxia owner"); problem != "" {
+		return
+	}
+	store.lines_each = share_lines(store)
+
+	caller := context.allocator
+	scratch: runtime.Arena
+	defer runtime.arena_destroy(&scratch)
+	context.allocator = runtime.arena_allocator(&scratch)
+	return strings.clone(open_tables(store), caller)
+}
+
+// share_lines says how many connections a thread of the server may have. All threads together have at most as
+// many as DATABASE_CONNECTIONS says, and without it half of what the server allows: so the next version of the
+// app can start before this one stops. A thread needs two, one of them for changes, and connects when it needs
+// one.
+@(private = "file")
+share_lines :: proc(store: ^Store) -> int {
+	allowed := 0
+	if rows, err := sql(&store.owner, "show max_connections"); err.message == "" {
+		allowed = strconv.parse_int(rows[0][0]) or_else 0
+	}
+	together := strconv.parse_int(os.get_env("DATABASE_CONNECTIONS", context.temp_allocator)) or_else allowed / 2
+	threads := os.get_processor_core_count()
+	if !store.tries && 2 * threads > allowed {
+		fmt.eprintfln("hetianxia: the database allows %d connections, and %d threads may need %d: raise max_connections, or some requests get a 503 when many come at once", allowed, threads, 2 * threads)
+	}
+	return clamp(together / threads, 2, MOST_LINES)
+}
+
+@(private = "file")
+open_tables :: proc(store: ^Store) -> (problem: string) {
+	app := store.app
+	db := &store.owner
+	if _, err := sql(db, fmt.tprintf("select pg_advisory_lock(%d)", OPENING)); err.message != "" {
+		return err.message
+	}
+	defer sql(db, fmt.tprintf("select pg_advisory_unlock(%d)", OPENING))
+	// The time zone and the way text is compared are the same for everybody, whatever the server was set up with.
+	session := strings.builder_make(app.memory)
+	strings.write_string(&session, "set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC';")
+	if store.tries {
+		// A store to try things in is a schema of its own, in the database of the app. So the app's own rows are
+		// never touched, and the stories run on the very server, version and extensions that the app runs on.
+		// The schema of a connection that is gone is of a run that ended without dropping it.
+		gone, err := sql(db, TRIES_OF_THE_GONE)
+		for row in gone {
+			sql(db, fmt.aprintf(`drop schema if exists "%s" cascade`, row[0]))
+		}
+		mine: [][]string
+		if mine, err = sql(db, MY_TRY); err.message != "" {
+			return err.message
+		}
+		store.schema = strings.clone(mine[0][0], app.memory)
+		if _, err = sql(db, fmt.aprintf(`create schema "%s"`, store.schema)); err.message != "" {
+			return err.message
+		}
+		fmt.sbprintf(&session, `set search_path = "%s", public; set synchronous_commit = off;`, store.schema)
+	} else {
+		rows, err := sql(db, "select coalesce(current_schema(), '')")
+		if err.message != "" {
+			return err.message
+		}
+		if rows[0][0] == "" {
+			return "the database has no schema to make the tables in: see search_path"
+		}
+		store.schema = strings.clone(rows[0][0], app.memory)
+	}
+	store.session = strings.to_string(session)
+	if _, err := sql(db, store.session); err.message != "" {
+		return err.message
+	}
+
+	problems := make([dynamic]string)
+	for table in app.tables {
+		if wrong := fit_table(store, table); wrong != "" {
+			append(&problems, wrong)
+		}
+	}
+	if len(problems) > 0 {
+		return strings.join(problems[:], "\n")
+	}
+	if problem = give_rights(store); problem != "" {
+		return
+	}
+	if store.tries {
+		if problem = watch_writes(store); problem != "" {
+			return
+		}
+	}
+	write_words(store)
+
+	return learn_shapes(store)
+}
+
+// learn_shapes reads every statement that a connection may run once, before the first request: what goes in
+// and what comes out. So an app with a query that does not fit its tables does not open, and a connection
+// prepares them all before it is handed to the event loop, with the types learned here.
+@(private = "file")
+learn_shapes :: proc(store: ^Store) -> (problem: string) {
+	db := &store.owner
+	learn :: proc(store: ^Store, statement: Statement) -> (problem: string) {
+		if statement.key in store.shapes {
+			return ""
+		}
+		db := &store.owner
+		context.allocator = store.app.memory
+		name := fmt.caprintf("s%x", statement.key)
+		result := pq.prepare(db.conn, name, strings.clone_to_cstring(statement.text, context.temp_allocator), 0, nil)
+		defer pq.clear(result)
+		if pq.resultStatus(result) != COMMAND_OK {
+			return result_fault(db.conn, result).message
+		}
+		about := pq.describePrepared(db.conn, name)
+		defer pq.clear(about)
+		shape := new(Shape)
+		shape^ = {
+			name   = name,
+			text   = statement.text,
+			params = make([]u32, pq.nparams(about)),
+			types  = make([]u32, pq.nfields(about)),
+			names  = make([]string, pq.nfields(about)),
+		}
+		for &p, i in shape.params {
+			p = pq.paramtype(about, c.int(i))
+		}
+		for &t, i in shape.types {
+			t = pq.ftype(about, c.int(i))
+			shape.names[i] = strings.clone_from_cstring(pq.fname(about, c.int(i)))
+		}
+		store.shapes[statement.key] = shape
+		append(&store.shape_list, shape)
+		return ""
+	}
+	for text in ([]string{WRITES, READS, TAKE_PART, TAKE_ALL, "commit", "rollback", "reset role", GONE}) {
+		if text == GONE && !store.tries {
+			continue // only a store to try things in notes what changed
+		}
+		if problem = learn(store, statement_of(text)); problem != "" {
+			return
+		}
+	}
+	for role in store.roles {
+		if role.name != "" {
+			if problem = learn(store, role.order); problem != "" {
+				return
+			}
+		}
+	}
+	for w in store.words {
+		for statement in ([]Statement{w.read, w.create, w.update, w.drop}) {
+			if problem = learn(store, statement); problem != "" {
+				return
+			}
+		}
+		for statement in w.find {
+			if problem = learn(store, statement); problem != "" {
+				return
+			}
+		}
+		for statement in w.find_empty {
+			if statement.text == "" {
+				continue // no field that may be empty
+			}
+			if problem = learn(store, statement); problem != "" {
+				return
+			}
+		}
+	}
+	// The owner only needed them to learn their shapes.
+	sql(db, "deallocate all")
+	return ""
+}
+
+close :: proc(app: ^hx.App) {
+	store := (^Store)(app.held)
+	if store == nil {
+		return
+	}
+	if my.store == store && nbio.backend() != .None {
+		// A connection that a thread of its own still makes comes back to the loop of this thread, which may
+		// end after this. So it is waited for.
+		for line in my.lines {
+			for line.state == .Opening {
+				nbio.tick(10 * time.Millisecond)
+			}
+		}
+		// What still waits on the event loop of this thread is too late from now on. The loops of other
+		// threads, and this one when the server has stopped, are gone already.
+		for line in my.lines {
+			if line.reader != nil {
+				nbio.remove(line.reader)
+			}
+			if line.writer != nil {
+				nbio.remove(line.writer)
+			}
+			line.reader, line.writer = nil, nil
+			if line.conn != nil {
+				nbio.disassociate_socket(line.socket)
+			}
+		}
+	}
+	for line in store.lines {
+		line.connection += 1
+		line.state = .Down
+		if line.conn != nil {
+			pq.finish(line.conn)
+			line.conn = nil
+		}
+	}
+	if store.owner.conn != nil {
+		if store.tries {
+			sql(&store.owner, fmt.tprintf(`drop schema if exists "%s" cascade`, store.schema))
+		}
+		pq.finish(store.owner.conn)
+	}
+	if my.store == store {
+		my.store = nil
+	}
+	delete(store.lines)
+	delete(store.taken)
+	app.held = nil
+}
+
+// fit_table creates a table, or adds the columns that new fields of its row type need. A table can be there
+// before the app, and have columns that the contract does not name: those are left alone. A column fits when
+// data can go the way the contract lets it go: into the field when the table is read, and into the column as
+// well when an operation writes the table. Nothing is changed in a column that is there, and every column that
+// does not fit is named, one line for each.
+@(private = "file")
+fit_table :: proc(store: ^Store, table: ^hx.Table) -> (problem: string) {
+	db := &store.owner
+	fields := hx.fields_of(table)
+	name := fmt.aprintf(`"%s"`, table.name)
+	existing, err := sql(db, fmt.aprintf(`select column_name, data_type, is_nullable,
+		(column_default is not null or is_identity = 'YES' or is_generated = 'ALWAYS')::text, coalesce(character_maximum_length, 0)::text
+		from information_schema.columns where table_schema = current_schema() and table_name = %s order by ordinal_position`, literal(db, table.name)))
+	if err.message != "" {
+		return err.message
+	}
+	rights: hx.Rights
+	for r in store.app.routes {
+		for grant in r.grants {
+			if grant.table == table {
+				rights += grant.rights
+			}
+		}
+	}
+	written := rights & {.Create, .Update, .Delete} != {}
+	b := strings.builder_make()
+	problems := strings.builder_make()
+	wrong :: proc(problems: ^strings.Builder, format: string, args: ..any) {
+		if len(problems.buf) > 0 {
+			strings.write_byte(problems, '\n')
+		}
+		fmt.sbprintf(problems, format, ..args)
+	}
+
+	present := make([]bool, fields.field_count)
+	counts_ids := false
+	for column in existing {
+		at := -1
+		for i in 0 ..< int(fields.field_count) {
+			if hx.json_name(fields, i) == column[0] {
+				at = i
+			}
+		}
+		may_be_null, has_default, length := column[2] == "YES", column[3] == "true", strconv.parse_int(column[4]) or_else 0
+		if at < 0 {
+			if written && !may_be_null && !has_default {
+				wrong(&problems, "table %s, column %s: the contract does not name it, it may not be null and has no default, and operations write this table", table.name, column[0])
+			}
+			continue
+		}
+		present[at] = true
+		type := fields.types[at]
+		field := fmt.aprintf("%v.%s", table.type, fields.names[at])
+		kind := fmt.aprintf("%s(%d)", column[1], length) if length > 0 else column[1]
+		is_id := fields.names[at] == "id"
+		reads, writes := fits(type, column[1], length)
+		switch {
+		case !reads:
+			wrong(&problems, "table %s, column %s: it is %s, and %s is a %s, which cannot hold every value of it", table.name, column[0], kind, field, hx.type_text(type))
+		case written && !writes && !is_id:
+			wrong(&problems, "table %s, column %s: it is %s, and cannot hold every value of %s, a %s, which operations write", table.name, column[0], kind, field, hx.type_text(type))
+		}
+		switch {
+		case may_be_null && !hx.is_maybe(type):
+			wrong(&problems, "table %s, column %s: it may be null, and %s is a %s: make the field optional", table.name, column[0], field, hx.type_text(type))
+		case written && !may_be_null && hx.is_maybe(type):
+			wrong(&problems, "table %s, column %s: it may not be null, and operations write %s, which may be empty", table.name, column[0], field)
+		case is_id && !has_default:
+			// A table that an earlier version of the framework made counted its ids itself.
+			counts_ids = true
+		}
+	}
+	if len(problems.buf) > 0 {
+		return strings.to_string(problems)
+	}
+	if counts_ids {
+		if problem = count_ids(store, table); problem != "" {
+			return
+		}
+	}
+
+	if len(existing) == 0 {
+		fmt.sbprintf(&b, "create table %s (", name)
+	}
+	for i in 0 ..< fields.field_count {
+		if present[i] {
+			continue
+		}
+		if len(existing) > 0 {
+			fmt.sbprintf(&b, "alter table %s add column ", name)
+		} else if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		fmt.sbprintf(&b, `"%s" %s`, hx.json_name(fields, i), column_type(fields.types[i]))
+		if fields.names[i] == "id" {
+			strings.write_string(&b, " generated by default as identity primary key")
+		} else if !hx.is_maybe(fields.types[i]) {
+			strings.write_string(&b, " not null")
+		}
+		if len(existing) > 0 {
+			strings.write_byte(&b, ';')
+		}
+	}
+	if len(existing) == 0 {
+		strings.write_string(&b, ");")
+	}
+	if _, err = sql(db, strings.to_string(b)); err.state == NOT_NULL_VIOLATION {
+		return fmt.aprintf("%s. Make the new field optional, or give the rows a value first", err.message)
+	} else if err.message != "" {
+		return err.message
+	}
+
+	// What the contract says about the fields: rows are found by them, or their value is in one row only.
+	for &index in table.indexes {
+		columns := strings.builder_make()
+		label := strings.builder_make()
+		strings.write_string(&label, table.name)
+		for field, i in index.fields {
+			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", hx.json_name(fields, field))
+			fmt.sbprintf(&label, "_%s", hx.json_name(fields, field))
+		}
+		is_unique := index.unique
+		strings.write_string(&label, "_key" if is_unique else "_idx")
+		if is_unique {
+			store.taken[strings.clone(strings.to_string(label), store.app.memory)] = &index
+		}
+		_, err = sql(db, fmt.aprintf(`create %sindex if not exists "%s" on %s (%s)`, "unique " if is_unique else "", strings.to_string(label), name, strings.to_string(columns)))
+		switch {
+		case err.state == UNIQUE_VIOLATION:
+			_, _, which := strings.partition(err.message, "DETAIL:")
+			return fmt.aprintf("two rows of table %s have the same %s, and the contract says that it is unique. Change one of them first: %s", table.name, strings.to_string(columns), strings.trim_space(which))
+		case err.message != "":
+			return err.message
+		}
+	}
+	return ""
+}
+
+// count_ids lets Postgres hand out the ids of a table that has none of its own. The next id is past every
+// one that was used: past the rows that are there, and past what an earlier version of the framework noted
+// in hetianxia_ids, which also counted rows that are gone. That table stays as it is.
+@(private = "file")
+count_ids :: proc(store: ^Store, table: ^hx.Table) -> (problem: string) {
+	db := &store.owner
+	noted := "1"
+	rows, err := sql(db, "select to_regclass('hetianxia_ids') is not null")
+	if err.message == "" && rows[0][0] == "t" {
+		rows, err = sql(db, fmt.aprintf("select coalesce((select next from hetianxia_ids where name = %s), 1)", literal(db, table.name)))
+		if err.message == "" {
+			noted = rows[0][0]
+		}
+	}
+	if err.message == "" {
+		rows, err = sql(db, fmt.aprintf(`select greatest(coalesce(max("id"), 0) + 1, %s) from "%s"`, noted, table.name))
+	}
+	if err.message == "" {
+		_, err = sql(db, fmt.aprintf(`alter table "%s" alter column "id" add generated by default as identity (start with %s)`, table.name, rows[0][0]))
+	}
+	return err.message
+}
+
+// fits says whether a field can hold every value of a column, which a read needs, and whether the column can
+// hold every value of the field, which a write needs. Whether a value may be null is checked apart.
+@(private = "file")
+fits :: proc(field: ^runtime.Type_Info, column: string, length: int) -> (reads, writes: bool) {
+	type := hx.plain_type(field)
+	if type.id == hx.Time {
+		ok := column == "timestamp with time zone"
+		return ok, ok
+	}
+	if column_type(type) == "jsonb" {
+		// Postgres cannot say which JSON a column holds. A value that does not fit is a fault of the turn that reads it.
+		ok := column == "jsonb" || column == "json"
+		return ok, ok
+	}
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_Integer:
+		bits := 16 if column == "smallint" else 32 if column == "integer" else 64 if column == "bigint" else 0
+		if bits == 0 {
+			return
+		}
+		size := 8 * type.size
+		// The column that the app makes itself always does: a value that does not fit is refused when it is read.
+		return (t.signed && size >= bits) || column == column_type(type), bits >= size + (0 if t.signed else 1)
+	case ^runtime.Type_Info_Float:
+		switch column {
+		case "double precision":
+			return type.size == 8, type.size <= 8
+		case "real":
+			return true, type.size == 4
+		}
+	case ^runtime.Type_Info_Boolean:
+		ok := column == "boolean"
+		return ok, ok
+	case ^runtime.Type_Info_String:
+		if column == "text" || column == "character varying" {
+			return true, length == 0
+		}
+	case ^runtime.Type_Info_Enum:
+		// As with JSON, a text that is none of its names is a fault of the turn that reads it.
+		if column == "text" || column == "character varying" {
+			longest := 0
+			for name in t.names {
+				longest = max(longest, strings.rune_count(name))
+			}
+			return true, length == 0 || longest <= length
+		}
+	}
+	return
+}
+
+// write_words writes the SQL of the five words once, for each table.
+@(private = "file")
+write_words :: proc(store: ^Store) {
+	context.allocator = store.app.memory
+	app := store.app
+	store.words = make([]Words, len(app.tables))
+	sequences := strings.builder_make()
+	for table, n in app.tables {
+		fields := hx.fields_of(table)
+		columns, others, places, sets := strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make()
+		count := 0
+		for i in 0 ..< fields.field_count {
+			name := hx.json_name(fields, i)
+			fmt.sbprintf(&columns, `%s"%s"`, "," if i > 0 else "", name)
+			if fields.names[i] == "id" {
+				continue
+			}
+			count += 1
+			fmt.sbprintf(&others, `%s"%s"`, "," if count > 1 else "", name)
+			fmt.sbprintf(&places, "%s$%d", ", " if count > 1 else "", count)
+			fmt.sbprintf(&sets, `%s"%s" = $%d`, ", " if count > 1 else "", name, count + 1)
+		}
+		all := strings.to_string(columns)
+		w := &store.words[n]
+		w.read = statement_of(fmt.aprintf(`select %s from "%s" where "id" = $1`, all, table.name))
+		w.drop = statement_of(fmt.aprintf(`delete from "%s" where "id" = $1`, table.name))
+		if count > 0 {
+			w.create = statement_of(fmt.aprintf(`insert into "%s" (%s) values (%s) returning "id"`, table.name, strings.to_string(others), strings.to_string(places)))
+			w.update = statement_of(fmt.aprintf(`update "%s" set %s where "id" = $1`, table.name, strings.to_string(sets)))
+		} else {
+			w.create = statement_of(fmt.aprintf(`insert into "%s" default values returning "id"`, table.name))
+			w.update = statement_of(fmt.aprintf(`update "%s" set "id" = "id" where "id" = $1`, table.name))
+		}
+		w.find = make([]Statement, 3 * (int(fields.field_count) + 1))
+		w.find_empty = make([]Statement, len(w.find))
+		for field in -1 ..< int(fields.field_count) {
+			for kind in 0 ..< 3 {
+				page :: proc(all, table: string, kind: int, that: string) -> Statement {
+					return statement_of(fmt.aprintf(`select %s from "%s" where "id" %s $2%s order by "id"%s limit $1`, all, table, "<" if kind == 2 else ">", that, " desc" if kind > 0 else ""))
+				}
+				at := (field + 1) * 3 + kind
+				if field < 0 {
+					w.find[at] = page(all, table.name, kind, "")
+					continue
+				}
+				name := hx.json_name(fields, field)
+				w.find[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" = $3`, name))
+				if hx.is_maybe(fields.types[field]) {
+					w.find_empty[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" is null`, name))
+				}
+			}
+		}
+		fmt.sbprintf(&sequences, `%sselect last_value, is_called from "%s"."%s_id_seq"`, " union all " if n > 0 else "", store.schema, table.name)
+	}
+	store.sequences = strings.to_string(sequences)
+}
+
+// give_rights makes a role for every set of rights in the contract. Postgres refuses everything else. All
+// databases of a server share their roles, and only who made one may give it to somebody. So the name of a
+// role is of the database and the user as well.
+@(private = "file")
+give_rights :: proc(store: ^Store) -> (problem: string) {
+	app := store.app
+	store.roles = make([]Role, len(app.routes), app.memory)
+	here, here_err := sql(&store.owner, "select current_database(), current_user")
+	if here_err.message != "" {
+		return here_err.message
+	}
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "create table if not exists hetianxia_turns ();")
+	for &r, n in app.routes {
+		if !r.stores {
+			continue
+		}
+		about := strings.builder_make()
+		fmt.sbprintf(&about, "%s %s;", here[0][0], here[0][1])
+		for grant in r.grants {
+			if grant.table != nil {
+				fmt.sbprintf(&about, "%s %v;", grant.table.name, transmute(u8)grant.rights)
+			}
+		}
+		role := &store.roles[n]
+		role.name = fmt.aprintf("hetianxia_%x", hash.fnv64a(about.buf[:]), allocator = app.memory)
+		role.order = statement_of(fmt.aprintf(`set role "%s"`, role.name, allocator = app.memory))
+		fmt.sbprintf(&b, `do $$ begin if not exists (select from pg_roles where rolname = '%s') then create role "%s" nologin; end if; end $$; grant usage on schema "%s" to "%s"; grant "%s" to current_user; grant update on hetianxia_turns to "%s";`, role.name, role.name, store.schema, role.name, role.name, role.name)
+		for grant in r.grants {
+			if grant.table == nil {
+				continue
+			}
+			WORDS := [hx.Right]string {
+				.Read   = "select",
+				.Create = "insert",
+				.Update = "update",
+				.Delete = "delete",
+			}
+			for right in grant.rights {
+				fmt.sbprintf(&b, `grant %s on "%s" to "%s";`, WORDS[right], grant.table.name, role.name)
+			}
+			if .Read not_in grant.rights {
+				fmt.sbprintf(&b, `grant select ("id") on "%s" to "%s";`, grant.table.name, role.name)
+			}
+		}
+	}
+	if _, err := sql(&store.owner, strings.to_string(b)); err.state == INSUFFICIENT_PRIVILEGE {
+		return fmt.aprintf("%s\nEvery operation gets a role that has only its rights. So the user of DATABASE_URL has to own the tables, and to be allowed to make roles: alter role %s createrole", err.message, here[0][1])
+	} else if err.message != "" {
+		return err.message
+	}
+	return ""
+}
+
+begin :: proc(t: ^hx.Turn) -> hx.Step {
+	store := (^Store)(t.app.held)
+	h := (^Held)(t.held)
+	if h == nil {
+		h = new(Held, hx.memory_of(t))
+		h.turn, h.store = t, store
+		h.results.allocator = hx.memory_of(t)
+		t.held = h
+	}
+	role := &store.roles[t.route.number]
+	// A handler in the program cannot start again, so it cannot find out on the way that it needs a snapshot.
+	h.mode = .Write if t.route.writes else .Snapshot if t.native || sync.atomic_load(&role.asks_more) else .Alone
+	h.asked, h.ending, h.again, h.fault = 0, .No, false, {}
+	if store.tries && t.route.writes {
+		h.before = ids_now(store)
+	}
+	return .Done
+}
+
+ask :: proc(t: ^hx.Turn, q: ^hx.Ask) -> hx.Step {
+	h := (^Held)(t.held)
+	w := &h.store.words[q.table.number]
+	fields := hx.fields_of(q.table)
+	statement: Statement
+	values: []any
+	#partial switch q.verb {
+	case .Read, .Drop:
+		statement = w.read if q.verb == .Read else w.drop
+		values = make([]any, 1)
+		values[0] = any{&q.id, typeid_of(hx.Id)} // the question lives as long as the turn, and it may have to wait for a line
+	case .Find:
+		kind := 0 if !q.newest else 1 if q.id == 0 else 2
+		statement = w.find[(q.field + 1) * 3 + kind]
+		limit := new(i64)
+		limit^ = i64(clamp(q.limit, 0, 1 << 40)) // a page of fewer than no rows has none
+		values = make([]any, 2 if q.field == hx.EVERY_ROW else 3)
+		values[0], values[1] = any{limit, typeid_of(i64)}, any{&q.id, typeid_of(hx.Id)}
+		if q.field != hx.EVERY_ROW {
+			value := any{q.value, fields.types[q.field].id}
+			if hx.is_maybe(fields.types[q.field]) && reflect.is_nil(value) {
+				statement, values = w.find_empty[(q.field + 1) * 3 + kind], values[:2]
+			} else {
+				values[2] = value
+			}
+		}
+	case .Create, .Update:
+		statement = w.create if q.verb == .Create else w.update
+		list := make([dynamic]any, 0, fields.field_count)
+		if q.verb == .Update {
+			append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(hx.Id)})
+		}
+		for i in 0 ..< fields.field_count {
+			if fields.names[i] != "id" {
+				append(&list, any{rawptr(uintptr(q.value) + fields.offsets[i]), fields.types[i].id})
+			}
+		}
+		values = list[:]
+	}
+	return ask_line(h, q, statement, values)
+}
+
+finish :: proc(t: ^hx.Turn, keep: bool) -> hx.Step {
+	h := (^Held)(t.held)
+	if h.line != nil && h.line.connection != h.connection {
+		// The connection of its transaction broke, and the transaction with it.
+		h.line = nil
+		forget(h)
+		leave_lane(h)
+		return .Lost if keep else .Done
+	}
+	if h.line == nil {
+		// It asked nothing, or one question that needed no transaction.
+		forget(h)
+		leave_lane(h)
+		return .Done
+	}
+	h.ending = .Commit if keep else .Rollback
+	order_on(h.line, h, COMMIT if keep else ROLLBACK)
+	send_off(h.line, h)
+	return .Waits
+}
+
+// run runs SQL as the owner of the tables, outside of any turn. It is for tests.
+run :: proc(app: ^hx.App, text: string) -> (problem: string) {
+	_, err := sql(&(^Store)(app.held).owner, text)
+	return err.message
+}
+
+// cut_off ends every connection of the app that answers requests, as a server does when it goes away, and
+// waits until the server has done it. It is for tests.
+cut_off :: proc(app: ^hx.App) -> (problem: string) {
+	store := (^Store)(app.held)
+	pids := strings.builder_make(context.temp_allocator)
+	strings.write_string(&pids, "0")
+	{
+		sync.guard(&store.lock)
+		for line in store.lines {
+			if line.conn != nil {
+				fmt.sbprintf(&pids, ",%d", pq.backendPID(line.conn))
+			}
+		}
+	}
+	OURS := fmt.tprintf("from pg_stat_activity where pid in (%s)", strings.to_string(pids))
+	if _, err := sql(&store.owner, fmt.tprintf("select pg_terminate_backend(pid) %s", OURS)); err.message != "" {
+		return err.message
+	}
+	for _ in 0 ..< 200 {
+		rows, err := sql(&store.owner, fmt.tprintf("select count(*) %s", OURS))
+		if err.message != "" {
+			return err.message
+		}
+		if rows[0][0] == "0" {
+			return ""
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return "the server did not end the connections within 2 seconds"
+}
+
+// ---- a store to try things in
+
+// What a turn changed is noted by triggers, which only a store to try things in has.
+GONE :: "with gone as (delete from hetianxia_written returning n, what) select what from gone order by n"
+
+@(private = "file")
+watch_writes :: proc(store: ^Store) -> (problem: string) {
+	b := strings.builder_make()
+	strings.write_string(&b, `
+		create table hetianxia_written (n bigint generated always as identity, what text not null);
+		create function hetianxia_note() returns trigger language plpgsql security definer as $$
+		begin
+			if tg_op = 'DELETE' then insert into hetianxia_written (what) select json_build_array('drop', tg_table_name, id) from old_rows order by id;
+			else insert into hetianxia_written (what) select json_build_array('put', tg_table_name, json_strip_nulls(to_json(n))) from new_rows n order by id; end if;
+			return null;
+		end $$;`)
+	fmt.sbprintf(&b, `alter function hetianxia_note() set search_path = "%s";`, store.schema)
+	for table in store.app.tables {
+		for event in ([][2]string{{"insert", "new"}, {"update", "new"}, {"delete", "old"}}) {
+			fmt.sbprintf(&b, `create trigger hetianxia_%s after %s on "%s" referencing %s table as %s_rows for each statement execute function hetianxia_note();`, event[0], event[0], table.name, event[1], event[1])
+		}
+	}
+	_, err := sql(&store.owner, strings.to_string(b))
+	return err.message
+}
+
+empty :: proc(app: ^hx.App) -> (problem: string) {
+	store := (^Store)(app.held)
+	if !store.tries {
+		return "this is not a store to try things in"
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "truncate hetianxia_written")
+	for table in app.tables {
+		fmt.sbprintf(&b, `, "%s"`, table.name)
+	}
+	strings.write_string(&b, " restart identity")
+	_, err := sql(&store.owner, strings.to_string(b))
+	return err.message
+}
+
+// talk asks one statement on a line of this thread and waits for the answer. Only a store to try things in
+// does that, between two steps of a turn that holds the line.
+@(private = "file")
+talk :: proc(line: ^Line, statement: Statement) -> (result: rawptr, fault: Fault) {
+	assert(line.asked == 0, "the line is in use")
+	pq.setnonblocking(line.conn, 0)
+	defer pq.setnonblocking(line.conn, 1)
+	shape := my.store.shapes[statement.key]
+	send_statement(line, shape, nil, nil)
+	pq.sendPipelineSync(line.conn)
+	pq.flush(line.conn)
+	for {
+		one := pq.getResult(line.conn)
+		if one == nil {
+			continue
+		}
+		status := pq.resultStatus(one)
+		if status == PIPELINE_SYNC {
+			pq.clear(one)
+			return
+		}
+		if status != COMMAND_OK && status != TUPLES_OK {
+			if fault.message == "" {
+				fault = result_fault(line.conn, one)
+			}
+			pq.clear(one)
+		} else {
+			result = one
+		}
+	}
+}
+
+changed :: proc(t: ^hx.Turn) -> []hx.Write {
+	h := (^Held)(t.held)
+	if h.line == nil {
+		return nil
+	}
+	app := t.app
+	talk(h.line, RESET_ROLE)
+	result, fault := talk(h.line, statement_of(GONE))
+	fmt.assertf(fault.message == "", "what the turn changed cannot be read: %s", fault.message)
+	defer pq.clear(result)
+	writes := make([]hx.Write, pq.ntuples(result))
+	for &write, i in writes {
+		// Each is ["put", "notes", {...}] or ["drop", "notes", 3].
+		text := string(pq.getvalue(result, c.int(i), 0))
+		is_put := strings.has_prefix(text, `["put"`)
+		rest := text[strings.index(text, ",") + 1:]
+		name := strings.trim(strings.trim_space(rest[:strings.index(rest, ",")]), `"`)
+		body := strings.trim_space(rest[strings.index(rest, ",") + 1:len(rest) - 1])
+		for table in app.tables {
+			if table.name == name {
+				write.table = table
+			}
+		}
+		fmt.assertf(write.table != nil, "a row of %s changed, which is no table of the contract", name)
+		if is_put {
+			problem: string
+			write.row, problem = hx.from_json(body, type_info_of(write.table.type))
+			fmt.assertf(problem == "", "a row of %s cannot be read: %s: %s", name, problem, body)
+			write.id = (^hx.Id)(uintptr(write.row) + write.table.id_at)^
+		} else {
+			n := 0
+			for digit in body {
+				n = n * 10 + int(digit - '0')
+			}
+			write.id = hx.Id(n)
+		}
+	}
+	return writes
+}
+
+// ids_now says where the next id of every table is.
+@(private = "file")
+ids_now :: proc(store: ^Store) -> string {
+	rows, err := sql(&store.owner, store.sequences)
+	fmt.assertf(err.message == "", "%s", err.message)
+	b := strings.builder_make()
+	for row in rows {
+		fmt.sbprintf(&b, "%s %s;", row[0], row[1])
+	}
+	return strings.to_string(b)
+}
+
+// put_ids_back makes the next ids what they were before a turn that is undone. A sequence of Postgres does
+// not go back by itself.
+put_ids_back :: proc(h: ^Held) {
+	store := h.store
+	if ids_now(store) == h.before {
+		return
+	}
+	b := strings.builder_make()
+	strings.write_string(&b, "select ")
+	rest := h.before
+	for table, n in store.app.tables {
+		one, _ := strings.split_iterator(&rest, ";")
+		value, _, called := strings.partition(one, " ")
+		fmt.sbprintf(&b, `%ssetval('"%s"."%s_id_seq"', %s, %s)`, ", " if n > 0 else "", store.schema, table.name, value, "true" if called == "t" else "false")
+	}
+	_, err := sql(&store.owner, strings.to_string(b))
+	fmt.assertf(err.message == "", "%s", err.message)
+}
+
+apply :: proc(app: ^hx.App, writes: []hx.Write) -> (problem: string) {
+	store := (^Store)(app.held)
+	if !store.tries {
+		return "this is not a store to try things in"
+	}
+	db := &store.owner
+	b := strings.builder_make()
+	for write in writes {
+		name := write.table.name
+		if write.row == nil {
+			fmt.sbprintf(&b, `delete from "%s" where "id" = %d;`, name, i64(write.id))
+		} else {
+			json, _ := hx.to_json({write.row, write.table.type})
+			fmt.sbprintf(&b, `insert into "%s" select * from jsonb_populate_record(null::"%s", %s) on conflict ("id") do update set `, name, name, literal(db, json))
+			fields := hx.fields_of(write.table)
+			for i in 0 ..< fields.field_count {
+				column := hx.json_name(fields, i)
+				fmt.sbprintf(&b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", column, column)
+			}
+			strings.write_byte(&b, ';')
+		}
+		// The next id is past every id that was ever written.
+		fmt.sbprintf(&b, `select setval('"%s"."%s_id_seq"', %d) from "%s"."%s_id_seq" where not is_called or last_value < %d;`, store.schema, name, i64(write.id), store.schema, name, i64(write.id))
+	}
+	fmt.sbprintf(&b, "truncate hetianxia_written")
+	_, err := sql(db, strings.to_string(b))
+	return err.message
+}
+

@@ -56,19 +56,19 @@ const INSTEAD = {
 // The decorators whose meaning the framework or the OpenAPI document keeps.
 const DOCS = ["@doc", "@summary", "@docFromCommentDecorator"];
 const KNOWN = {
-  Namespace: [...DOCS, "@service", "@route", "@server", "@tag"],
+  Namespace: [...DOCS, "@service", "@route", "@server", "@tag", "@database"],
   Interface: [...DOCS, "@route", "@tag"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
     "@reads", "@creates", "@updates", "@deletes",
   ],
-  Model: [...DOCS, "@table"],
+  Model: [...DOCS, "@table", "@index"],
   Enum: DOCS,
   EnumMember: DOCS,
   Scalar: DOCS,
-  ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems"],
+  ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
 };
-const LATER = { "@owner": "phase 2", "@unique": "phase 2", "@calls": "phase 2", "@useAuth": "phase 2", "@secret": "phase 2" };
+const LATER = { "@owner": "phase 2", "@calls": "phase 2", "@useAuth": "phase 2", "@secret": "phase 2" };
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const BODILESS = ["get", "delete", "head"];
@@ -90,6 +90,9 @@ export function readContract(program, lib) {
   const { namespace, operations } = declared[0];
   const tableNames = program.stateMap(lib.stateKeys.tables);
   const rights = program.stateMap(lib.stateKeys.rights);
+  const indexes = program.stateMap(lib.stateKeys.indexes);
+  const uniques = program.stateMap(lib.stateKeys.uniques);
+  const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
   const taken = new Map([["contract", undefined], ["main", undefined], ["hetianxia", undefined]]);
@@ -322,13 +325,60 @@ export function readContract(program, lib) {
     tables.set(type, table);
   }
   const inOrder = [...models.keys()].filter((type) => tables.has(type));
-  contract.tables = inOrder.map((type) => ({ name: tables.get(type), row: models.get(type) }));
+  contract.tables = inOrder.map((type) => ({ name: tables.get(type), row: models.get(type), ...readPromises(type) }));
+  // The emitter knows no database by name: whatever stands here is the folder of an adapter.
+  if (database !== undefined) {
+    if (!isPlain(database)) contradict(namespace, `${database} cannot be the name of a database: it is the name of a folder below hetianxia`);
+    if (tables.size === 0) contradict(namespace, "nothing is stored, so there is no database to pick: drop @database, or add a @table");
+    contract.database = database;
+  } else if (tables.size > 0) {
+    contradict(namespace, 'a table needs a database to be in: name one on the namespace, as in @database("postgres")');
+  }
+  // A model that takes over the fields of a table with `...` gets these words too, without meaning them.
+  for (const [word, targets] of [["@unique", uniques.keys()], ["@index", indexes.keys()]]) {
+    for (const target of targets) {
+      const model = target.kind === "ModelProperty" ? target.model : target;
+      if (!tables.has(model) && !target.sourceProperty) contradict(target, `${word} belongs in a model with @table`);
+    }
+  }
 
   for (const http of operations) {
     const operation = readOperation(http);
     contract.operations.push(operation);
   }
   return contract;
+
+  // What the contract promises about the fields of a table, in the names that the fields have in Odin.
+  function readPromises(type) {
+    const fields = contract.models.find((model) => model.name === models.get(type)).fields;
+    const odinName = (property) => fields[[...type.properties.values()].indexOf(property)].name;
+    const found = { indexes: [], uniques: [] };
+    const isOneValue = (property) => ["Scalar", "Enum", "ModelProperty"].includes(property.type.kind);
+    for (const names of indexes.get(type) ?? []) {
+      const properties = names.map((name) => type.properties.get(name));
+      if (names.length === 0) contradict(type, "@index on a model names the fields that rows are looked for by");
+      for (const [i, property] of properties.entries()) {
+        if (!property) contradict(type, `@index: ${models.get(type)} has no field ${names[i]}`);
+        else if (!isOneValue(property)) contradict(type, `@index: ${names[i]} holds more than one value`);
+      }
+      if (properties.every((property) => property)) found.indexes.push(properties.map(odinName));
+    }
+    for (const property of type.properties.values()) {
+      if (indexes.has(property)) {
+        if (indexes.get(property).some((names) => names.length > 0)) contradict(property, "@index on a field takes nothing: for several fields put it on the model");
+        if (!isOneValue(property)) contradict(property, "only one number, text, bool, enum or time can be in an index");
+        found.indexes.push([odinName(property)]);
+      }
+      if (uniques.has(property)) {
+        const failure = uniques.get(property);
+        if (!isOneValue(property)) contradict(property, "only one number, text, bool, enum or time can be unique");
+        if (property.name === "id") contradict(property, "an id is unique already");
+        if (failure !== null && !failures.has(failure)) contradict(property, '@unique takes a failure of the service, as in: model NameTaken is Failure<409, "name_taken">');
+        else found.uniques.push({ field: odinName(property), failure: failure === null ? undefined : failures.get(failure) });
+      }
+    }
+    return found;
+  }
 
   function readOperation(http) {
     const op = http.operation;
@@ -346,14 +396,15 @@ export function readContract(program, lib) {
     if (/\{[+/#.;]/.test(http.uriTemplate)) refuse(op, "a parameter stands for one part of the path and nothing more");
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
 
+    const caps = readCaps(op, verb);
     return {
       name,
       handler,
       pattern: `${verb.toUpperCase()} ${http.path.replace(/\{([^}]+)\}/g, ":$1")}`,
       docs: docs(op),
-      caps: readCaps(op, verb),
+      caps,
       input: readInput(http),
-      ...readAnswers(op),
+      ...readAnswers(op, caps),
     };
   }
 
@@ -368,6 +419,7 @@ export function readContract(program, lib) {
         table: tables.get(type),
         row: models.get(type),
         rights: RIGHTS.filter((right) => granted.some((grant) => grant.model === type && grant.right === right)),
+        uniques: contract.tables.find((table) => table.row === models.get(type)).uniques,
       }))
       .filter(({ rights }) => rights.length > 0);
   }
@@ -422,7 +474,9 @@ export function readContract(program, lib) {
     return fields;
   }
 
-  function readAnswers(op) {
+  // `errors` are the failures that the handler returns. `taken` are those that the framework finds itself,
+  // when a value that has to be unique is there already.
+  function readAnswers(op, caps) {
     const parts = [];
     const flatten = (type) => {
       if (type.kind === "Union" && type.name === undefined) for (const variant of type.variants.values()) flatten(variant.type);
@@ -431,18 +485,24 @@ export function readContract(program, lib) {
     flatten(op.returnType);
 
     const errors = [];
+    const taken = [];
     const answers = [];
+    const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
+    const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
     for (const type of parts) {
-      if (failures.has(type)) errors.push(failures.get(type));
+      if (failures.has(type)) (ours.includes(failures.get(type)) ? taken : errors).push(failures.get(type));
       else if (isFailure(type)) refuse(op, "give this failure a name, as in: model NotFound is Failure<404, \"not_found\">");
       else answers.push(type);
     }
+    for (const { failure, table } of uniquesWith("Create")) {
+      if (!taken.includes(failure)) contradict(op, `to add a row to ${table} can fail with ${failure}: say so in what it answers`);
+    }
     if (answers.length !== 1) {
       contradict(op, answers.length === 0 ? "say what it answers when it succeeds: a model, a list, or void" : "it answers with one thing when it succeeds");
-      return { data: "", errors };
+      return { data: "", errors, taken };
     }
     // TypeSpec sends a bare value as text/plain, and the framework only sends JSON.
     if (["Scalar", "Enum", "ModelProperty"].includes(answers[0].kind)) refuse(op, "answer with a model or a list: a value on its own has no name and cannot grow");
-    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors };
+    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken };
   }
 }

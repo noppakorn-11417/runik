@@ -63,6 +63,16 @@ test("everything else is refused, at the line where it is", async () => {
   assert.equal(odin, undefined, "a refused contract must not be written");
 });
 
+test("tables need a database, and a database needs tables", async () => {
+  const head = 'import "@typespec/http";\nimport "hetianxia-tsp";\nusing Hetianxia;\n';
+  const lost = await generateText(`${head}@service namespace Lost;\n@table("things") model Thing { id: Id; }`);
+  assert.deepEqual(lost.told, ['4: a table needs a database to be in: name one on the namespace, as in @database("postgres")']);
+  const empty = await generateText(`${head}@service @database("postgres") namespace Empty;`);
+  assert.deepEqual(empty.told, ["4: nothing is stored, so there is no database to pick: drop @database, or add a @table"]);
+  const odd = await generateText(`${head}@service @database("../x") namespace Odd;\n@table("things") model Thing { id: Id; }`);
+  assert.deepEqual(odd.told, ["4: ../x cannot be the name of a database: it is the name of a folder below hetianxia"]);
+});
+
 test("a contract is one service", async () => {
   const none = await generateText('import "hetianxia-tsp";\nnamespace Lost;');
   assert.deepEqual(none.told, ["0: a contract has one namespace with @service, this one has 0"]);

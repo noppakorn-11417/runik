@@ -4,6 +4,7 @@ package hetianxia
 import "base:runtime"
 import "core:fmt"
 import "core:reflect"
+import "core:slice"
 import "core:strings"
 
 // What a contract has to be, checked once when the app opens.
@@ -25,9 +26,9 @@ complain :: proc(app: ^App, loc: runtime.Source_Code_Location, format: string, a
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	mix_table(&app.fingerprint, name, row_type)
 	type := type_info_of(row_type)
-	for rows in app.tables {
-		if rows.name == name || rows.type == row_type {
-			complain(app, loc, "table %s: its name or row type is taken by table %s", name, rows.name)
+	for table in app.tables {
+		if table.name == name || table.type == row_type {
+			complain(app, loc, "table %s: its name or row type is taken by table %s", name, table.name)
 		}
 	}
 	if problem := not_plain(type); problem != "" {
@@ -36,14 +37,14 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 	if fields, is_struct := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct); is_struct {
 		for i in 0 ..< fields.field_count {
 			if fields.names[i] == "id" && is_id(fields.types[i]) {
-				rows := new(Rows)
-				rows^ = {
-					name  = name,
-					type  = row_type,
-					id_at = fields.offsets[i],
-					next  = 1,
+				table := new(Table)
+				table^ = {
+					number = len(app.tables),
+					name   = name,
+					type   = row_type,
+					id_at  = fields.offsets[i],
 				}
-				append(&app.tables, rows)
+				append(&app.tables, table)
 				return
 			}
 		}
@@ -56,6 +57,47 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 is_id :: proc(type: ^runtime.Type_Info) -> bool {
 	named, is_named := type.variant.(^runtime.Type_Info_Named)
 	return is_named && named.base.id == i64 && (named.name == "Id" || strings.has_suffix(named.name, "_Id"))
+}
+
+// add_index notes a promise about some fields of a table: rows are found by them, and when it is unique,
+// their value is in one row only.
+@(private)
+add_index :: proc(app: ^App, row_type: typeid, names: []string, is_unique: bool, taken: typeid, status: int, loc: runtime.Source_Code_Location) {
+	mix_fields(&app.fingerprint, "unique" if is_unique else "index", row_type, names)
+	table := table_of(app, row_type)
+	if table == nil {
+		complain(app, loc, "no table holds %v, so it cannot have an index", row_type)
+		return
+	}
+	if len(names) == 0 {
+		complain(app, loc, "table %s: an index needs a field", table.name)
+		return
+	}
+	fields := fields_of(table)
+	index := Index {
+		table  = table,
+		fields = make([]int, len(names)),
+		unique = is_unique,
+		taken  = {taken, status},
+	}
+	for name, i in names {
+		index.fields[i] = -1
+		for j in 0 ..< int(fields.field_count) {
+			if fields.names[j] == name {
+				index.fields[i] = j
+			}
+		}
+		if index.fields[i] < 0 {
+			complain(app, loc, "table %s: %v has no field %s to put in an index", table.name, row_type, name)
+			delete(index.fields)
+			return
+		}
+		#partial switch _ in runtime.type_info_base(plain_type(fields.types[index.fields[i]])).variant {
+		case ^runtime.Type_Info_Struct, ^runtime.Type_Info_Slice:
+			complain(app, loc, "table %s: %s holds more than one value, so it cannot be in an index", table.name, name)
+		}
+	}
+	append(&table.indexes, index)
 }
 
 // add_route works out what the pattern and the types imply. The emitter refuses most mistakes this finds,
@@ -87,13 +129,26 @@ add_route :: proc(app: ^App, route: Route) {
 		}
 		row := cap.types[2].variant.(^runtime.Type_Info_Array).elem
 		allowed := cap.types[3].variant.(^runtime.Type_Info_Array).elem.variant.(^runtime.Type_Info_Array).count
-		rows := rows_of(app, row.id)
-		if rows == nil {
+		table := table_of(app, row.id)
+		if table == nil {
 			complain(app, r.loc, "%s: no table holds %v", r.pattern, row.id)
 		}
 		rights := transmute(Rights)u8(allowed)
-		append(&r.grants, Grant{fields.offsets[i], rows, rights})
+		append(&r.grants, Grant{fields.offsets[i], table, rights})
 		r.writes ||= rights & {.Create, .Update, .Delete} != {}
+		r.stores = true
+	}
+	// A value that is there already ends the turn with a failure that the handler never returns. The contract
+	// has to say so where a row is added, and a reader of the generated file sees it at the route.
+	for grant in r.grants {
+		if grant.table == nil {
+			continue
+		}
+		for index in grant.table.indexes {
+			if index.taken.type != nil && .Create in grant.rights && !slice.contains(r.taken[:], index.taken.type) {
+				complain(app, r.loc, "%s: to add a row to %s can fail with %v, so the route has to name it", r.pattern, grant.table.name, index.taken.type)
+			}
+		}
 	}
 
 	for type in ([]typeid{r.input, r.data}) {
@@ -177,7 +232,7 @@ collide :: proc(a, b: Route) -> bool {
 not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
-		// Postgres has nothing that holds every u64.
+		// A database counts in 64 bits with a sign, so nothing would hold every u64.
 		if type.size <= (8 if t.signed else 4) && t.endianness == .Platform {
 			return ""
 		}
@@ -214,7 +269,6 @@ not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 }
 
 // json_name is what a field is called outside: postCode for post_code with the tag json:"postCode".
-@(private)
 json_name :: proc(t: ^runtime.Type_Info_Struct, #any_int i: int) -> string {
 	if t.tags[i] != "" {
 		if name := reflect.struct_tag_get(reflect.Struct_Tag(t.tags[i]), "json"); name != "" {

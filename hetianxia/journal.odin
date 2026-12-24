@@ -5,15 +5,19 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 
-// The journal has one line per turn and seven columns with a tab between them:
+// A story and a record have one line per turn and seven columns with a tab between them:
 //
 //	time  caller  route  input  status  response  writes
 //
 // A column with nothing in it holds "-". Nobody has to log in yet, so that is every caller. What a turn
-// wrote is JSON too, in order: [["put","notes",{"id":1,...}],["drop","notes",2]]. JSON escapes tabs and
-// newlines inside text, so splitting is safe.
+// wrote is JSON too: [["put","notes",{"id":1,...}],["drop","notes",2]]. Every row is there once, as it is
+// after the turn, in the order in which the turn first changed them. JSON escapes tabs and newlines inside
+// text, so splitting is safe.
+//
+// A story is written by somebody, and says what has to happen. A record is written by the app while
+// somebody tries it: `serve --record`. Both are played by `replay`. The rows live in the database, and the
+// file is what was asked of them.
 @(private)
 Line :: struct {
 	now:      Time,
@@ -28,11 +32,11 @@ Line :: struct {
 NOTHING :: "-"
 
 @(private)
-line_of :: proc(t: ^Turn) -> string {
+line_of :: proc(t: ^Turn, input: string) -> string {
 	now, _ := time_text(t.now)
 	response := t.out.response if t.out.response != "" else NOTHING
-	writes := t.out.writes if t.out.writes != "" else NOTHING
-	return fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, t.input, t.out.status, response, writes)
+	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
+	return fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, input, t.out.status, response, writes)
 }
 
 @(private)
@@ -55,19 +59,46 @@ read_line :: proc(text: string) -> (line: Line, problem: string) {
 	return line, fmt.aprintf("%s: %s", columns[0], problem) if problem != "" else ""
 }
 
-// write_effects needs the JSON of every row to be there already.
+// written puts what an adapter says a turn changed into the form of a line: every row once, as it is now.
 @(private)
-write_effects :: proc(effects: []Effect) -> string {
-	if len(effects) == 0 {
+written :: proc(t: ^Turn, changed: []Write) -> (writes: []Write, text: string, ok: bool) {
+	Key :: struct {
+		table: ^Table,
+		id:    Id,
+	}
+	place := make(map[Key]int, len(changed))
+	list := make([dynamic]Write, 0, len(changed))
+	for write in changed {
+		if at, known := place[{write.table, write.id}]; known {
+			list[at].row = write.row
+		} else {
+			place[{write.table, write.id}] = len(list)
+			append(&list, write)
+		}
+	}
+	for &write in list {
+		if write.row != nil {
+			if write.json, ok = to_json({write.row, write.table.type}); !ok {
+				return nil, "", false
+			}
+		}
+	}
+	return list[:], write_writes(list[:]), true
+}
+
+// write_writes needs the JSON of every row to be there already.
+@(private)
+write_writes :: proc(writes: []Write) -> string {
+	if len(writes) == 0 {
 		return ""
 	}
 	b := strings.builder_make()
-	for effect, i in effects {
+	for write, i in writes {
 		strings.write_string(&b, "[" if i == 0 else ",")
-		if effect.row != nil {
-			fmt.sbprintf(&b, `["put","%s",%s]`, effect.rows.name, effect.json)
+		if write.row != nil {
+			fmt.sbprintf(&b, `["put","%s",%s]`, write.table.name, write.json)
 		} else {
-			fmt.sbprintf(&b, `["drop","%s",%d]`, effect.rows.name, i64(effect.id))
+			fmt.sbprintf(&b, `["drop","%s",%d]`, write.table.name, i64(write.id))
 		}
 	}
 	strings.write_byte(&b, ']')
@@ -75,7 +106,7 @@ write_effects :: proc(effects: []Effect) -> string {
 }
 
 @(private)
-read_effects :: proc(app: ^App, text: string) -> (effects: []Effect, problem: string) {
+read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: string) {
 	if text == NOTHING {
 		return
 	}
@@ -92,42 +123,42 @@ read_effects :: proc(app: ^App, text: string) -> (effects: []Effect, problem: st
 		}
 		return text, true
 	}
-	read_one :: proc(app: ^App, r: ^Reader) -> (effect: Effect, ok: bool) {
+	read_one :: proc(app: ^App, r: ^Reader) -> (write: Write, ok: bool) {
 		take(r, .Open_Bracket) or_return
 		verb := take(r, .String) or_return
 		take(r, .Comma) or_return
 		name := take(r, .String) or_return
 		take(r, .Comma) or_return
-		effect.rows = rows_named(app, name)
-		if effect.rows == nil {
-			return effect, wrong(r, fmt.aprintf("no table is called %s", name))
+		write.table = table_named(app, name)
+		if write.table == nil {
+			return write, wrong(r, fmt.aprintf("no table is called %s", name))
 		}
 		switch verb {
 		case "put":
-			type := type_info_of(effect.rows.type)
-			effect.row = new_value(type)
-			read_value(r, type, effect.row) or_return
-			effect.id = (^Id)(uintptr(effect.row) + effect.rows.id_at)^
-			effect.json, _ = to_json({effect.row, type.id})
+			type := type_info_of(write.table.type)
+			write.row = new_value(type)
+			read_value(r, type, write.row) or_return
+			write.id = (^Id)(uintptr(write.row) + write.table.id_at)^
+			write.json, _ = to_json({write.row, type.id})
 		case "drop":
-			read_value(r, type_info_of(Id), &effect.id) or_return
+			read_value(r, type_info_of(Id), &write.id) or_return
 		case:
-			return effect, wrong(r, fmt.aprintf("%s is neither put nor drop", verb))
+			return write, wrong(r, fmt.aprintf("%s is neither put nor drop", verb))
 		}
 		take(r, .Close_Bracket) or_return
-		return effect, true
+		return write, true
 	}
 
 	r: Reader
 	if !start_reading(&r, text) {
 		return nil, r.problem
 	}
-	list: [dynamic]Effect
+	list: [dynamic]Write
 	take(&r, .Open_Bracket)
 	for r.problem == "" && r.tokens.curr_token.kind != .Close_Bracket {
-		effect, ok := read_one(app, &r)
+		write, ok := read_one(app, &r)
 		if ok {
-			append(&list, effect)
+			append(&list, write)
 		}
 		if r.tokens.curr_token.kind == .Comma {
 			json.advance_token(&r.tokens)
@@ -136,46 +167,32 @@ read_effects :: proc(app: ^App, text: string) -> (effects: []Effect, problem: st
 	return list[:], r.problem
 }
 
-// record adds the lines of some turns to the journal, all or none. A journal file is left as it was when
-// that fails.
+// write_record adds the line of a turn to the record. Turns there come one at a time, so the lines are in the
+// order in which they happened.
 @(private)
-record :: proc(app: ^App, turns: []Turn) -> (ok: bool) {
-	if app.database.url != "" {
-		return save_lines(app, turns)
+write_record :: proc(t: ^Turn) {
+	input, _ := to_json({t.input, request_type(t.route).id})
+	line := fmt.aprintf("%s\n", line_of(t, input))
+	if _, err := os.write(t.app.record, transmute([]byte)line); err != nil {
+		fmt.eprintln("hetianxia: the record cannot be written:", err)
 	}
-	if app.journal == nil {
-		return true
-	}
-	b := strings.builder_make()
-	for &t in turns {
-		fmt.sbprintln(&b, line_of(&t))
-	}
-
-	sync.guard(&app.journal_lock)
-	if _, err := os.write(app.journal, b.buf[:]); err != nil {
-		os.truncate(app.journal, app.journal_end)
-		return false
-	}
-	app.journal_end += i64(len(b.buf))
-	return true
 }
 
-// restore rebuilds the state from what the turns wrote and keeps the file open for new lines.
-// No handler runs, so the state does not depend on today's code.
+// restore makes the store what a record says it became, line by line. No handler runs, so the rows do not
+// depend on today's code. Then the app goes on writing to the same file.
 @(private)
 restore :: proc(app: ^App, path: string) -> (problem: string) {
 	file, err := os.open(path, {.Read, .Write, .Create, .Append}, os.Permissions_Read_All + {.Write_User})
 	if err != nil {
 		return fmt.aprintf("cannot open %s: %v", path, err)
 	}
-	app.journal = file
+	app.record = file
 	data, read_err := os.read_entire_file(file, context.allocator)
 	if read_err != nil {
 		return fmt.aprintf("cannot read %s: %v", path, read_err)
 	}
 	defer delete(data)
-
-	// A crash of the machine can cut the last line short. Its response was never sent.
+	// A crash can cut the last line short. Its answer was never sent.
 	end := strings.last_index_byte(string(data), '\n') + 1
 	if end != len(data) {
 		fmt.eprintfln("hetianxia: dropping the unfinished last line of %s", path)
@@ -183,101 +200,128 @@ restore :: proc(app: ^App, path: string) -> (problem: string) {
 			return fmt.aprintf("cannot repair %s: %v", path, truncate_err)
 		}
 	}
-	app.journal_end = i64(end)
-
+	if app.adapter == nil {
+		return ""
+	}
 	scratch: Memory
 	defer free_memory(&scratch)
 	text := string(data[:end])
 	for number := 1; text != ""; number += 1 {
 		row, _ := strings.split_lines_iterator(&text)
+		if row == "" || strings.has_prefix(row, "#") {
+			continue
+		}
 		context.allocator = allocator_of(&scratch)
 		line, line_problem := read_line(row)
-		effects: []Effect
+		writes: []Write
 		if line_problem == "" {
-			effects, line_problem = read_effects(app, line.writes)
+			writes, line_problem = read_writes(app, line.writes)
+		}
+		if line_problem == "" && len(writes) > 0 {
+			line_problem = app.adapter.trying.apply(app, writes)
 		}
 		if line_problem != "" {
 			return fmt.tprintf("%s:%d: %s", path, number, line_problem)
 		}
-		apply(app, effects)
 		free_memory(&scratch)
 	}
 	return ""
 }
 
-// Told is a line of a story or a journal: a request, and what has to come back.
+// Told is a line of a story or a record: a request, and what has to come back.
 @(private)
 Told :: struct {
 	line:     Line,
 	route:    ^Route,
-	wrote:    []Effect, // nil when the line leaves that to the handler, with a "?"
+	wrote:    []Write, // what the line says the turn wrote. nil when it leaves that to the handler, with a "?"
+	writes:   string, // the same in the words of the framework, or "?"
 	expected: string, // in the words of retell
 }
 
 @(private)
 read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
-	line: Line
-	if line, problem = read_line(text); problem != "" {
+	if told.line, problem = read_line(text); problem != "" {
 		return
 	}
-	told.line = line
-	if line.writes != "?" {
-		if told.wrote, problem = read_effects(app, line.writes); problem != "" {
+	told.writes = "?"
+	if told.line.writes != "?" {
+		if told.wrote, problem = read_writes(app, told.line.writes); problem != "" {
 			return
 		}
+		told.writes = write_writes(told.wrote)
 	}
 	for &route in app.routes {
-		if route.pattern == line.route {
+		if route.pattern == told.line.route {
 			told.route = &route
 		}
 	}
 	if told.route == nil {
-		return told, fmt.aprintf("no operation is called %s", line.route)
+		return told, fmt.aprintf("no operation is called %s", told.line.route)
 	}
-	type := told.route.data if strings.has_prefix(line.status, "2") else typeid_of(Error_Body)
-	told.expected = in_one_line(line.status, same_json(line.response, type), write_effects(told.wrote), line.writes == "?")
+	type := told.route.data if strings.has_prefix(told.line.status, "2") else typeid_of(Error_Body)
+	told.expected = in_one_line(told.line.status, same_json(told.line.response, type), told.writes)
 	return
 }
 
-// retell has the handler of a turn answer the request of a line again.
+// retell has today's handler answer the request of a line again. It comes back when the turn is over. With a
+// judge the turn keeps what it wrote only when the judge says so.
 @(private)
-retell :: proc(t: ^Turn, told: Told) -> (got: string) {
-	input, problem := from_request_json(t.route, told.line.input)
-	if problem == "" {
-		perform(t, input)
+retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := Attempt{}, judge: proc(t: ^Turn) -> bool = nil) -> (t: ^Turn, got: string) {
+	t = new(Turn)
+	t^ = {
+		app     = app,
+		route   = told.route,
+		now     = told.line.now,
+		at      = at,
+		native  = native || app.sandbox.ready == nil,
+		memory  = context.allocator,
+		ctx     = told,
+		attempt = attempt,
+		judge   = judge,
+	}
+	problem: string
+	if t.input, problem = from_request_json(told.route, told.line.input); problem == "" {
+		play(t)
 	} else {
 		t.out = refuse(400, "invalid", problem)
 	}
 	if t.out.fault != "" {
-		return t.out.fault
+		return t, t.out.fault
 	}
-	return in_one_line(fmt.aprint(t.out.status), t.out.response, t.out.writes, told.line.writes == "?")
+	return t, in_one_line(fmt.aprint(t.out.status), t.out.response, t.out.writes if told.writes != "?" else "?")
+}
+
+// as_told is the judge of a replay: what a turn wrote stays when it is what the line says.
+@(private)
+as_told :: proc(t: ^Turn) -> bool {
+	writes := (^Told)(t.ctx).writes
+	return writes == "?" || writes == t.out.writes
 }
 
 @(private = "file")
-in_one_line :: proc(status, response, writes: string, any_writes: bool) -> string {
+in_one_line :: proc(status, response, writes: string) -> string {
 	something :: proc(text: string) -> string {
 		return text if text != "" else NOTHING
 	}
-	return strings.join({status, something(response), "" if any_writes else something(writes)}, " ")
+	return strings.join({status, something(response), "" if writes == "?" else something(writes)}, " ")
 }
 
 // Turns is how often a replay saw an operation succeed, or fail in one way: "GET /notes/:id not_found".
 @(private)
 Turns :: map[string]int
 
-// replay runs today's handlers on the turns of a journal or a story, from an empty store, and prints
-// every difference. The state moves on by what the line says was written, so one difference does not
-// cause the next. A line that says "?" there leaves it to the handler.
+// replay runs today's handlers on the lines of a record or a story, in a store that is empty at first, and
+// prints every difference. The store moves on by what the line says was written: what a handler writes
+// otherwise is undone, and the rows of the line are put in its place. So one difference does not cause the
+// next. A line that says "?" there leaves it to the handler.
 @(private)
-replay :: proc(contract: proc(app: ^App), name, text: string, module: []byte = nil, seen: ^Turns = nil, journal: ^strings.Builder = nil) -> (differences: int) {
-	app: App
-	if problem := open(&app, contract, module = module); problem != "" {
-		fmt.eprintln(problem)
-		return 1
+replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = nil, journal: ^strings.Builder = nil) -> (differences: int) {
+	if app.adapter != nil {
+		if problem := app.adapter.trying.empty(app); problem != "" {
+			fmt.eprintfln("%s: the store cannot be emptied: %s", name, problem)
+			return 1
+		}
 	}
-	defer close(&app)
-
 	scratch: Memory
 	defer free_memory(&scratch)
 	rest := text
@@ -295,22 +339,14 @@ replay :: proc(contract: proc(app: ^App), name, text: string, module: []byte = n
 		defer free_memory(&scratch)
 
 		at := fmt.aprintf("%s:%d", name, number)
-		told, problem := read_told(&app, row)
+		told, problem := read_told(app, row)
 		if problem != "" {
 			fmt.eprintfln("%s: %s", at, problem)
 			return differences + 1
 		}
-
 		r := told.route
-		t := Turn {
-			app   = &app,
-			route = r,
-			now   = told.line.now,
-			at    = at,
-			input = told.line.input,
-		}
 		watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, told.line.input))
-		got := retell(&t, told)
+		t, got := retell(app, &told, at, native, judge = as_told)
 		watch("")
 		if seen != nil && t.out.fault == "" && (t.failure != nil || t.out.status < 300) {
 			key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
@@ -321,16 +357,22 @@ replay :: proc(contract: proc(app: ^App), name, text: string, module: []byte = n
 			fmt.eprintfln("%s: %s %s\n  expected  %s\n  got       %s", at, r.pattern, told.line.input, told.expected, got)
 		}
 		if journal != nil {
-			fmt.sbprintln(journal, line_of(&t))
+			fmt.sbprintln(journal, line_of(t, told.line.input))
 		}
-		apply(&app, told.wrote if told.line.writes != "?" else t.effects[:])
+		// The store goes on from what the line says, whatever the handler did.
+		if !t.kept && len(told.wrote) > 0 {
+			if problem = app.adapter.trying.apply(app, told.wrote); problem != "" {
+				fmt.eprintfln("%s: the store cannot take what this line wrote: %s", at, problem)
+				return differences + 1
+			}
+		}
 	}
 	return
 }
 
 // same_json writes JSON the way the framework does, so that a story may have spaces and any order of
 // fields. A text that does not fit the type stays as it is, and shows up as a difference.
-@(private = "file")
+@(private)
 same_json :: proc(text: string, type: typeid) -> string {
 	if text == NOTHING || type == nil {
 		return text
@@ -339,6 +381,6 @@ same_json :: proc(text: string, type: typeid) -> string {
 	if problem != "" {
 		return text
 	}
-	same, _ := to_json({value, type})
-	return same
+	same, ok := to_json({value, type})
+	return same if ok else text
 }

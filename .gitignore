@@ -1,6 +1,5 @@
 /.odin/
 /build/
-/journal.tsv
 /.env
 .DS_Store
 /node_modules/

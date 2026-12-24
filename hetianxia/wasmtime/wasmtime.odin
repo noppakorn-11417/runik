@@ -41,10 +41,27 @@ Memory :: struct {
 	private2: u32,
 }
 
+Global :: struct {
+	store_id: u64,
+	private1: u32,
+	private2: u32,
+	private3: u32,
+}
+
+// A value with its kind in front.
+Kind_And_Value :: struct {
+	kind: Value_Kind,
+	of:   struct #raw_union {
+		i32: i32,
+		_:   [4]u64,
+	},
+}
+
 Extern :: struct {
 	kind: Extern_Kind,
 	of:   struct #raw_union {
 		func:   Func,
+		global: Global,
 		memory: Memory,
 		_:      [3]u64,
 	},
@@ -52,6 +69,7 @@ Extern :: struct {
 
 Extern_Kind :: enum u8 {
 	Func   = 0,
+	Global = 1,
 	Memory = 3,
 }
 
@@ -139,6 +157,8 @@ foreign lib {
 	instance_pre_instantiate :: proc(ready: ^Instance_Pre, store: ^Context, out: ^Instance, trap: ^^Trap) -> ^Error ---
 	instance_pre_delete :: proc(ready: ^Instance_Pre) ---
 	instance_export_get :: proc(store: ^Context, instance: ^Instance, name: cstring, name_size: uint, out: ^Extern) -> bool ---
+	global_get :: proc(store: ^Context, global: ^Global, out: ^Kind_And_Value) ---
+	global_set :: proc(store: ^Context, global: ^Global, value: ^Kind_And_Value) -> ^Error ---
 
 	store_new :: proc(engine: ^Engine, data: rawptr, finalizer: rawptr) -> ^Store ---
 	store_context :: proc(store: ^Store) -> ^Context ---

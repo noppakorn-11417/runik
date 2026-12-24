@@ -36,13 +36,14 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct hetianxia.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, caps, input, data, errors } of operations) {
+  for (const { name, pattern, docs, caps, input, data, errors, taken } of operations) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
     blocks.push([
       `// ${pattern}`,
       ...comment(docs),
+      ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "hetianxia.Time" },
@@ -57,8 +58,12 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   }
   blocks.push([
     "contract :: proc(app: ^hetianxia.App) {",
-    ...tables.map(({ name, row }) => `\thetianxia.table(app, "${name}", ${row})`),
-    ...operations.map(({ pattern, name, handler }) => `\thetianxia.route(app, "${pattern}", ${name}, ${handler})`),
+    ...tables.flatMap(({ name, row, indexes, uniques }) => [
+      `\thetianxia.table(app, "${name}", ${row})`,
+      ...uniques.map(({ field, failure }) => `\thetianxia.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
+      ...indexes.map((fields) => `\thetianxia.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
+    ]),
+    ...operations.map(({ pattern, name, handler, taken }) => `\thetianxia.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""})`),
     "}",
   ]);
   blocks.push(["main :: proc() {", "\thetianxia.run(contract)", "}"]);
@@ -72,4 +77,18 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
     "}",
   ]);
   return `${blocks.map((lines) => lines.join("\n")).join("\n\n")}\n`;
+}
+
+// Writes the file that puts the adapter of the database into the program. It is all that names a database,
+// and the module of the sandbox is built without it.
+export function writeDatabase({ package: name, database }, hetianxia) {
+  return [
+    "#+build !freestanding",
+    "// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.",
+    `package ${name}`,
+    "",
+    `// The database of this app, from @database("${database}"). The handlers do not know which one it is.`,
+    `import _ "${hetianxia}/${database}"`,
+    "",
+  ].join("\n");
 }

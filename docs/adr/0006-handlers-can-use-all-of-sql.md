@@ -1,6 +1,6 @@
 # 6. An app picks its database, and its handlers can use all of its SQL
 
-Accepted on 2026-12-24. Task 2.0 of the plan. Nothing of this is in this repository yet, step 1 of [the order below](#in-which-order) comes next. This is the second version: the first one tied the whole framework to Postgres. The numbers come from trials outside this repository. In one of them a core and two adapters ran two apps, with the same handlers and the same stories on both databases. The checks that read a query before it runs, and hiding the rows of others, were tried apart from that. For Postgres that was a small Python program that talks to it as the app would. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them.
+Accepted on 2026-12-24. Task 2.0 of the plan. Step 1 of [the order below](#in-which-order) is in this repository since the same day, and [the last part](#what-came-out-different) says what is not as it was planned. Step 2 comes next. This is the second version: the first one tied the whole framework to Postgres. The numbers come from trials outside this repository. In one of them a core and two adapters ran two apps, with the same handlers and the same stories on both databases. The checks that read a query before it runs, and hiding the rows of others, were tried apart from that. For Postgres that was a small Python program that talks to it as the app would. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them.
 
 ## Why
 
@@ -385,3 +385,29 @@ Step 1 also moves to a newer Odin. Two changes of ours to its HTTP server and it
 ## Rules of the plan that should change
 
 - **"Every adapter has to be able to do all six."** Better: what it cannot do, it refuses and says so. SQLite cannot upsert into a view. A way around it is to copy the rows of the caller first, and with 100 rows that costs 0.2 ms for every request.
+
+## What came out different
+
+### Step 1
+
+- **The interface has no `can` and no `describe` yet.** Only queries need them, so they come with step 2. The same goes for the 5 seconds after which a query is stopped.
+- **A story line shows a changed row once**, as it is after the request, and not each change on the way. The triggers of Postgres see a row at the end of a statement, and another database may see it at another moment. What counts for a story is what became of the row. Three lines of our stories changed for that.
+- **The rights belong to the database and the user as well.** In Postgres all databases of a server share their roles. With names made only from the rights, a second app of another user could not open on the same server. Nobody had tried that before. The user of `DATABASE_URL` has to own the tables and may make roles. It does not have to be a superuser.
+- **Connections are made when they are needed**, 2 to 8 for each thread. All together they are at most half of what the server allows, so that the next version of an app can start next to this one. `DATABASE_CONNECTIONS` sets another number.
+- **When the program dies while stories run, its tables to try things in stay** until the next run on that database, which drops them. An adapter cannot do better: nothing of ours is running any more.
+- **`notes` does not open on a database where two notes have the same title**, because its contract now says that there are none. It names the title, and somebody has to change one of them.
+
+How fast it is now, measured as in the tables above. This time the other apps also keep titles unique, and nothing else ran on the machine, so all of them are faster than there. Requests per second, the middle one of five rounds, and of three with one client:
+
+| | This | Axum | Gin |
+|---|---|---|---|
+| One note, 64 clients | 165,800 | 136,000 | 108,600 |
+| A page of 50, 64 clients | 72,400 | 53,000 | 43,100 |
+| Making a note, 64 clients | 29,700 | 32,500 | 29,600 |
+| One note, 1 client | 12,600 | 14,400 | 12,600 |
+| A page of 50, 1 client | 9,600 | 9,100 | 8,500 |
+| Making a note, 1 client | 6,200 | 6,900 | 6,900 |
+
+It was killed six times with `kill -9` while 16 clients wrote. 24,296 changes had got their 200, and none was missing. `./fuzz` sent 1,076 requests without finding anything.
+
+Two mistakes passed every story and every test, and were only found by reading the code again. When all connections of a thread were in use, a request could get a 503 instead of waiting for one. And a connection that became free could be offered to a request that did not need it any more, while the next one in the row waited for ever. Both have a test now.

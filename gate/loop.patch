@@ -1,7 +1,7 @@
 A handler never ends.
 
 expect: stories FAILED
-shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still running after 2s
+shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still running after 5s
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin

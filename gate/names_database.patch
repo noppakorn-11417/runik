@@ -1,0 +1,16 @@
+The core of the framework names a database.
+
+expect: test FAILED
+shows: words.odin:6 names a database (postgres)
+
+--- a/hetianxia/words.odin
++++ b/hetianxia/words.odin
+@@ -2,6 +2,8 @@
+ // new word has to be accepted by a human. They are the same for every database: a word becomes a question,
+ // and the adapter of the app answers it.
+ package hetianxia
++
++// Rows come from Postgres.
+ 
+ // Id names a row. The database hands them out, counting from 1 for each table. Every table of a contract
+ // has its own type for them, so that the id of one table does not fit another.

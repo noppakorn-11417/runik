@@ -5,10 +5,10 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -37,7 +37,7 @@
- 			return {}, Title_Taken{"another note has this title"}
- 		}
- 	}
+@@ -32,7 +32,7 @@
+ 
+ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
+ 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 -	note.title = input.title
 +	note = Note{id = note.id, title = input.title}
  	hetianxia.update(&caps.notes, note)
@@ -22,7 +22,7 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
  2026-12-23T09:00:01Z	-	POST /notes	{"title":"eggs"}	200	{"id":2,"title":"eggs","body":""}	?
 -2026-12-23T09:00:02Z	-	PATCH /notes/:id	{"id":1,"title":"oat milk"}	200	{"id":1,"title":"oat milk","body":"2 bottles"}	[["put","notes",{"id":1,"title":"oat milk","body":"2 bottles"}]]
 +2026-12-23T09:00:02Z	-	PATCH /notes/:id	{"id":1,"title":"oat milk"}	200	{"id":1,"title":"oat milk","body":""}	[["put","notes",{"id":1,"title":"oat milk","body":""}]]
- 2026-12-23T09:00:03Z	-	PATCH /notes/:id	{"id":2,"title":"oat milk"}	409	{"error":"title_taken","message":"another note has this title"}	-
+ 2026-12-23T09:00:03Z	-	PATCH /notes/:id	{"id":2,"title":"oat milk"}	409	{"error":"title_taken","message":"this title is taken"}	-
  2026-12-23T09:00:04Z	-	PATCH /notes/:id	{"id":9,"title":"bread"}	404	{"error":"not_found","message":"no such note"}	-
  
  # The title it already has is not taken by another note.

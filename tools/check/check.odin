@@ -5,7 +5,8 @@
 //	compile   every handler fits its contract, also in the sandbox, and every warning is an error
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
 //	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
-//	          the sandbox. Together the stories show every way an operation can end
+//	          the sandbox. Together the stories show every way an operation can end. An app with a database
+//	          runs them on one of the same kind, which HETIANXIA_TEST_DATABASE names
 //	caught    with a mistake anywhere in a handler, some story gets another answer
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
@@ -169,12 +170,13 @@ contract :: proc() -> Step {
 	if !os.exists(TSP) {
 		return {name = NAME, status = .skipped, note = "./generate installs what it needs to read contract.tsp"}
 	}
+	os.remove("build/contract/database.gen.odin") // the emitter writes it only for an app with a database
 	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "hetianxia-tsp", "--pretty=false", "--option", fmt.aprintf("hetianxia-tsp.emitter-output-dir=%sbuild/contract", root)})
 	if exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
 	}
 	problems: [dynamic]Problem
-	for name in ([]string{"contract.gen.odin", "openapi.json"}) {
+	for name in ([]string{"contract.gen.odin", "openapi.json", "database.gen.odin"}) {
 		have, _ := os.read_entire_file(in_app(name), context.allocator)
 		want, _ := os.read_entire_file(fmt.aprintf("build/contract/%s", name), context.allocator)
 		if string(have) != string(want) {
@@ -210,11 +212,11 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hello/*.odin hello/stories/* hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
-		append(&missing, "Postgres (./serve starts it)")
+		append(&missing, "Postgres (./serve sets it up)")
 	}
 	if !has_node {
 		append(&missing, "the emitter (./generate installs it)")
@@ -236,14 +238,25 @@ test :: proc() -> Step {
 	tests := []string{ODIN, "test", "hetianxia"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/hetianxia_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/hetianxia_test_asan"}))
+	if database != "" {
+		// Every adapter has to pass the suite of hetianxia/suite. These tests run it, and add what is only
+		// about this one.
+		tests = {ODIN, "test", "hetianxia/postgres"}
+		expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/postgres_test"}))
+		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/postgres_test_asan"}))
+	}
 	if expect(&problems, module_of("hetianxia/sandbox_test")) {
 		tests = {ODIN, "test", "hetianxia/sandbox_test", with_module("hetianxia/sandbox_test")}
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
-	if expect(&problems, module_of(ALL_OF_ODIN)) && expect(&problems, program_of(ALL_OF_ODIN)) {
+	if database != "" && expect(&problems, module_of(ALL_OF_ODIN)) && expect(&problems, program_of(ALL_OF_ODIN)) {
 		found, _ := uncaught(ALL_OF_ODIN)
 		append(&problems, ..found)
+	}
+	// An app without a database has nothing of one inside.
+	if expect(&problems, module_of("hello")) && expect(&problems, program_of("hello")) {
+		expect(&problems, {program_path("hello"), "stories", "hello/stories"})
 	}
 	append(&problems, ..what_the_lint_misses())
 	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
@@ -306,7 +319,11 @@ stories :: proc() -> Step {
 	if output, exit_code := run(program_of(app)); exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output)}
 	}
-	output, exit_code := run({program_path(app), "stories", in_app("stories")})
+	env, missing := database_of(app)
+	if missing != "" {
+		return {name = NAME, status = .failed, problems = slice.clone([]Problem{{message = missing}})}
+	}
+	output, exit_code := run({program_path(app), "stories", in_app("stories")}, env)
 	if exit_code == 0 {
 		return passed(NAME)
 	}
@@ -316,7 +333,7 @@ stories :: proc() -> Step {
 caught :: proc() -> Step {
 	NAME :: "caught"
 	STAMP :: "build/caught_passed"
-	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt hetianxia/*.odin hetianxia/wasmtime/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt hetianxia/*.odin hetianxia/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
 	fingerprint := hash_of(covered)
 	last, _ := os.read_entire_file(STAMP, context.allocator)
 	if known, _, note := strings.partition(string(last), " "); known == fingerprint {
@@ -329,6 +346,21 @@ caught :: proc() -> Step {
 	}
 	_ = os.write_entire_file(STAMP, fmt.aprintf("%s %s", fingerprint, note))
 	return passed(NAME, note)
+}
+
+// database_of says where the stories of an app run: in the database that HETIANXIA_TEST_DATABASE names,
+// for an app that has one. Each run has a store of its own there.
+database_of :: proc(dir: string) -> (env: []string, missing: string) {
+	name, _ := run({program_path(dir), "database"})
+	name = strings.trim_space(name)
+	if name == "none" {
+		return slice.clone([]string{"DATABASE_URL="}), ""
+	}
+	address := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
+	if address == "" {
+		return nil, fmt.aprintf("%s keeps its rows in %s, and its stories run on one. ./serve sets up the one of compose.yaml, or name another in HETIANXIA_TEST_DATABASE", dir, name)
+	}
+	return slice.clone([]string{fmt.aprintf("DATABASE_URL=%s", address)}), ""
 }
 
 // Mistake is a line that tools/mistakes prints.
@@ -379,7 +411,11 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 		note = fmt.aprintf("without %d of %d mistakes, which the compiler refuses", len(refused), len(mistakes))
 	}
 
-	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir)})
+	env, missing := database_of(dir)
+	if missing != "" {
+		return slice.clone([]Problem{{message = missing}}), note
+	}
+	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir)}, env)
 	if exit_code != 0 {
 		return problems_in(output), note
 	}

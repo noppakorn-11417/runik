@@ -1,0 +1,5 @@
+# No two notes have one title. A second note with it is refused, and nothing of it stays.
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"milk"}	200	{"id":1,"title":"milk","body":""}	?
+2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk","body":"oat"}	409	{"error":"title_taken","message":"this title is taken"}	-
+2026-12-23T09:00:02Z	-	POST /notes	{"title":"Milk","body":"oat"}	200	{"id":2,"title":"Milk","body":"oat"}	[["put","notes",{"id":2,"title":"Milk","body":"oat"}]]
+2026-12-23T09:00:03Z	-	GET /notes	{}	200	[{"id":1,"title":"milk","body":""},{"id":2,"title":"Milk","body":"oat"}]	-

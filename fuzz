@@ -1,8 +1,8 @@
 #!/bin/sh
 # Sends requests made from openapi.json to the app, good ones and bad ones, and checks that every answer
-# is one the contract allows. The app runs its handlers in the sandbox. Then the journal of that traffic
-# is replayed natively, which has to give the same answers. Both run under AddressSanitizer, with an empty
-# store of their own.
+# is one the contract allows. The app runs its handlers in the sandbox, and records that traffic. Then the
+# record is replayed natively, which has to give the same answers. Both run under AddressSanitizer, with an
+# empty store of their own.
 #
 #   ./fuzz [app] [examples]     default notes, 200 for each operation
 #
@@ -27,6 +27,8 @@ fi
 tools/module "$app" "$work/app.wasm"
 .odin/odin build "$app" -debug -sanitize:address -define:HETIANXIA_MODULE="$work/app.wasm" -out:"$work/app"
 .odin/odin build "$app" -debug -sanitize:address -out:"$work/native"
+DATABASE_URL=$(tools/test_database)
+export DATABASE_URL
 cd "$work"
 
 # The whole list of what is known to differ from the document, and accepted.
@@ -40,7 +42,7 @@ allow-x00 = false
 unsupported_method.enabled = false
 not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 END
-env -u DATABASE_URL ./app serve $port >server.log 2>&1 &
+./app serve $port --record record.tsv >server.log 2>&1 &
 server=$!
 until curl -s -o /dev/null -m 1 "127.0.0.1:$port/"; do
 	kill -0 "$server" 2>/dev/null || { cat server.log; exit 1; }
@@ -52,7 +54,7 @@ uvx schemathesis@4.36.5 run openapi.json --url "http://127.0.0.1:$port" --max-ex
 kill -TERM "$server" # a shell without job control has its children ignore INT
 wait "$server" || { result=1; cat server.log; }
 server=
-echo "replaying $(wc -l <journal.tsv | tr -d ' ') turns"
-./native replay journal.tsv || result=1
-[ $result = 0 ] || cp journal.tsv "$root/build/fuzz_journal.tsv"
+echo "replaying $(wc -l <record.tsv | tr -d ' ') turns"
+./native replay record.tsv || result=1
+[ $result = 0 ] || cp record.tsv "$root/build/fuzz_record.tsv"
 exit $result

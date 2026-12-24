@@ -3,52 +3,87 @@ package hetianxia
 
 import "base:runtime"
 import "core:fmt"
+import "core:nbio"
 import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import "core:time"
 
 App :: struct {
-	routes:       [dynamic]Route,
-	tables:       [dynamic]^Rows,
-	problem:      string, // the first thing that is wrong with the contract
-	fingerprint:  u64, // of the contract, to compare with the one in the sandbox
-	sandbox:      Sandbox,
-	memory:       runtime.Allocator, // of all of the above and of the rows
-	writer:       sync.Mutex, // held by the one turn that may write, until its change is saved and applied
-	lock:         sync.RW_Mutex, // of the rows: shared while a handler reads, exclusive while they change
-	database:     Database, // takes the place of the journal file when it has a url
-	journal:      ^os.File, // nil keeps no journal
-	journal_end:  i64,
-	journal_lock: sync.Mutex, // turns that only read write their lines at the same time
+	routes:      [dynamic]Route,
+	tables:      [dynamic]^Table,
+	problem:     string, // the first thing that is wrong with the contract
+	fingerprint: u64, // of the contract, to compare with the one in the sandbox
+	sandbox:     Sandbox,
+	memory:      runtime.Allocator, // of all of the above
+	adapter:     ^Adapter, // nil for an app without a database
+	held:        rawptr, // what the adapter keeps for the app
+	// A store to try things in, for stories, replay and a record. Turns go one at a time there, each can be
+	// undone, and each says what it changed.
+	tries:       bool,
+	line:        sync.Mutex, // of the next two
+	busy:        bool,
+	waiting:     [dynamic]^Turn,
+	record:      ^os.File, // every request is written here in the form of a story. nil keeps no record
 }
 
 Outcome :: struct {
 	status:   int,
 	allow:    string, // for a 405: the methods this path does have
 	response: string, // JSON, empty when there is no body
-	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing
+	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
-	now:      Time, // of the turn, as in the journal
+	now:      Time, // of the turn
 }
 
-@(private)
+// Turn is one request, from the moment it has an operation until its answer may be sent. Its handler can
+// run more than once on the way: it ends where it has to wait for an answer, and starts again from its first
+// line with the answers it has. A handler always does the same with the same answers, so nobody can tell.
 Turn :: struct {
-	app:       ^App,
-	route:     ^Route,
-	now:       Time,
-	at:        string, // the line of a story or a journal this turn comes from, empty for a live one
-	input:     string, // as JSON
-	effects:   [dynamic]Effect, // in the order the handler wrote them
-	changed:   map[^Rows][dynamic]Entry, // what each table has now that it did not have before, in id order
-	next:      map[^Rows]Id, // of the next new row, for tables this turn already added to
-	looked_at: int, // how many rows a find went through
-	failure:   typeid, // what the handler failed with, nil when it succeeded
-	out:       Outcome,
-	attempt:   Attempt,
+	app:      ^App,
+	route:    ^Route,
+	now:      Time,
+	input:    rawptr, // what the client gave, as the operation takes it
+	memory:   runtime.Allocator, // of the turn. It lasts until the answer is sent
+	over:     proc(t: ^Turn), // is called when the turn has its outcome, on the thread that started it. May be nil
+	ctx:      rawptr, // of whoever started it
+	held:     rawptr, // what the adapter keeps for it
+	tries:    int, // how often it started from nothing, because another turn was in the way
+	out:      Outcome,
+	failure:  typeid, // what the operation failed with, nil when it succeeded
+	// For a store to try things in.
+	at:       string, // the line of a story or a record this turn comes from, empty for a live one
+	native:   bool, // the handler runs as a part of this program, and not in the sandbox
+	judge:    proc(t: ^Turn) -> (keep: bool), // decides whether what the handler changed stays
+	writes:   []Write, // what it changed
+	kept:     bool,
+	attempt:  Attempt,
+
+	// The rest is how it gets there.
+	thread:   int, // that started it
+	home:     ^nbio.Event_Loop, // of that thread
+	begun:    bool, // the adapter knows of it
+	phase:    enum u8 {
+		Begins,
+		Asks,
+		Ends,
+	},
+	asked:    int, // questions in this run of the handler
+	heard:    [dynamic]^Ask, // every answer so far, in the order of the questions
+	stop:     enum u8 {
+		No,
+		Waits, // for an answer, which starts the handler again
+		Again, // the whole turn starts from nothing
+		Over, // it has its outcome, whatever the handler does now
+	},
+	frames:   uintptr, // an address just above the stack frames of a handler in this program
+	blocks:   bool, // the handler cannot start again, so its thread waits inside the question
+	step:     Step, // of a question that blocks
+	has_step: bool,
+	anew:     bool, // such a handler starts from nothing, in `play`, where the thread may wait
+	is_over:  bool,
 }
 
 // Attempt is a turn of a handler that may be wrong. Only caught.odin looks at it.
@@ -60,101 +95,132 @@ Attempt :: struct {
 	passed:  ^Passed, // where to put the ones it came by, or nil
 }
 
-// open reads the contract, then loads the state from `store`: a postgres:// URL or the path of a journal
-// file. Without either the state lives in memory only. With a module, as in the bytes of a .wasm file, the
-// handlers run in the sandbox. The app keeps using context.allocator.
-open :: proc(app: ^App, contract: proc(app: ^App), store := "", module: []byte = nil) -> (problem: string) {
+// A handler that asks more questions than this fails.
+@(private)
+MOST_QUESTIONS :: 1000
+
+// A turn that lost against others this often gives up.
+@(private)
+MOST_TRIES :: 64
+
+// open reads the contract and opens the database of the app, if it has one. `address` says where that is,
+// in the words of its adapter. With a module, as in the bytes of a .wasm file, the handlers run in the
+// sandbox. The app keeps using context.allocator.
+open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte = nil) -> (problem: string) {
 	app.memory = context.allocator
 	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
+	app.waiting.allocator = context.allocator
 	contract(app)
 	if app.problem != "" {
 		return app.problem
 	}
 	when MODULE != "" {
 		if module != nil {
-			problem = open_sandbox(app, module)
+			if problem = open_sandbox(app, module); problem != "" {
+				return
+			}
 		}
 	}
 	switch {
-	case problem != "":
-		return
-	case store == "":
-		return ""
-	case is_database(store):
-		app.database.url = store
-		return connect(app)
+	case too_many_adapters:
+		return "an app has one database, and this program was built with two adapters"
+	case len(app.tables) == 0:
+		return "" // nothing to keep, so nothing is opened
+	case the_adapter == nil:
+		return `the contract has tables, and the app has no database: name one in contract.tsp, as in @database("...")`
+	case app.tries && the_adapter.trying == nil:
+		return fmt.aprintf("no story can run on %s: it cannot say which rows a turn changed, or undo one", the_adapter.name)
 	}
-	return restore(app, store)
+	app.adapter = the_adapter
+	return app.adapter.open(app, address)
 }
 
 close :: proc(app: ^App) {
 	context.allocator = app.memory
-	empty(app)
-	for rows in app.tables {
-		delete(rows.list)
-		free(rows)
+	if app.adapter != nil {
+		app.adapter.close(app)
+	}
+	for table in app.tables {
+		for index in table.indexes {
+			delete(index.fields)
+		}
+		delete(table.indexes)
+		free(table)
 	}
 	delete(app.tables)
 	for r in app.routes {
 		delete(r.failures)
+		delete(r.taken)
 		delete(r.grants)
 	}
 	delete(app.routes)
+	delete(app.waiting)
 	delete(app.problem)
 	when MODULE != "" {
 		close_sandbox(&app.sandbox)
 	}
-	os.close(app.journal)
-	disconnect(&app.database)
+	os.close(app.record)
 }
 
-// call answers one request. The outcome lives in context.allocator, which is the memory of the turn.
+// call answers one request, and comes back when the turn is over. It is how tests ask, on a thread that may
+// get an event loop. The outcome lives in context.allocator, which is the memory of the turn.
 call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Route) {
 	context.temp_allocator = context.allocator
-	asked, fits := read_request(app, method, target, body)
-	switch {
-	case !fits:
-	case asked.route.writes:
-		write_turns(app, {&asked})
-	case:
-		read_turn(app, &asked)
+	nbio.ensure_thread_event_loop()
+	input: rawptr
+	fits: bool
+	if r, input, out, fits = read_request(app, method, target, body); !fits {
+		return
 	}
-	return asked.out, asked.route
+	t := Turn {
+		app    = app,
+		route  = r,
+		now    = time_now(),
+		input  = input,
+		memory = context.allocator,
+	}
+	play(&t)
+	return t.out, r
 }
 
-// Asked is a request on its way to an answer.
-@(private)
-Asked :: struct {
-	route:  ^Route,
-	input:  rawptr,
-	memory: runtime.Allocator, // what the turn allocates from
-	out:    Outcome,
+// play starts a turn and comes back when it is over, for whoever has nothing else to do meanwhile. A handler
+// in this program waits inside its questions, and the event loop cannot wait inside one of its own callbacks.
+// So when such a handler has to start from nothing, it does that here.
+play :: proc(t: ^Turn) {
+	start(t)
+	for !t.is_over {
+		if t.anew {
+			t.anew = false
+			begin(t)
+		} else {
+			nbio.tick()
+		}
+	}
 }
 
 // read_request finds the operation for a request and puts its input together. When there is none, or the
 // input does not fit, it answers at once.
 @(private)
-read_request :: proc(app: ^App, method, target, body: string) -> (asked: Asked, fits: bool) {
-	asked.memory = context.allocator
+read_request :: proc(app: ^App, method, target, body: string) -> (route: ^Route, input: rawptr, out: Outcome, fits: bool) {
 	path, _, query := strings.partition(target, "?")
 	allow: string
-	asked.route, allow = match(app.routes[:], method, path)
-	if asked.route == nil {
+	route, allow = match(app.routes[:], method, path)
+	if route == nil {
 		if allow == "" {
-			asked.out = refuse(404, "not_found", "no such route")
+			out = refuse(404, "not_found", "no such route")
 			return
 		}
-		asked.out = refuse(405, "method_not_allowed", method)
-		asked.out.allow = allow
+		out = refuse(405, "method_not_allowed", method)
+		out.allow = allow
 		return
 	}
 	problem: string
-	if asked.input, problem = bind(asked.route, path, query, body); problem != "" {
-		asked.out = refuse(400, "invalid", problem)
+	if input, problem = bind(route, path, query, body); problem != "" {
+		out = refuse(400, "invalid", problem)
 		return
 	}
-	return asked, true
+	return route, input, {}, true
 }
 
 // match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
@@ -189,175 +255,332 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 	return
 }
 
-// read_turn performs a request that cannot change anything. Any number of them run at the same time.
-@(private)
-read_turn :: proc(app: ^App, asked: ^Asked) {
-	t := Turn {
-		app   = app,
-		route = asked.route,
-		now   = time_now(),
-	}
-	sync.shared_guard(&app.lock)
-	perform(&t, asked.input)
-	t.out.now = t.now
-	asked.out = t.out
-
-	// The line of a read goes in the journal file before a write can change what it saw. A database only
-	// gets the reads that failed: the rest would cost a trip each, and loading does not need them.
-	if (app.database.url == "" || t.out.fault != "") && !record(app, {t}) {
-		asked.out = refuse(503, "unavailable", "the journal cannot be written")
-	}
-}
-
-// Turns that wait to be saved together take no longer than this, or the first would wait for the last.
-@(private = "file")
-TOGETHER_FOR :: 5 * time.Millisecond
-@(private = "file")
-TOGETHER_BYTES :: 16 * 1024 * 1024
-
-// write_turns performs requests that may change something, one after the other, and saves them together:
-// to save takes longer than to perform, and saving many takes hardly longer than saving one. Each sees what
-// the ones before it wrote. Nobody else does, and nobody gets an answer, before all of it is saved.
+// start is where a turn sets out, on a thread that has an event loop. It comes back at once, or when a
+// handler in this program has run, and `over` is called on the same thread when the turn has its outcome.
+// HTTP, stories and replay all come through here:
 //
-// It returns how many it answered, from the first. That is not all of them when they take too long.
-@(private)
-write_turns :: proc(app: ^App, asked: []^Asked) -> (done: int) {
-	sync.guard(&app.writer)
-	return write_while_alone(app, asked)
-}
-
-@(private = "file")
-write_while_alone :: proc(app: ^App, asked: []^Asked) -> (done: int) {
-	answer_all :: proc(asked: []^Asked, message: string) -> int {
-		for one in asked {
-			context.allocator = one.memory
-			one.out = refuse(503, "unavailable", message)
-		}
-		return len(asked)
-	}
-
-	if app.database.lost {
-		if problem := connect(app); problem != "" {
-			fmt.eprintln("hetianxia: still without the database:", problem)
-			return answer_all(asked, "the database cannot be reached")
-		}
-	}
-
-	turns := make([]Turn, len(asked))
-	begun := time.tick_now()
-	bytes := 0
-	latest: ^Turn // that succeeded
-	{
-		sync.shared_guard(&app.lock)
-		for one in asked {
-			t := &turns[done]
-			done += 1
-			context.allocator, context.temp_allocator = one.memory, one.memory
-			t^ = {
-				app   = app,
-				route = one.route,
-				now   = time_now(),
-			}
-			go_on_from(t, latest)
-			perform(t, one.input)
-			t.out.now = t.now
-			if t.out.fault == "" && t.failure == nil {
-				latest = t
-			}
-			bytes += len(t.input) + len(t.out.response) + len(t.out.writes)
-			if bytes > TOGETHER_BYTES || time.tick_since(begun) > TOGETHER_FOR {
-				break
-			}
-		}
-	}
-	turns = turns[:done]
-
-	// Saving comes first: if it fails, nothing has changed yet. Readers do not wait for the database.
-	// They keep seeing the state before these turns, and no other turn can write meanwhile.
-	if app.database.url != "" {
-		switch save(app, turns, latest) {
-		case .Saved:
-		case .Lost:
-			return answer_all(asked[:done], "the database did not answer, so the change may not be saved")
-		case .Refused:
-			if done == 1 {
-				return answer_all(asked[:1], "the database refused the change")
-			}
-			// One of them is to blame. The others may have built on it, so each starts again, on its own.
-			for i in 0 ..< done {
-				write_while_alone(app, asked[i:][:1])
-			}
+//	(the rows, now, operation, input) -> (status, response, and in a store to try things in: writes)
+start :: proc(t: ^Turn) {
+	t.thread = sync.current_thread_id()
+	t.home = nbio.current_thread_event_loop()
+	if t.app.tries {
+		// One at a time, so that a record can be played again and gives the same.
+		sync.guard(&t.app.line)
+		if t.app.busy {
+			append(&t.app.waiting, t)
 			return
 		}
+		t.app.busy = true
 	}
-	sync.guard(&app.lock)
-	if app.database.url == "" && !record(app, turns) {
-		return answer_all(asked[:done], "the journal cannot be written")
-	}
-	for &t, i in turns {
-		apply(app, t.effects[:])
-		asked[i].out = t.out
-	}
-	return
+	begin(t)
 }
 
-// go_on_from lets a turn start where another one ended that is not saved yet.
-@(private = "file")
-go_on_from :: proc(t, before: ^Turn) {
-	if before == nil {
+@(private)
+begin :: proc(t: ^Turn) {
+	context.allocator, context.temp_allocator = t.memory, t.memory
+	if t.app.adapter == nil || !t.route.stores {
+		run_handler(t)
 		return
 	}
-	for rows, changed in before.changed {
-		t.changed[rows] = slice.clone_to_dynamic(changed[:])
+	t.phase, t.begun = .Begins, true
+	take_step(t, t.app.adapter.begin(t))
+}
+
+// take_step goes on with a turn after its adapter has said how a step went, at once or later.
+@(private)
+take_step :: proc(t: ^Turn, step: Step, later := false) {
+	if step == .Waits {
+		return
 	}
-	for rows, id in before.next {
-		t.next[rows] = id
+	assert(sync.current_thread_id() == t.thread, "an adapter goes on with a turn on another thread than the one that began it")
+	if t.blocks && t.phase == .Asks {
+		t.step, t.has_step = step, true // its thread is inside ask_adapter, and looks here
+		return
+	}
+	context.allocator, context.temp_allocator = t.memory, t.memory
+	switch t.phase {
+	case .Begins:
+		switch step {
+		case .Done:
+			if later && in_program(t) {
+				t.anew = true // the event loop cannot wait for it
+			} else {
+				run_handler(t)
+			}
+		case .Again:
+			again(t)
+		case .Waits:
+		case .Taken, .Refused, .Lost:
+			unavailable(t, "the database cannot be reached")
+			t.begun = false
+			finished(t)
+		}
+	case .Asks:
+		if answered(t, step) {
+			run_handler(t) // from its first line, with one answer more
+			return
+		}
+		#partial switch t.stop {
+		case .Again:
+			again(t)
+		case .Over:
+			ended(t)
+		}
+	case .Ends:
+		switch step {
+		case .Done:
+			finished(t)
+		case .Again:
+			again(t)
+		case .Taken:
+			end_taken(t, nil)
+			finished(t)
+		case .Refused, .Lost:
+			if t.kept {
+				unavailable(t, "the database did not answer, so the change may not be saved")
+			}
+			finished(t)
+		case .Waits:
+		}
 	}
 }
 
-// perform is the one seam. HTTP, tests, stories and replay all come through here:
-//
-//	(state, now, operation, input) -> (status, response, writes)
-//
-// It leaves the state alone. Everything the handler did is in the turn.
+// run_handler lets the handler run once, to its end or to a question that has to wait.
 @(private)
-perform :: proc(t: ^Turn, input: rawptr) {
-	t.input, _ = to_json({input, request_type(t.route).id})
+run_handler :: proc(t: ^Turn) {
+	t.asked, t.stop = 0, .No
+	t.failure, t.out = nil, {}
+	if t.heard.allocator.procedure == nil {
+		t.heard.allocator = t.memory
+	}
+	perform(t)
+	switch t.stop {
+	case .Waits:
+	case .Again:
+		again(t)
+	case .No, .Over:
+		ended(t)
+	}
+}
+
+// again starts a turn from nothing. Its adapter has let go of what it held for it.
+@(private)
+again :: proc(t: ^Turn) {
+	clear(&t.heard)
+	t.tries += 1
+	if t.tries > MOST_TRIES {
+		// Its adapter has nothing open for it, but hears that it gives up: it may keep a place for it among
+		// those that start again.
+		unavailable(t, "too many others change the same rows")
+		t.kept, t.phase = false, .Ends
+		take_step(t, t.app.adapter.finish(t, false))
+		return
+	}
+	if in_program(t) {
+		t.anew = true
+		return
+	}
+	begin(t)
+}
+
+// in_program says whether the handler of a turn runs as a part of this program, and not in the sandbox.
+@(private)
+in_program :: proc(t: ^Turn) -> bool {
+	return t.app.sandbox.ready == nil || t.native
+}
+
+// ended is where a turn has its outcome. What it changed is saved or undone before anybody hears of it.
+@(private)
+ended :: proc(t: ^Turn) {
+	t.out.now = t.now
+	if !t.begun {
+		finished(t)
+		return
+	}
+	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500
+	if t.app.tries {
+		if keep && t.route.writes {
+			if t.writes, t.out.writes, keep = written(t, t.app.adapter.trying.changed(t)); !keep {
+				fail(t, "a row that it wrote holds " + UNWRITABLE)
+			}
+		}
+		if keep && t.judge != nil {
+			keep = t.judge(t)
+		}
+	}
+	t.kept = keep
+	t.phase = .Ends
+	take_step(t, t.app.adapter.finish(t, keep))
+}
+
+// finished is where the turn is over for the framework too. Whoever started it hears of it last.
+@(private)
+finished :: proc(t: ^Turn) {
+	app := t.app
+	report(t)
+	if app.record != nil {
+		write_record(t)
+	}
+	next: ^Turn
+	if app.tries {
+		sync.guard(&app.line)
+		if len(app.waiting) > 0 {
+			next = app.waiting[0]
+			ordered_remove(&app.waiting, 0)
+		} else {
+			app.busy = false
+		}
+	}
+	t.is_over = true
+	if t.over != nil {
+		t.over(t) // after this the turn may be gone
+	}
+	if next == nil {
+		return
+	}
+	if next.thread == sync.current_thread_id() {
+		begin(next)
+	} else {
+		nbio.next_tick_poly(next, proc(_: ^nbio.Operation, next: ^Turn) {
+			begin(next)
+		}, l = next.home)
+	}
+}
+
+// ask_adapter gives a handler the answer to its next question: the one it got before, or a new one from
+// the adapter. Without an answer the run of the handler ends here, and t.stop says why.
+@(private)
+ask_adapter :: proc(t: ^Turn, q: Ask) -> (answer: ^Ask, goes_on: bool) {
+	if t.stop != .No {
+		return nil, false // only a handler in this program gets this far
+	}
+	n := t.asked
+	t.asked += 1
+	if n < len(t.heard) {
+		answer = t.heard[n]
+		if answer.verb != q.verb || answer.table != q.table || answer.id != q.id || answer.field != q.field {
+			fail(t, "it asked something else when it started again. A handler has to do the same every time")
+			t.stop = .Over
+			return nil, false
+		}
+		return answer, true
+	}
+	switch {
+	case !t.begun:
+		fail(t, "it asks for rows, and this app has no database")
+	case n >= MOST_QUESTIONS:
+		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
+	case q.verb == .Create || q.verb == .Update:
+		// Nothing is stored that could not be read back.
+		if _, ok := to_json({q.value, q.table.type}); !ok {
+			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, q.table.name))
+		}
+	}
+	if t.out.fault != "" {
+		t.stop = .Over
+		return nil, false
+	}
+	answer = new_clone(q, t.memory)
+	append(&t.heard, answer)
+	t.phase = .Asks
+	t.has_step = false
+	step := t.app.adapter.ask(t, answer)
+	if step == .Waits && t.blocks {
+		for !t.has_step {
+			nbio.tick()
+		}
+		step = t.step
+	}
+	return answer, answered(t, step)
+}
+
+// answered says whether the handler can go on after its last question.
+@(private)
+answered :: proc(t: ^Turn, step: Step) -> bool {
+	answer := t.heard[len(t.heard) - 1]
+	switch step {
+	case .Done:
+		return true
+	case .Waits:
+		t.stop = .Waits
+	case .Again:
+		t.stop = .Again
+	case .Taken:
+		end_taken(t, answer.taken)
+		t.stop = .Over
+	case .Refused:
+		fail(t, fmt.aprintf("%s: %s", answer.table.name, answer.problem))
+		t.stop = .Over
+	case .Lost:
+		say_lost(answer.problem)
+		unavailable(t, "the database did not answer")
+		t.stop = .Over
+	}
+	return false
+}
+
+// end_taken gives the turn the failure that the contract has for a value that is there already.
+@(private)
+end_taken :: proc(t: ^Turn, index: ^Index) {
+	if index == nil {
+		fail(t, "the database refused a value that is there already, and nothing in the contract says that it is unique")
+		return
+	}
+	field := json_name(fields_of(index.table), index.fields[0])
+	if index.taken.type == nil {
+		fail(t, fmt.aprintf("it gave two rows of %s the same %s. The contract says that it is unique, and names no failure for that: @unique(SomeFailure)", index.table.name, field))
+		return
+	}
+	if !slice.contains(t.route.taken[:], index.taken.type) {
+		fail(t, fmt.aprintf("it gave two rows of %s the same %s, and the contract does not say that it can fail with %s", index.table.name, field, code_of(index.taken.type)))
+		return
+	}
+	t.failure = index.taken.type
+	t.out = refuse(index.taken.status, code_of(index.taken.type), fmt.aprintf("this %s is taken", field))
+}
+
+// perform runs the handler once: in the sandbox, or as a part of this program when there is none.
+@(private)
+perform :: proc(t: ^Turn) {
 	when MODULE != "" {
-		if t.app.sandbox.ready != nil {
-			perform_in_sandbox(t, input)
+		if t.app.sandbox.ready != nil && !t.native {
+			perform_in_sandbox(t, t.input)
 			return
 		}
 	}
+	t.blocks = true
+	above: int
+	t.frames = uintptr(&above)
 	caps := new_value(type_info_of(t.route.caps))
 	for grant in t.route.grants {
 		Raw_Cap :: struct {
-			turn: ^Turn,
-			rows: ^Rows,
+			turn:  ^Turn,
+			table: ^Table,
 		}
 		at := uintptr(caps) + grant.at
-		if grant.rows == nil {
+		if grant.table == nil {
 			(^Time)(at)^ = t.now
 		} else {
-			(^Raw_Cap)(at)^ = {t, grant.rows}
+			(^Raw_Cap)(at)^ = {t, grant.table}
 		}
 	}
 
 	context.user_ptr = t
-	// Odin cannot recover from a failed bounds check, so without the sandbox the process still dies.
-	// The journal keeps the request that did it.
+	// Odin cannot recover from a failed bounds check, so without the sandbox the process dies. A record
+	// keeps the request that did it.
 	context.assertion_failure_proc = proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 		t := (^Turn)(context.user_ptr)
 		fail(t, fmt.aprintf("%s: %s", prefix, message))
-		if t.at == "" {
-			record(t.app, {t^})
-		} else {
+		if t.at == "" && t.app.record != nil {
+			write_record(t)
+		} else if t.at != "" {
 			fmt.eprintf("%s: ", t.at)
 		}
-		fmt.eprintfln("%s crashed on %s %s", t.route.name, t.route.pattern, t.input)
+		input, _ := to_json({t.input, request_type(t.route).id})
+		fmt.eprintfln("%s crashed on %s %s", t.route.name, t.route.pattern, input)
 		runtime.default_assertion_failure_proc(prefix, message, loc)
 	}
-	t.route.call(t, caps, input)
+	t.route.call(t, caps, t.input)
 }
 
 // finish receives the results of a handler in this program. What they point at still belongs to the turn.
@@ -372,7 +595,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 			if failure = int(reflect.get_union_variant_raw_tag(result)); failure > 0 {
 				message = (^string)(result.data)^
 			}
-		} else if data = result.data; dangles(data, type, uintptr(t)) {
+		} else if data = result.data; t.stop == .No && dangles(data, type, t.frames) {
 			fail(t, DANGLING)
 		}
 	}
@@ -386,15 +609,13 @@ DANGLING :: "the response holds a slice of the handler's own stack; build it wit
 // operation from 1, and is 0 when it succeeded.
 @(private)
 conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
-	if t.out.fault != "" {
-		clear(&t.effects) // the handler went on after a fault
-		return
+	if t.stop != .No || t.out.fault != "" {
+		return // it has its outcome, and the handler went on
 	}
 	if failure > 0 {
 		kind := t.route.failures[failure - 1]
 		t.failure = kind.type
 		t.out = refuse(kind.status, code_of(kind.type), message)
-		clear(&t.effects)
 		return
 	}
 	t.out.status = 204
@@ -406,18 +627,6 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		}
 		t.out.status = 200
 	}
-
-	for &effect in t.effects {
-		if effect.row == nil {
-			continue
-		}
-		ok: bool
-		if effect.json, ok = to_json({effect.row, effect.rows.type}); !ok {
-			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, effect.rows.name))
-			return
-		}
-	}
-	t.out.writes = write_effects(t.effects[:])
 }
 
 @(private)
@@ -427,29 +636,29 @@ UNWRITABLE :: "something that could not be read back: a number or a time that JS
 FRAMES :: 64 * 1024
 
 // dangles finds slices that point into a frame the handler has already left, such as a literal
-// `{a, b}` stored in a field. The compiler warns about most of them, not all. The Turn itself sits
+// `{a, b}` stored in a field. The compiler warns about most of them, not all. `frames` is an address
 // just above those frames, and a heap address cannot be inside them.
 @(private)
-dangles :: proc(value: rawptr, type: ^runtime.Type_Info, turn: uintptr) -> bool {
+dangles :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr) -> bool {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)
 		if elements.len == 0 {
 			return false
 		}
-		if turn - uintptr(elements.data) < FRAMES {
+		if frames - uintptr(elements.data) < FRAMES {
 			return true
 		}
 		for i in 0 ..< elements.len {
-			if dangles(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem, turn) {
+			if dangles(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem, frames) {
 				return true
 			}
 		}
 	case ^runtime.Type_Info_Union:
-		return has_value(value, type) && dangles(value, t.variants[0], turn)
+		return has_value(value, type) && dangles(value, t.variants[0], frames)
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			if dangles(rawptr(uintptr(value) + t.offsets[i]), t.types[i], turn) {
+			if dangles(rawptr(uintptr(value) + t.offsets[i]), t.types[i], frames) {
 				return true
 			}
 		}
@@ -457,13 +666,18 @@ dangles :: proc(value: rawptr, type: ^runtime.Type_Info, turn: uintptr) -> bool 
 	return false
 }
 
-// fail turns the outcome into a 500 that wrote nothing.
+// fail turns the outcome into a 500, and nothing that the turn changed stays.
 @(private)
 fail :: proc(t: ^Turn, fault: string) {
+	t.failure = nil
 	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)
-	clear(&t.effects)
-	clear(&t.changed) // a handler in this program goes on, and must not find what is gone
+}
+
+@(private)
+unavailable :: proc(t: ^Turn, message: string) {
+	t.failure = nil
+	t.out = refuse(503, "unavailable", message)
 }
 
 @(private)

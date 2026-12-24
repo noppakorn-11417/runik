@@ -6,15 +6,20 @@ using Http;
 using Hetianxia;
 
 @service(#{ title: "Refused" })
+@database("postgres")
 @useAuth(BearerAuth) //! @useAuth comes with phase 2 of the plan
 namespace Refused;
 
 model NotFound is Failure<404, "not_found">;
 
 @table("things")
-model Thing {
+@index("name", "colour")
+model Thing { //! @index: Thing has no field colour
   id: Id;
   name: string;
+  @unique(Plain) code: string; //! @unique takes a failure of the service, as in: model NameTaken is Failure<409, "name_taken">
+  @index tags: string[]; //! only one number, text, bool, enum or time can be in an index
+  @unique id2: Thing.id[]; //! only one number, text, bool, enum or time can be unique
 }
 
 // Types without an exact counterpart in Odin, JSON and Postgres.
@@ -78,7 +83,7 @@ model Fields {
   gH: string;
   g_h: string; //! two fields are called g_h in Odin
   @owner i: Thing.id; //! @owner comes with phase 2 of the plan
-  @unique(NotFound) j: string; //! @unique comes with phase 2 of the plan
+  @unique(NotFound) j: string; //! @unique belongs in a model with @table
   @secret k: string; //! @secret comes with phase 2 of the plan
 }
 

@@ -38,7 +38,7 @@ Turn :: struct {
 
 // A Cap has room for this. In here nothing looks at it: a question says which table it is about.
 @(private)
-Rows :: struct {}
+Table :: struct {}
 
 // run is called once when an instance is new, to read the contract, and then once for every turn.
 run :: proc "contextless" (contract: proc(app: ^App)) {
@@ -66,6 +66,11 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.tables, row_type)
 	mix_table(&app.fingerprint, name, row_type)
+}
+
+@(private)
+add_index :: proc(app: ^App, row_type: typeid, fields: []string, is_unique: bool, taken: typeid, status: int, loc: runtime.Source_Code_Location) {
+	mix_fields(&app.fingerprint, "unique" if is_unique else "index", row_type, fields)
 }
 
 @(private)
@@ -160,10 +165,12 @@ when MISTAKES {
 	passed: Passed
 }
 
-// ask is how a word reaches the store from in here. store.odin has the other one.
+// ask is how a word reaches the database from in here. tables.odin has the other one. When the answer is not
+// there yet, the host stops the turn here, and runs it again from the start when it is.
 @(private)
 ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	question := question
+	question.used = u64(memory.free)
 	for row_type, i in this_app.tables {
 		if row_type == Row {
 			question.table = i

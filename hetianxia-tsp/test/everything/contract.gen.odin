@@ -43,6 +43,7 @@ Order :: struct {
 Customer :: struct {
 	id:   Customer_Id,
 	name: string,
+	code: Maybe(string),
 }
 
 Numbers :: struct {
@@ -86,6 +87,7 @@ Sum :: struct {
 	value: f64,
 }
 
+Name_Taken :: distinct hetianxia.Failure(409)
 Not_Found :: distinct hetianxia.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct hetianxia.Failure(409)
@@ -192,9 +194,27 @@ Orders_Remove_Request :: struct {
 	with_customer: bool `json:"with-customer" default:"false"`,
 }
 
+// PATCH /customers/:id
+// Gives a customer another name, which no other customer may have.
+// The framework itself answers Name_Taken, when the value is there already.
+Customers_Rename :: #type proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (Customer, Customers_Rename_Error)
+Customers_Rename_Caps :: struct {
+	now:       hetianxia.Time,
+	customers: hetianxia.Cap(Customer, Customer_Id, {.Read, .Update}, Customers_Rename_Error),
+}
+Customers_Rename_Request :: struct {
+	id:   Customer_Id,
+	name: string `rule:"min=1"`,
+}
+Customers_Rename_Error :: union {Not_Found}
+
 contract :: proc(app: ^hetianxia.App) {
 	hetianxia.table(app, "orders", Order)
+	hetianxia.index(app, Order, "state", "placed_at")
+	hetianxia.index(app, Order, "placed_at")
 	hetianxia.table(app, "customers", Customer)
+	hetianxia.unique(app, Customer, "name", Name_Taken)
+	hetianxia.unique(app, Customer, "code")
 	hetianxia.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
 	hetianxia.route(app, "GET /ping", Admin_Ping, admin_ping)
 	hetianxia.route(app, "POST /orders", Orders_Create, orders_create)
@@ -203,6 +223,7 @@ contract :: proc(app: ^hetianxia.App) {
 	hetianxia.route(app, "PUT /orders/:id/lines/:lineNumber", Orders_Set_Line, orders_set_line)
 	hetianxia.route(app, "POST /orders/:id/pay", Orders_Pay, orders_pay)
 	hetianxia.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)
+	hetianxia.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
 }
 
 main :: proc() {

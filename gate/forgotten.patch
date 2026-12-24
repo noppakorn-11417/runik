@@ -1,11 +1,11 @@
 A switch forgets two values of an enum.
 
 expect: compile FAILED
-shows: notes/notes.odin:50: this switch forgets same, letters_only
+shows: notes/notes.odin:45: this switch forgets same, letters_only
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -30,12 +30,25 @@
+@@ -30,8 +30,21 @@
  	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body})
  }
  
@@ -17,17 +17,13 @@ shows: notes/notes.odin:50: this switch forgets same, letters_only
 +
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
  	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
- 	for other in hetianxia.find(&caps.notes, "title", input.title) {
- 		if other.id != note.id {
- 			return {}, Title_Taken{"another note has this title"}
- 		}
-+	}
 +	change := Change.title
 +	if strings.equal_fold(note.title, input.title) {
 +		change = .same if note.title == input.title else .letters_only
 +	}
 +	switch change {
 +	case .title:
- 	}
++	}
  	note.title = input.title
  	hetianxia.update(&caps.notes, note)
+ 	return

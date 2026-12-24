@@ -27,7 +27,6 @@ Reader :: struct {
 }
 
 // from_json reads a value of a type. Everything it returns lives in context.allocator.
-@(private)
 from_json :: proc(text: string, type: ^runtime.Type_Info) -> (value: rawptr, problem: string) {
 	r: Reader
 	value = new_value(type)
@@ -279,7 +278,7 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 			break
 		}
 		if !utf8.valid_string(text) || strings.index_byte(text, 0) >= 0 {
-			return wrong(r, "not a text that can be stored") // Postgres has no zero character
+			return wrong(r, "not a text that can be stored") // not every database can keep a zero character
 		}
 		(^string)(out)^ = text
 		return true
@@ -343,8 +342,7 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 
 // to_json writes a value. It fails on everything from_json would not read: NaN, the infinities, a time past
 // the year 9999, an enum value without a name, and a text that is not UTF-8 or has a zero in it. If one of
-// these were stored, the app could not open again.
-@(private)
+// these were stored, it could not be read back.
 to_json :: proc(value: any) -> (text: string, ok: bool) {
 	b := strings.builder_make(0, 256)
 	ok = write_json(&b, value.data, type_info_of(value.id))
@@ -415,7 +413,7 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 }
 
 // write_text copies text in runs. Letters of every script stay themselves, and so do combining marks:
-// core escapes those, which turns every Thai vowel and tone mark into \u0e48, and people read the journal.
+// core escapes those, which turns every Thai vowel and tone mark into \u0e48, and people read stories and records.
 // What nobody can see is escaped, so it shows up in a review. It writes every text, and says whether that
 // text would be read back as it is.
 @(private)
@@ -448,14 +446,12 @@ write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
 }
 
 // A Maybe(T) is the only union in plain data. Its T starts where the Maybe does.
-@(private)
 is_maybe :: proc(type: ^runtime.Type_Info) -> bool {
 	_, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union)
 	return ok
 }
 
 // plain_type is T for a Maybe(T), and any other type itself.
-@(private)
 plain_type :: proc(type: ^runtime.Type_Info) -> ^runtime.Type_Info {
 	if t, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); ok {
 		return t.variants[0]
@@ -463,13 +459,11 @@ plain_type :: proc(type: ^runtime.Type_Info) -> ^runtime.Type_Info {
 	return type
 }
 
-@(private)
 has_value :: proc(maybe: rawptr, type: ^runtime.Type_Info) -> bool {
 	return reflect.union_variant_typeid({maybe, type.id}) != nil
 }
 
 // type_text is the type as somebody would write it. Odin prints a Maybe(string) as Maybe($T=string).
-@(private)
 type_text :: proc(type: ^runtime.Type_Info) -> string {
 	#partial switch t in type.variant {
 	case ^runtime.Type_Info_Slice:

@@ -5,6 +5,7 @@ using Http;
 using Hetianxia;
 
 @service(#{ title: "Notes" })
+@database("postgres")
 namespace Notes;
 
 model NotFound is Failure<404, "not_found">;
@@ -13,7 +14,7 @@ model TitleTaken is Failure<409, "title_taken">;
 @table("notes")
 model Note {
   id: Id;
-  title: string;
+  @unique(TitleTaken) title: string;
   body: string;
 }
 
@@ -33,7 +34,7 @@ interface Notes {
 
   @post
   @creates(Note)
-  create(@minLength(1) @maxLength(80) title: string, body?: string = ""): Note;
+  create(@minLength(1) @maxLength(80) title: string, body?: string = ""): Note | TitleTaken;
 
   /** Gives a note another title. No two notes may have the same one after a rename. */
   @patch

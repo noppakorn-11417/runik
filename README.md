@@ -23,26 +23,23 @@ rename(@path id: Note.id, @minLength(1) @maxLength(80) title: string): Note | No
 ```odin
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
-	for other in hetianxia.find(&caps.notes, "title", input.title) {
-		if other.id != note.id {
-			return {}, Title_Taken{"another note has this title"}
-		}
-	}
 	note.title = input.title
 	hetianxia.update(&caps.notes, note)
 	return
 }
 ```
 
-The whole example app is in [`notes/`](notes).
+`TitleTaken` is not in the handler, because the database sees to it: the contract says `@unique(TitleTaken) title: string`, and whoever comes second gets that failure.
+
+The whole example app is in [`notes/`](notes), and [`hello/`](hello) is one without a database.
 
 ## What works
 
 - **One contract for code and documentation.** `./generate` turns `contract.tsp` into Odin and OpenAPI, and refuses anything the framework cannot keep its word on.
 - **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
-- **One request is one transaction.** When it fails, everything it wrote is undone. Requests that arrive while others are being saved are saved together, so many clients can write at once. Reading does not wait for any of that.
+- **One request is one transaction.** When it fails, everything it wrote is undone. Two requests at the same moment have the same result as one after the other, and nobody has to think about that in a handler.
 - **Handlers run in a sandbox.** One that crashes, never ends or takes too much memory only fails its own request. It can reach the tables its contract names, and nothing else: no files, no network, no clock.
-- **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
+- **Data in Postgres.** The framework makes the tables fit the contract, and each operation runs with a role that has only the rights the contract gives. `serve --record` writes down every request while you try the app, and `replay` sends them to tomorrow's code.
 - **One command, `./check`,** tests everything, including under AddressSanitizer. It also makes your handlers wrong, in one place at a time, and names every mistake that no story would notice. It gives the file and line of each problem, and points out what still needs review.
 
 ## What does not work yet
@@ -50,7 +47,8 @@ The whole example app is in [`notes/`](notes).
 - Logins and permissions of users.
 - HTTPS. Put a proxy such as Caddy in front.
 - Calling other services, background jobs, file uploads and WebSockets.
-- One app per database, and all data has to fit in memory. A request that goes through a whole table fails once the table is too big for the sandbox: 16 MB.
+- SQL of your own. Handlers read, find, create, update and drop rows. Joins, sums and searching come next. Until then a request that goes through a whole table fails once the table is too big for the sandbox: 16 MB.
+- Databases other than Postgres. SQLite is planned.
 
 ## Try it
 

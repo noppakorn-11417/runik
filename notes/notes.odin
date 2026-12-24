@@ -32,11 +32,6 @@ notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> N
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
-	for other in hetianxia.find(&caps.notes, "title", input.title) {
-		if other.id != note.id {
-			return {}, Title_Taken{"another note has this title"}
-		}
-	}
 	note.title = input.title
 	hetianxia.update(&caps.notes, note)
 	return

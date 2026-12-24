@@ -9,26 +9,8 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 
-@(private)
-Front :: struct {
-	app:      ^App,
-	lock:     sync.Mutex, // of the rest
-	arrived:  sync.Cond,
-	waiting:  [dynamic]^Job, // to be written
-	is_over:  bool,
-}
-
-// Job is a request that has to wait for its turn to write.
-@(private)
-Job :: struct {
-	asked:  Asked,
-	ctx:    ^http.Ctx,
-	loop:   ^nbio.Event_Loop, // of the thread that answers
-	memory: Memory,
-}
-
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
-// be reached.
+// be reached. Every request is a turn on the thread that brought it, and nothing there waits for anything.
 @(private)
 serve :: proc(app: ^App, port: int, opened: proc(server: ^http.Server)) -> (problem: string) {
 	front := Front {
@@ -37,20 +19,27 @@ serve :: proc(app: ^App, port: int, opened: proc(server: ^http.Server)) -> (prob
 	}
 	defer delete(front.waiting)
 	server := http.server_make({
-		port     = port,
-		handlers = {http.body_parser, http.handler(&front, answer)},
+		port         = port,
+		// A record has its lines in the order in which things happened, so one thread brings them.
+		thread_count = 1 if app.tries else 0,
+		handlers     = {http.body_parser, http.handler(&front, answer)},
 	})
 	if err := http.listen(&server); err != nil {
 		return fmt.aprintf("cannot listen on port %d: %v", port, err)
 	}
 	defer http.server_destroy(&server)
 
-	writer := thread.create_and_start_with_poly_data(&front, write_what_waits)
-	defer thread.destroy(writer) // which waits for it to end
-	defer {
-		sync.guard(&front.lock)
-		front.is_over = true
-		sync.cond_signal(&front.arrived)
+	native: ^thread.Thread
+	if app.sandbox.ready == nil && app.adapter != nil {
+		native = thread.create_and_start_with_poly_data(&front, run_native)
+	}
+	defer if native != nil {
+		{
+			sync.guard(&front.lock)
+			front.is_over = true
+			sync.cond_signal(&front.arrived)
+		}
+		thread.destroy(native) // which waits for it to end
 	}
 	opened(&server)
 	if err := http.serve(&server); err != nil {
@@ -60,11 +49,30 @@ serve :: proc(app: ^App, port: int, opened: proc(server: ^http.Server)) -> (prob
 }
 
 @(private)
+Front :: struct {
+	app:     ^App,
+	lock:    sync.Mutex, // of the rest
+	arrived: sync.Cond,
+	waiting: [dynamic]^Job, // for run_native
+	is_over: bool,
+}
+
+// Job is a turn whose handler runs in this program, on the thread of run_native.
+@(private)
+Job :: struct {
+	turn:   Turn,
+	ctx:    ^http.Ctx,
+	loop:   ^nbio.Event_Loop, // of the thread that answers
+	memory: Memory,
+}
+
+@(private)
 answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	// The server frees this memory once the response is sent, which is exactly how long a turn lives.
 	context.allocator = context.temp_allocator
 
 	front := (^Front)(data)
+	app := front.app
 	body, ok := http.body_parser_collect(ctx)
 	if !ok {
 		send(ctx, refuse(400, "invalid", "the body cannot be read"))
@@ -72,41 +80,52 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	}
 	// The server leaves out the body of the answer to a HEAD itself.
 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
-	asked, fits := read_request(front.app, method, ctx.req.line.target, string(body))
-	if !fits || !asked.route.writes {
-		if fits {
-			read_turn(front.app, &asked)
-			report(asked)
-		}
-		send(ctx, asked.out)
+	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body))
+	if !fits {
+		send(ctx, out)
 		return
 	}
-
-	// This thread also carries the connections of other clients, so it must not wait for its turn to write.
-	job := http.context_add(ctx, Job{asked = asked, ctx = ctx, loop = nbio.current_thread_event_loop()})
+	turn := Turn {
+		app    = app,
+		route  = route,
+		now    = time_now(),
+		input  = input,
+		memory = context.allocator,
+		ctx    = ctx,
+		over = proc(t: ^Turn) {
+			ctx := (^http.Ctx)(t.ctx)
+			context.temp_allocator = http.temp_allocator(ctx)
+			send(ctx, t.out)
+		},
+	}
+	if app.sandbox.ready != nil || !route.stores || app.adapter == nil {
+		start(http.context_add(ctx, turn))
+		return
+	}
+	// This thread also carries the connections of other clients, so it must not wait inside a handler.
+	job := http.context_add(ctx, Job{turn = turn, ctx = ctx, loop = nbio.current_thread_event_loop()})
 	sync.guard(&front.lock)
 	append(&front.waiting, job)
 	sync.cond_signal(&front.arrived)
 }
 
-// write_what_waits is a thread of its own, because one turn writes at a time. While it saves, more requests
-// arrive, and those are saved together the next time. A request that comes alone does not wait for others.
+// run_native is a thread of its own for handlers that run in this program. Such a handler waits for each
+// answer inside its question, and the thread of the server has other clients to look after meanwhile. The
+// turns go one after the other: this is for finding mistakes, not for speed.
 //
-// A turn does not use the memory of its request. The server keeps that for the next request on the same
-// thread, and this is another thread: what it added would never be used again, and pile up with every write.
+// A turn does not use the memory of its request. The server keeps that for the next request on its own
+// thread, and what this thread added would never be used again.
 @(private)
-write_what_waits :: proc(front: ^Front) {
-	// This list and front.waiting change places every time. Both are made up front, because a request adds to
-	// them, and a list without an allocator would take the memory of that request.
+run_native :: proc(front: ^Front) {
+	if err := nbio.acquire_thread_event_loop(); err != nil {
+		fmt.eprintln("hetianxia: the thread for handlers in this program gets no event loop:", err)
+		return
+	}
+	defer nbio.release_thread_event_loop()
 	jobs := make([dynamic]^Job)
-	asked := make([dynamic]^Asked)
-	scratch: Memory
 	defer delete(jobs)
-	defer delete(asked)
-	defer free_memory(&scratch)
 	for {
 		clear(&jobs)
-		clear(&asked)
 		{
 			sync.guard(&front.lock)
 			for len(front.waiting) == 0 {
@@ -119,46 +138,36 @@ write_what_waits :: proc(front: ^Front) {
 		}
 		for job in jobs {
 			job.memory.arena.minimum_block_size = 16 * mem.Kilobyte
-			job.asked.memory = allocator_of(&job.memory)
-			append(&asked, &job.asked)
-		}
-		for answered := 0; answered < len(jobs); {
-			done: int
-			{
-				context.allocator = allocator_of(&scratch)
-				done = write_turns(front.app, asked[answered:])
-				empty_memory(&scratch)
-			}
-			for job in jobs[answered:][:done] {
-				report(job.asked)
-				nbio.next_tick_poly(job, proc(_: ^nbio.Operation, job: ^Job) {
-					context.temp_allocator = http.temp_allocator(job.ctx)
-					// The copy is made here, on the thread of the server, for the same reason.
-					out := Outcome {
-						status   = job.asked.out.status,
-						response = strings.clone(job.asked.out.response, context.temp_allocator),
-					}
-					free_memory(&job.memory)
-					send(job.ctx, out)
-				}, l = job.loop)
-			}
-			answered += done
+			job.turn.memory = allocator_of(&job.memory)
+			play(&job.turn)
+			nbio.next_tick_poly(job, proc(_: ^nbio.Operation, job: ^Job) {
+				context.temp_allocator = http.temp_allocator(job.ctx)
+				// The copy is made here, on the thread of the server, for the same reason.
+				out := Outcome {
+					status   = job.turn.out.status,
+					response = strings.clone(job.turn.out.response, context.temp_allocator),
+				}
+				free_memory(&job.memory)
+				send(job.ctx, out)
+			}, l = job.loop)
 		}
 	}
 }
 
 @(private)
-report :: proc(asked: Asked) {
-	switch out := asked.out; {
+report :: proc(t: ^Turn) {
+	switch out := t.out; {
 	case out.fault != "":
-		// The client only learns that the handler failed. Whoever runs the app gets the reason, and the
-		// line of the journal with this time has the request.
-		now, _ := time_text(out.now)
-		fmt.eprintfln("hetianxia: %s %s: %s", now, asked.route.pattern, out.fault)
-	case out.strain > 50 && !sync.atomic_exchange(&asked.route.strained, true):
+		// The client only learns that the handler failed. Whoever runs the app gets the reason, and a record
+		// has the request.
+		if t.at == "" {
+			now, _ := time_text(t.now)
+			fmt.eprintfln("hetianxia: %s %s: %s", now, t.route.pattern, out.fault)
+		}
+	case out.strain > 50 && !sync.atomic_exchange(&t.route.strained, true):
 		// Tests have little data, and tables grow. Somebody should know before it starts to fail.
-		now, _ := time_text(out.now)
-		fmt.eprintfln("hetianxia: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should ask for less at once", now, asked.route.pattern, out.strain)
+		now, _ := time_text(t.now)
+		fmt.eprintfln("hetianxia: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should ask for less at once", now, t.route.pattern, out.strain)
 	}
 }
 

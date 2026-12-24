@@ -1,11 +1,11 @@
 A handler looks for a note with an id that is not one of a note.
 
 expect: compile FAILED
-shows: notes/notes.odin:46: the type of this id is Id, and it has to be Note_Id
+shows: notes/notes.odin:41: the type of this id is Id, and it has to be Note_Id
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -43,5 +43,5 @@
+@@ -38,5 +38,5 @@
  }
  
  notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request) {

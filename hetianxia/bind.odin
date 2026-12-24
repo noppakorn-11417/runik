@@ -25,7 +25,7 @@ bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: s
 	return nil, reader.problem
 }
 
-// from_request_json reads an input that a journal or a story has as one JSON object.
+// from_request_json reads an input that a story or a record has as one JSON object.
 @(private)
 from_request_json :: proc(r: ^Route, text: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)

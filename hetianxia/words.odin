@@ -1,8 +1,9 @@
 // Every public name in this file is a word a handler may use. ./check lists them in vocabulary.txt, so a
-// new word has to be accepted by a human.
+// new word has to be accepted by a human. They are the same for every database: a word becomes a question,
+// and the adapter of the app answers it.
 package hetianxia
 
-// Id names a row. The framework hands them out, counting from 1 for each table. Every table of a contract
+// Id names a row. The database hands them out, counting from 1 for each table. Every table of a contract
 // has its own type for them, so that the id of one table does not fit another.
 Id :: distinct i64
 
@@ -33,7 +34,8 @@ find :: proc {
 // create adds a row and returns it with its id. The id in the row it is given does not matter.
 create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: Row) -> Row where (.Create in Allowed) {
 	row := row
-	return ask(cap, {verb = .Create, value = address_of(&row)})[0]
+	made := ask(cap, {verb = .Create, value = address_of(&row)})
+	return made[0] if len(made) > 0 else row // none when the turn is over already, which only a handler in the program gets to see
 }
 
 // update replaces the row with the same id, which has to be there.

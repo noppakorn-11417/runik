@@ -3,8 +3,8 @@ package hetianxia
 import "base:intrinsics"
 import "base:runtime"
 
-// Question is what a word asks of the store. From the sandbox it arrives as the bytes the handler wrote, so
-// its layout is the same on both sides. That is why it holds addresses as numbers: a pointer is 4 bytes
+// Question is what a word asks of the database. From the sandbox it arrives as the bytes the handler wrote,
+// so its layout is the same on both sides. That is why it holds addresses as numbers: a pointer is 4 bytes
 // wide there.
 @(private)
 Question :: struct {
@@ -15,9 +15,9 @@ Question :: struct {
 	limit:  int, // of rows. In a description, where the data of the module begins
 	newest: bool,
 	value:  u64, // address of the row to write, or of what the field has to equal
+	used:   u64, // the end of the memory that was handed out, in case the turn ends here
 }
 
-@(private)
 Verb :: enum {
 	Read,
 	Find,
@@ -35,7 +35,6 @@ Verb :: enum {
 	Passed,
 }
 
-@(private)
 EVERY_ROW :: -1
 
 // MISTAKES is for ./check, which tries the stories on handlers that are wrong: see caught.odin. The program
@@ -108,6 +107,16 @@ mix_route :: proc(fingerprint: ^u64, r: ^Route) {
 	for kind in r.failures {
 		mix(fingerprint, kind.status)
 		mix_text(fingerprint, type_info_of(kind.type).variant.(^runtime.Type_Info_Named).name)
+	}
+}
+
+// mix_fields covers a promise about some fields of a table, such as an index.
+@(private)
+mix_fields :: proc(fingerprint: ^u64, word: string, row_type: typeid, fields: []string) {
+	mix_text(fingerprint, word)
+	mix_type(fingerprint, type_info_of(row_type))
+	for field in fields {
+		mix_text(fingerprint, field)
 	}
 }
 

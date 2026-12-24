@@ -7,6 +7,7 @@ using Hetianxia;
 
 /** A shop with one of everything. */
 @service(#{ title: "Everything" })
+@database("postgres")
 namespace Everything;
 
 /** Where an order is. */
@@ -30,6 +31,7 @@ model OrderLine {
 }
 
 @table("orders")
+@index("state", "placedAt")
 model Order {
   id: Id;
   state: OrderState;
@@ -38,7 +40,7 @@ model Order {
    * When it was placed.
    * The client does not choose this.
    */
-  placedAt: utcDateTime;
+  @index placedAt: utcDateTime;
   paidAt?: utcDateTime;
   @minItems(1) @maxItems(20) lines: OrderLine[];
   @minValue(0) total: Money;
@@ -51,7 +53,8 @@ model Order {
 @table("customers")
 model Customer {
   id: Id;
-  name: string;
+  @unique(NameTaken) name: string;
+  @unique code?: string;
 }
 
 model Numbers {
@@ -88,6 +91,8 @@ model NotFound is Failure<404, "not_found">;
 
 /** The order was paid already. */
 model AlreadyPaid is Failure<409, "already_paid">;
+
+model NameTaken is Failure<409, "name_taken">;
 
 @route("/orders")
 interface Orders {
@@ -129,6 +134,16 @@ interface Orders {
   @reads(Order)
   @deletes(Order, Customer)
   remove(@path id: Order.id, @query("with-customer") withCustomer?: boolean = false): void;
+}
+
+@route("/customers")
+interface Customers {
+  /** Gives a customer another name, which no other customer may have. */
+  @route("/{id}")
+  @patch
+  @reads(Customer)
+  @updates(Customer)
+  rename(@path id: Customer.id, @minLength(1) name: string): Customer | NotFound | NameTaken;
 }
 
 /** Works on nothing but its input. */
