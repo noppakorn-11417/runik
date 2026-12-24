@@ -21,6 +21,15 @@ for change in gate/*.patch; do
 	for shared in .odin .env node_modules; do
 		[ -e "$shared" ] && ln -s "$PWD/$shared" "$copy/$shared"
 	done
+	# The gate judges ./check and not the change it runs on. So the copy starts with everything accepted, also
+	# when a story of this change still waits for ./accept.
+	(
+		cd "$copy" || exit 1
+		build/lint words >vocabulary.txt
+		for file in notes/contract.tsp notes/contract.gen.odin notes/stories/*; do
+			echo "$(git hash-object "$file") $file"
+		done >notes/accepted.txt
+	)
 	if ! patch -s -p1 -d "$copy" <"$change"; then
 		echo "FAILED $change does not apply"
 		failed=1
