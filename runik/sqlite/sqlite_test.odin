@@ -1140,8 +1140,8 @@ the_queue_for_slow_questions_ends :: proc(t: ^testing.T) {
 		testing.expect_value(t, holder.step, runik.Step.Done)
 	}
 	waiter: runik.Turn
-	make_slow(t, &app, &waiter, q)
 	started := time.tick_now()
+	make_slow(t, &app, &waiter, q)
 	testing.expect(t, tick_until(&waiter.has_step))
 	took := time.tick_since(started)
 	testing.expect_value(t, waiter.step, runik.Step.Lost)

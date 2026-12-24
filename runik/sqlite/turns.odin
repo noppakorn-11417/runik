@@ -123,6 +123,13 @@ SLOW_THREADS :: 2
 // A question of a turn that writes holds up every other change, so it may take no longer than this.
 WRITE_LIMIT :: 1 * time.Second
 
+// write_limit is how long a turn may have the writer. A store to try things in has one turn at a time: nobody
+// waits for it there, and a busy machine is no reason for a story to fail.
+@(private = "file")
+write_limit :: proc(store: ^Store) -> time.Duration {
+	return store.app.patience if store.tries else min(WRITE_LIMIT, store.app.patience)
+}
+
 // At most so many turns wait for the writer, and so many for the threads for slow questions. One that waits
 // longer than the app is patient hears 503: see watch_queues.
 MOST_WAITING :: 4096
@@ -586,7 +593,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	conn := h.conn
 	switch {
 	case h.writes && time.tick_diff(h.until, time.tick_now()) >= 0:
-		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", min(WRITE_LIMIT, t.app.patience))
+		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
 		return .Refused
 	case h.writes:
 		conn.until = h.until
@@ -603,7 +610,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	}
 	if conn.stopped {
 		conn.stopped = false
-		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", min(WRITE_LIMIT, t.app.patience))
+		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
 		step = .Refused
 	}
 	if store.tries && h.writes {
@@ -649,7 +656,7 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	defer sync.sema_post(&store.ended)
 	if keep && time.tick_diff(h.until, time.tick_now()) >= 0 {
 		// Its handler had the writer for longer than a change may: every other change waited for it.
-		runik.say_lost(fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, min(WRITE_LIMIT, t.app.patience)))
+		runik.say_lost(fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, write_limit(store)))
 		keep = false
 	}
 	broken, most: c.int
@@ -728,7 +735,7 @@ write_what_waits :: proc(store: ^Store) {
 			}
 			h := (^Held)(t.held)
 			h.conn, h.given = conn, true
-			h.until = time.tick_add(time.tick_now(), min(WRITE_LIMIT, patience))
+			h.until = time.tick_add(time.tick_now(), write_limit(store))
 			store.last = .Open
 			go_on(t, .Done)
 			sync.sema_wait(&store.ended)
