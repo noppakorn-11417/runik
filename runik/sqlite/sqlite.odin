@@ -203,23 +203,8 @@ remove_files :: proc(path: string) {
 open_tables :: proc(store: ^Store) -> (problem: string) {
 	app := store.app
 	conn := &store.writer
-	problems := make([dynamic]string)
-	for table in app.tables {
-		if wrong := fit_table(store, table); wrong != "" {
-			append(&problems, wrong)
-		}
-	}
-	if len(problems) > 0 {
-		return strings.join(problems[:], "\n")
-	}
-	if store.tries {
-		// The ids of each table are apart: 1, 1001, 2001. So a story fails when a handler or a query takes
-		// the id of one table for the id of another.
-		for table in app.tables {
-			if problem = run(conn, "insert into sqlite_sequence (name, seq) values (?1, ?2)", table.name, i64(1000 * table.number)); problem != "" {
-				return
-			}
-		}
+	if problem = fit_tables(store); problem != "" {
+		return
 	}
 	write_words(store)
 	if problem = make_rights(store); problem != "" {
@@ -246,6 +231,38 @@ open_tables :: proc(store: ^Store) -> (problem: string) {
 		}
 	}
 	return ""
+}
+
+// fit_tables makes the tables fit the contract. It looks and changes inside one transaction that writes, so
+// another program that opens on the same file at the same moment waits, and then finds what this one made.
+@(private = "file")
+fit_tables :: proc(store: ^Store) -> (problem: string) {
+	conn := &store.writer
+	if problem = script(conn, "begin immediate"); problem != "" {
+		return fmt.aprintf("%s cannot be opened: %s", store.path, problem)
+	}
+	defer if problem != "" {
+		script(conn, "rollback")
+	}
+	problems := make([dynamic]string)
+	for table in store.app.tables {
+		if wrong := fit_table(store, table); wrong != "" {
+			append(&problems, wrong)
+		}
+	}
+	if len(problems) > 0 {
+		return strings.join(problems[:], "\n")
+	}
+	if store.tries {
+		// The ids of each table are apart: 1, 1001, 2001. So a story fails when a handler or a query takes
+		// the id of one table for the id of another.
+		for table in store.app.tables {
+			if problem = run(conn, "insert into sqlite_sequence (name, seq) values (?1, ?2)", table.name, i64(1000 * table.number)); problem != "" {
+				return
+			}
+		}
+	}
+	return script(conn, "commit")
 }
 
 // queries_of gives the queries of an app in the order of their names, the right ones first. Then the app always

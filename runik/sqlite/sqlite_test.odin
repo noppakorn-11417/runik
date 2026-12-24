@@ -349,6 +349,60 @@ unique_indexes_of_somebody_else :: proc(t: ^testing.T) {
 	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from (select name from sqlite_schema where type = 'index' and tbl_name = 'rows' order by name)"), "their_lower their_name")
 }
 
+// Two programs open on one file at the same moment, also one that is new, and both fit its tables to their
+// contract. Each looks and changes alone, so neither finds a table half made by the other.
+@(test)
+two_programs_open_together :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Shared :: struct {
+		path:     string,
+		contract: proc(app: ^runik.App),
+		started:  sync.Barrier,
+		lock:     sync.Mutex,
+		problems: [dynamic]string,
+	}
+	@(static) shared: Shared
+	More :: struct {
+		id:   runik.Id,
+		name: string,
+		note: Maybe(string),
+	}
+	contracts := [?]proc(app: ^runik.App){suite.contract, proc(app: ^runik.App) {runik.table(app, "things", More)}}
+	for contract, n in contracts {
+		for round in 0 ..< 10 {
+			shared = {
+				path     = file_for(fmt.tprintf("together_%d_%d", n, round)),
+				contract = contract,
+				problems = make([dynamic]string),
+			}
+			if n == 1 {
+				// The table is there, and both add a column.
+				testing.expect_value(t, opens(shared.path, proc(app: ^runik.App) {runik.table(app, "things", Row)}), "")
+			}
+			sync.barrier_init(&shared.started, 2)
+			programs: [2]^thread.Thread
+			for &program in programs {
+				program = thread.create_and_start(proc() {
+					app: runik.App
+					sync.barrier_wait(&shared.started)
+					problem := runik.open(&app, shared.contract, shared.path)
+					runik.close(&app)
+					sync.guard(&shared.lock)
+					append(&shared.problems, strings.clone(problem, context.allocator))
+				})
+			}
+			for program in programs {
+				thread.join(program)
+				thread.destroy(program)
+			}
+			for problem in shared.problems {
+				testing.expect_value(t, problem, "")
+			}
+			remove_files(shared.path)
+		}
+	}
+}
+
 // An app opens only on a file of SQLite, and says what to do when it is not one.
 @(test)
 what_does_not_open :: proc(t: ^testing.T) {

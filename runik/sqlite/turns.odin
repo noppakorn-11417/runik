@@ -233,7 +233,16 @@ open_conn :: proc(conn: ^Conn, store: ^Store, writes: bool) -> (problem: string)
 		// A 200 means saved: with `full` a commit comes back when the log is on the disk, and on macOS only
 		// fullfsync makes the disk write it down. A store to try things in is thrown away anyway.
 		settings := "pragma journal_mode = wal; pragma synchronous = off" if store.tries else "pragma journal_mode = wal; pragma synchronous = full; pragma fullfsync = 1; pragma checkpoint_fullfsync = 1"
-		if problem = script(conn, settings); problem != "" {
+		// Another program that changes the journal at the same moment is not waited for by SQLite itself.
+		until := time.tick_add(time.tick_now(), store.app.patience)
+		for {
+			problem = script(conn, settings)
+			if problem == "" || sq.errcode(conn.db) != .BUSY || time.tick_diff(until, time.tick_now()) >= 0 {
+				break
+			}
+			time.sleep(time.Millisecond)
+		}
+		if problem != "" {
 			return fmt.tprintf("%s cannot be opened: %s", store.path, problem)
 		}
 		if store.tries {
