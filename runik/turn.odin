@@ -78,6 +78,7 @@ Turn :: struct {
 	},
 	asked:    int, // questions in this run of the handler
 	heard:    [dynamic]^Ask, // every answer so far, in the order of the questions
+	work:     int, // of all its runs in the sandbox since the turn began, see WORK_LIMIT
 	stop:     enum u8 {
 		No,
 		Waits, // for an answer, which starts the handler again
@@ -398,6 +399,7 @@ run_handler :: proc(t: ^Turn) {
 @(private)
 again :: proc(t: ^Turn) {
 	clear(&t.heard)
+	t.work = 0 // it is not at fault that others were in the way
 	t.tries += 1
 	if t.tries > MOST_TRIES {
 		// Its adapter has nothing open for it, but hears that it gives up: it may keep a place for it among
@@ -489,8 +491,8 @@ ask_adapter :: proc(t: ^Turn, q: Ask) -> (answer: ^Ask, goes_on: bool) {
 	t.asked += 1
 	if n < len(t.heard) {
 		answer = t.heard[n]
-		if answer.verb != q.verb || answer.table != q.table || answer.id != q.id || answer.field != q.field || answer.query != q.query || !same_values(answer.values, q.values) {
-			fail(t, "it asked something else when it started again. A handler has to do the same every time")
+		if !same_question(answer^, q) {
+			fail(t, SOMETHING_ELSE)
 			t.stop = .Over
 			return nil, false
 		}
@@ -610,10 +612,36 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 	return answer, true
 }
 
+@(private = "file")
+SOMETHING_ELSE :: "it asked something else when it started again. A handler has to do the same every time"
+
 // about names a query where somebody can find it.
 @(private)
 about :: proc(query: ^Query) -> string {
 	return fmt.aprintf("queries/%s", query.name)
+}
+
+// same_question says whether a handler asks what it asked at this place before. The row that it writes and what
+// it looks for are a part of that. The type of the rows is one too: the answer is there in the first one.
+@(private)
+same_question :: proc(before, now: Ask) -> bool {
+	if before.verb != now.verb || before.row != now.row || before.table != now.table || before.id != now.id ||
+	   before.field != now.field || before.limit != now.limit || before.newest != now.newest ||
+	   before.query != now.query || before.counts != now.counts || !same_values(before.values, now.values) {
+		return false
+	}
+	#partial switch now.verb {
+	case .Create:
+		// The first one has got its id from the database since.
+		id_of :: proc(q: Ask) -> ^Id {return (^Id)(uintptr(q.value) + q.table.id_at)}
+		id_of(now)^ = id_of(before)^
+		return same(before.value, now.value, now.row)
+	case .Update:
+		return same(before.value, now.value, now.row)
+	case .Find:
+		return now.field == EVERY_ROW || same(before.value, now.value, fields_of(now.table).types[now.field])
+	}
+	return true
 }
 
 @(private)
@@ -725,6 +753,10 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 	if t.stop != .No || t.out.fault != "" {
 		return // it has its outcome, and the handler went on
 	}
+	if t.asked < len(t.heard) {
+		fail(t, SOMETHING_ELSE) // or rather nothing: what it asked before may have changed a row
+		return
+	}
 	if failure > 0 {
 		kind := t.route.failures[failure - 1]
 		t.failure = kind.type
@@ -793,6 +825,7 @@ dangles :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr) -> boo
 // fail turns the outcome into a 500, and nothing that the turn changed stays.
 @(private)
 fail :: proc(t: ^Turn, fault: string) {
+	context.allocator = t.memory // a question that is asked again is in memory that does not last as long
 	t.failure = nil
 	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)

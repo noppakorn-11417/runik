@@ -51,6 +51,7 @@ a_handler_fails_alone :: proc(t: ^testing.T) {
 		{.recurse, "go_wrong: it calls itself too many times"},
 		{.grow, "go_wrong: it needs more than 16 MB of memory, at "},
 		{.write_forever, "go_wrong: it asks more than 1000 questions"},
+		{.work_between_questions, "go_wrong: it does too much: after each answer of the database it starts again from its first line, and all its starts together take too long."},
 		{.huge_answer, "go_wrong: it writes and returns more than 16 MB"},
 		{.dangling, "go_wrong: the response holds a slice of the handler's own stack"},
 		{.no_such_row, "go_wrong: things: it updated row 999, which is not there"},
@@ -61,7 +62,7 @@ a_handler_fails_alone :: proc(t: ^testing.T) {
 	}
 	for c, i in cases {
 		testing.expect_value(t, ask(&app, .none).status, 200)
-		out := ask(&app, c.way)
+		out := ask(&app, c.way, 200 if c.way == .work_between_questions else 5)
 		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%v: %d %s", c.way, out.status, out.fault)
 		testing.expect_value(t, out.response, `{"error":"fault","message":"the handler failed"}`)
 		testing.expect_value(t, out.writes, "")
@@ -107,6 +108,29 @@ a_turn_tells_how_close_it_came :: proc(t: ^testing.T) {
 	testing.expectf(t, little.status == 200 && little.strain < 10, "%v", little)
 	testing.expectf(t, much.status == 200 && much.strain > 50 && much.strain < 80, "%v", much)
 	testing.expectf(t, loop.status == 500 && loop.strain == 100, "%v", loop)
+}
+
+// A handler starts again after each answer, and writes what it wrote before once more. Only the first time
+// stays in the memory of the turn.
+@(test)
+a_turn_keeps_what_it_writes_once :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	expect_open(t, &app)
+	defer runik.close(&app)
+	taken :: proc(app: ^runik.App, rows: int) -> (status, bytes: int) {
+		arena: runtime.Arena
+		defer runtime.arena_destroy(&arena)
+		body := fmt.tprintf(`{{"way":"write_many","number":%d}}`, rows)
+		context.allocator = runtime.arena_allocator(&arena)
+		out, _ := runik.call(app, "POST", "/wrong", body)
+		return out.status, int(arena.total_used)
+	}
+	status_of_few, few := taken(&app, 20)
+	status_of_many, many := taken(&app, 200)
+	testing.expect_value(t, status_of_few, 200)
+	testing.expect_value(t, status_of_many, 200)
+	testing.expectf(t, many < 12 * few, "20 rows take %d bytes, and 200 take %d", few, many)
 }
 
 @(test)
@@ -315,6 +339,67 @@ assemble :: proc(t: ^testing.T, text: string) -> []byte {
 	return bytes.data[:bytes.size]
 }
 
+// A handler that writes or looks for something else when it starts again is at fault, whatever it changed.
+@(test)
+a_question_stays_the_same :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	// As in a_module_is_not_trusted, with a number that the memory does not wipe: 0 in the first run, then 1.
+	// The question is at 0, with its limit at 32, newest at 40 and value at 48. A Thing is at 512, with its size
+	// at 552 and whether it has one at 560, and its last at 568.
+	MODULE :: `(module (import "runik" "ask" (func $ask (param i32) (result i64))) (import "runik" "take" (func $take (param i32)))
+		(memory (export "memory") 1) (global (export "__stack_pointer") (mut i32) (i32.const 0)) (global $n (mut i64) (i64.const 0))
+		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
+		(func $ask_for (param $verb i64) (param $value i64)
+			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
+		(func (export "turn")
+			(call $ask_for (i64.const 6) (i64.const 0)) (call $take (i32.const 128))
+			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
+				(then (call $ask_for (i64.const 10) (i64.const %d)) (return)))
+			(call $put (i32.const 24) (i64.const -1)) (call $put (i32.const 32) (i64.const 9))
+			%s
+			(global.set $n (i64.add (global.get $n) (i64.const 1)))
+			(if (i64.le_u (global.get $n) (i64.const %d)) (then (call $ask_for (i64.const %d) (i64.const 512))))
+			(call $put (i32.const 256) (i64.const 600)) (call $put (i32.const 296) (i64.const 65536))
+			(call $ask_for (i64.const 8) (i64.const 256))))`
+	print: u64
+	{
+		app: runik.App
+		expect_open(t, &app)
+		print = app.fingerprint
+		runik.close(&app)
+	}
+	FIND :: 1
+	CREATE :: 2
+	cases := []struct {
+		verb:    int,
+		changes: string,
+		starts:  int, // so many of them ask, and those after them do not
+		same:    bool,
+	} {
+		{CREATE, ``, 9, true},
+		{CREATE, `(call $put (i32.const 568) (global.get $n))`, 9, false},
+		{CREATE, `(call $put (i32.const 552) (global.get $n)) (call $put (i32.const 560) (i64.const 1))`, 9, false},
+		// The database gives the id of a new row, so what stands there does not count.
+		{CREATE, `(call $put (i32.const 512) (global.get $n))`, 9, true},
+		{CREATE, ``, 1, false},
+		{FIND, ``, 9, true},
+		{FIND, `(call $put (i32.const 32) (global.get $n))`, 9, false},
+		{FIND, `(call $put (i32.const 40) (global.get $n))`, 9, false},
+		{FIND, `(call $put (i32.const 24) (i64.const 4)) (call $put (i32.const 512) (global.get $n))`, 9, false},
+	}
+	for c in cases {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = assemble(t, fmt.aprintf(MODULE, i64(print), c.changes, c.starts, c.verb))), "")
+		out, _ := runik.call(&app, "POST", "/wrong", `{"way":"none","number":0}`)
+		if c.same {
+			testing.expectf(t, out.status == 200, "%d %s\n  gave %d %s", c.verb, c.changes, out.status, out.fault)
+		} else {
+			testing.expectf(t, strings.has_prefix(out.fault, "go_wrong: it asked something else when it started again"), "%d %s\n  gave %d %s %s", c.verb, c.changes, out.status, out.fault, out.response)
+		}
+		runik.close(&app)
+	}
+}
+
 // SQL gives the same in the sandbox as natively: every kind of value goes out, and rows come back.
 @(test)
 sql_is_the_same_in_the_sandbox :: proc(t: ^testing.T) {
@@ -385,6 +470,12 @@ sql_from_a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{"/things", sql(echo, thing, 1100, 1, 0, number, 1200), "list: it runs queries/echo.sql, and its operation has no SQL"},
 		// The first time it gives 0, and when it starts again after the answer, 1.
 		{"/sql", sql(echo, thing, 1100, 1, 0, number, 1200), "echo_sql: it asked something else when it started again"},
+		// It asks the same, and wants the rows that are there in another type: a text would point anywhere.
+		{
+			"/sql",
+			fmt.aprintf("(if (i64.eqz (global.get $n)) (then %s) (else %s))", sql(echo, number, 1100, 1, 0, number, 1300), sql(echo, transmute(i64)typeid_of(string), 1100, 1, 0, number, 1300)),
+			"echo_sql: it asked something else when it started again",
+		},
 	}
 	for c in cases {
 		app: runik.App

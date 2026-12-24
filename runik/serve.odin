@@ -168,7 +168,7 @@ report :: proc(t: ^Turn) {
 	case out.strain > 50 && !sync.atomic_exchange(&t.route.strained, true):
 		// Tests have little data, and tables grow. Somebody should know before it starts to fail.
 		now, _ := time_text(t.now)
-		fmt.eprintfln("runik: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should ask for less at once", now, t.route.pattern, out.strain)
+		fmt.eprintfln("runik: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should read fewer rows, or ask fewer questions one after the other", now, t.route.pattern, out.strain)
 	}
 }
 

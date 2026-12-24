@@ -22,6 +22,8 @@ Way :: enum {
 	recurse,
 	grow,
 	write_forever,
+	work_between_questions,
+	write_many,
 	huge_answer,
 	dangling,
 	no_such_row,
@@ -133,6 +135,25 @@ go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Th
 	case .write_forever:
 		for {
 			thing.name = "written again"
+			runik.update(&caps.things, thing)
+		}
+	case .work_between_questions:
+		// No start of this one does much. All of them together do.
+		for _ in 0 ..< input.number {
+			for i in 0 ..< 50_000 {
+				remembered ~= i * remembered + 1
+			}
+			remembered += len(runik.find(&caps.things, "name", "nobody has this name"))
+		}
+		things[0].size = f64(remembered)
+	case .write_many:
+		text := make([]byte, 20 * 1024)
+		for &c in text {
+			c = 'a'
+		}
+		thing.name = string(text)
+		for i in 0 ..< input.number {
+			thing.size = f64(i)
 			runik.update(&caps.things, thing)
 		}
 	case .huge_answer:

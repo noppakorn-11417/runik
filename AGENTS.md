@@ -67,7 +67,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - An operation that takes nothing has only `caps`.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
-- A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
+- A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. What a handler does again when it starts again counts again, and all its starts together may use 1,000 million: so ask for much at once, and calculate after the last question. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
 
 ## Queries
 

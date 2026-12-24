@@ -23,11 +23,17 @@ import "wasmtime"
 // there. Without it they run natively, which is for debugging and for AddressSanitizer.
 MODULE :: #config(RUNIK_MODULE, "")
 
-// WORK_LIMIT is what one turn may do, in instructions of the module, more or less. A loop that does not end
-// is stopped after a tenth of a second. A handler that only looks through what it read runs out of memory
-// before it runs out of this.
+// WORK_LIMIT is what a handler may do from its first line to its last, in instructions of the module, more or
+// less. A loop that does not end is stopped after a tenth of a second. A handler that only looks through what
+// it read runs out of memory before it runs out of this.
 @(private)
 WORK_LIMIT :: 200_000_000
+
+// A handler starts again after each answer that it had to wait for, and does once more what it did before. All
+// the starts of a turn together may do so many times as much as one. That is enough to ask as often as a
+// handler may, and it keeps a request from holding a processor for minutes.
+@(private = "file")
+ALL_STARTS :: 5
 
 // When an instance is thrown away, the pool wipes this much of it itself. It has the kernel replace the
 // rest, which interrupts every other core.
@@ -38,13 +44,11 @@ POOL_WIPES :: 320 * mem.Kilobyte
 @(private = "file")
 MOST_KEPT :: 1 * mem.Megabyte
 
-// What a question costs the handler, because the work for it is done here.
+// What a question costs the handler, because the work for it is done here, at every start again.
 @(private = "file")
 WORK_OF_ASKING :: 200
 @(private = "file")
-WORK_OF_WRITING :: 2000
-@(private = "file")
-BYTES_FOR_ONE_WORK :: 8
+BYTES_FOR_ONE_WORK :: 4 // of what goes in and comes out
 
 @(private)
 Sandbox :: struct {
@@ -82,6 +86,7 @@ Visit :: struct {
 	taken:   int, // bytes of rows and responses that came out
 	used:    int, // the end of the memory that was handed out
 	strain:  int, // the largest part of a limit that it used, in percent
+	is_late: bool, // the starts before this one have left it less than one may do
 	is_done: bool,
 	problem: string, // why this side stopped the handler
 	sees:    u64, // the fingerprint of the contract in the module
@@ -324,13 +329,18 @@ close_room :: proc(room: ^Room) {
 @(private = "file")
 run_module :: proc(room: ^Room) -> (problem: string) {
 	v := &room.visit
-	limit := WORK_LIMIT
-	when MISTAKES {
-		if v.turn != nil && v.turn.attempt.limit > 0 {
-			limit = v.turn.attempt.limit
+	limit, before := WORK_LIMIT, 0
+	if v.turn != nil {
+		when MISTAKES {
+			if v.turn.attempt.limit > 0 {
+				limit = v.turn.attempt.limit
+			}
 		}
+		before = v.turn.work
 	}
-	wasmtime.context_set_fuel(room.inside, u64(limit))
+	may_do := min(limit, ALL_STARTS * limit - before)
+	v.is_late = may_do < limit
+	wasmtime.context_set_fuel(room.inside, u64(may_do))
 	trap: ^wasmtime.Trap
 	error: ^wasmtime.Error
 	if v.turn == nil {
@@ -342,14 +352,15 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 	}
 	work_left: u64
 	wasmtime.context_get_fuel(room.inside, &work_left)
-	work := limit - int(work_left)
-	when MISTAKES {
-		if v.turn != nil {
+	work := may_do - int(work_left)
+	if v.turn != nil {
+		v.turn.work += work
+		when MISTAKES {
 			v.turn.attempt.work = work
 		}
 	}
 	memory_used := max(v.used, v.given, v.taken)
-	v.strain = max(work * 100 / limit, memory_used * 100 / MEMORY_LIMIT)
+	v.strain = max(work * 100 / limit, (before + work) * 100 / (ALL_STARTS * limit), memory_used * 100 / MEMORY_LIMIT)
 	problem = what_stopped(v, error, trap)
 	if problem == "" && !v.is_done {
 		problem = "it ended without an answer"
@@ -364,7 +375,7 @@ what_stopped :: proc(v: ^Visit, error: ^wasmtime.Error, trap: ^wasmtime.Trap) ->
 	case v.problem != "":
 		problem = v.problem
 	case trap != nil:
-		problem = why(trap)
+		problem = why(v, trap)
 	case error != nil:
 		return text_of(error)
 	}
@@ -378,13 +389,16 @@ what_stopped :: proc(v: ^Visit, error: ^wasmtime.Error, trap: ^wasmtime.Trap) ->
 }
 
 @(private = "file")
-why :: proc(trap: ^wasmtime.Trap) -> string {
+why :: proc(v: ^Visit, trap: ^wasmtime.Trap) -> string {
 	what: string
 	code: wasmtime.Trap_Code
 	has_code := wasmtime.trap_code(trap, &code)
 	#partial switch code {
 	case .Out_Of_Fuel:
 		what = "it does too much: a loop in it does not end, or it goes through far too many rows"
+		if v.is_late {
+			what = "it does too much: after each answer of the database it starts again from its first line, and all its starts together take too long. Ask for more at once, or do the work after the last question"
+		}
 	case .Stack_Overflow, .Memory_Out_Of_Bounds:
 		// Its stack is at the start of the memory, so running out of that leaves the memory.
 		what = "it calls itself too many times"
@@ -435,12 +449,15 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 	v.answer = {}
 	memory := memory_of(v, inside)
 	question: Question
+	taken := v.taken
 	if copy_out(v, memory, u64(u32(values[0].i32)), type_info_of(Question), &question, 0) {
-		v.taken -= size_of(Question)
-		// A question to the database and its answer have to last as long as the turn, because the handler may
-		// start again and get the answer once more. So does a response. The rest is over with the next
-		// question. If it stayed, a loop that only asks would fill the memory of this side.
-		lasts := question.verb <= .Query || question.verb == .Finish
+		v.taken = taken
+		is_new := question.verb <= .Query && v.turn != nil && v.turn.asked >= len(v.turn.heard)
+		// A new question to the database and its answer have to last as long as the turn, because the handler may
+		// start again and get the answer once more. So does a response. The rest is over with the next question.
+		// If it stayed, a loop that only asks would fill the memory of this side, and one that writes would leave
+		// every row there again at every start.
+		lasts := is_new || question.verb == .Finish
 		if !lasts {
 			empty_memory(&v.scratch)
 		}
@@ -451,11 +468,7 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 		return wasmtime.trap_new("", 0)
 	}
 
-	work := u64(WORK_OF_ASKING + v.answer.size / BYTES_FOR_ONE_WORK)
-	#partial switch question.verb {
-	case .Create, .Update, .Drop, .Query:
-		work += WORK_OF_WRITING
-	}
+	work := u64(WORK_OF_ASKING + (v.answer.size + v.taken - taken) / BYTES_FOR_ONE_WORK)
 	left: u64
 	wasmtime.context_get_fuel(inside, &left)
 	if work > left {
