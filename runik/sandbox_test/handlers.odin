@@ -40,6 +40,7 @@ Way :: enum {
 	litter,
 	look,
 	deep,
+	constants,
 }
 
 Refused :: distinct runik.Failure(409)
@@ -247,9 +248,20 @@ go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Th
 		log.infof("goes %d deep", input.number)
 		things[0] = thing
 		things[0].size = f64(dig_and_ask(caps, input.number))
+	case .constants:
+		// What a handler gets of a constant is a copy. It may change that, and the constant stays.
+		days := DAYS
+		days[0] = "sun"
+		slice.sort(days)
+		things[0] = thing
+		things[0].name = days[0]
+		things[0].tags = slice.clone(DAYS)
 	}
 	return things, nil
 }
+
+@(private)
+DAYS :: []string{"mon", "tue", "wed"}
 
 @(private)
 dig_and_ask :: proc(caps: ^Go_Wrong_Caps, depth: int) -> int {

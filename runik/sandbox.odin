@@ -1,6 +1,7 @@
 #+build !freestanding
 package runik
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -9,6 +10,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "wasmtime"
 
 // The sandbox runs the handlers of an app inside a WebAssembly module. A handler that crashes, never ends
@@ -45,6 +47,10 @@ POOL_WIPES :: 320 * mem.Kilobyte
 @(private = "file")
 SMALL_STACK :: 16 * mem.Kilobyte
 
+// What a turn that wrote into the constants of the module fails with.
+@(private = "file")
+WROTE_CONSTANTS :: "it writes into the constants of its module"
+
 // An instance that handed out more memory than this in a turn is thrown away.
 @(private = "file")
 MOST_KEPT :: 1 * mem.Megabyte
@@ -61,6 +67,7 @@ Sandbox :: struct {
 	ready:   ^wasmtime.Instance_Pre, // the module, compiled and linked. nil runs handlers natively
 	data_at: int, // where the data of the module begins in its memory. Below it is the stack
 	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
+	fixed:   [2]int, // the pages between these addresses hold only constants, see fixed_pages. Empty when none do
 	heap_at: int, // where the memory that a turn is given begins
 	idle:    [64]^Room, // a place for every thread
 }
@@ -76,6 +83,8 @@ Room :: struct {
 	base:   [^]byte, // of its memory, which never moves
 	stack:  wasmtime.Global, // how far its stack goes down
 	top:    int, // where its stack began in the last run: SMALL_STACK, or all of it
+	fixed:  []byte, // the part of its memory that the processor keeps read-only: the pages of constants
+	broken: bool, // something wrote there all the same, see on_fault
 }
 
 // Visit is one turn in a room, from its first question to its last.
@@ -142,7 +151,11 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 	wasmtime.config_memory_reservation_set(config, 4 * mem.Gigabyte)
 	wasmtime.config_memory_guard_size_set(config, 32 * mem.Megabyte)
 	wasmtime.pooling_allocation_strategy_set(config, pool)
+	// A write into the constants of a room has to come to on_fault before wasmtime. On macOS wasmtime would take
+	// it through a Mach port of its own, and never ask.
+	wasmtime.config_macos_use_mach_ports_set(config, false)
 	s.engine = wasmtime.engine_new_with_config(config)
+	sync.once_do(&faults.once, take_faults) // after wasmtime, which takes them when it makes an engine
 
 	module: ^wasmtime.Module
 	if error := wasmtime.module_new(s.engine, raw_data(module_bytes), len(module_bytes), &module); error != nil {
@@ -191,8 +204,183 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 		end -= 1
 	}
 	s.data = slice.clone(memory[s.data_at:end], app.memory)
+	if s.fixed = fixed_pages(module_bytes); s.fixed[0] < s.data_at || s.fixed[1] > s.heap_at {
+		s.fixed = {}
+	}
+	fix(s, room)
 	leave(s, room)
 	return ""
+}
+
+// fixed_pages finds the pages that hold only constants: those inside data segments that the compiler made for
+// constants, .rodata and .odinti (the types), as the names of the segments in the module say. wasm-ld puts the
+// zeros of .bss behind every segment that it writes out, so between two segments there is only padding. Odin
+// keeps a constant of a handler there, but what a handler gets of one is a copy: `days := DAYS` is an array on
+// its stack. So only a module that was not built from handlers can write there.
+@(private = "file")
+fixed_pages :: proc(module: []byte) -> (fixed: [2]int) {
+	Segment :: struct {
+		start, end: int,
+		name:       string,
+	}
+	at := 8 // behind the magic number and the version
+	number :: proc(module: []byte, at: ^int) -> int {
+		n, shift := 0, uint(0)
+		for at^ < len(module) && shift < 64 {
+			b := module[at^]
+			at^ += 1
+			n |= int(b & 0x7f) << shift
+			shift += 7
+			if b < 0x80 {
+				return n
+			}
+		}
+		at^ = len(module) + 1 // past the end, which ends every loop below
+		return 0
+	}
+	segments: [dynamic]Segment
+	segments.allocator = context.temp_allocator
+	names := make(map[int]string, context.temp_allocator)
+	for at < len(module) {
+		id := module[at]
+		at += 1
+		size := number(module, &at)
+		end := min(at + size, len(module))
+		switch id {
+		case 11: // data
+			for _ in 0 ..< number(module, &at) {
+				if at >= end {
+					break
+				}
+				flags := number(module, &at)
+				if flags == 2 {
+					number(module, &at) // the memory, which is always 0
+				}
+				start := -1
+				if flags != 1 {
+					// Where it goes has to be a plain number: i32.const, and then the end of the expression.
+					if at >= end || module[at] != 0x41 {
+						return
+					}
+					at += 1
+					start = int(u32(number(module, &at)))
+					if at >= end || module[at] != 0x0b {
+						return
+					}
+					at += 1
+				}
+				length := number(module, &at)
+				append(&segments, Segment{start, start + length, ""})
+				at += length
+			}
+		case 0: // custom
+			length := number(module, &at)
+			if at + length <= end && string(module[at:][:length]) == "name" {
+				at += length
+				for at < end {
+					kind := module[at]
+					at += 1
+					part_size := number(module, &at)
+					part_end := at + part_size
+					if kind == 9 { // the names of data segments
+						for _ in 0 ..< number(module, &at) {
+							index := number(module, &at)
+							name_size := number(module, &at)
+							if at + name_size <= part_end {
+								names[index] = string(module[at:][:name_size])
+							}
+							at += name_size
+						}
+					}
+					at = part_end
+				}
+			}
+		}
+		at = end
+	}
+	for &segment, i in segments {
+		segment.name = names[i]
+	}
+	slice.sort_by(segments[:], proc(a, b: Segment) -> bool {return a.start < b.start})
+	page := int(posix.sysconf(._PAGESIZE))
+	for i := 0; i < len(segments); i += 1 {
+		is_constant :: proc(s: Segment) -> bool {
+			return s.start >= 0 && (s.name == ".rodata" || strings.has_prefix(s.name, ".rodata.") || s.name == ".odinti")
+		}
+		if !is_constant(segments[i]) {
+			continue
+		}
+		start, end := segments[i].start, segments[i].end
+		for i + 1 < len(segments) && is_constant(segments[i + 1]) {
+			i += 1
+			end = segments[i].end
+		}
+		start, end = mem.align_forward_int(start, page), mem.align_backward_int(end, page)
+		if end - start > fixed[1] - fixed[0] {
+			fixed = {start, end}
+		}
+	}
+	return
+}
+
+// fix has the processor keep the pages of constants of a room read-only. Then they are not copied after a turn.
+@(private = "file")
+fix :: proc(s: ^Sandbox, room: ^Room) {
+	if s.fixed[0] < s.fixed[1] && len(room.fixed) == 0 {
+		pages := room.base[s.fixed[0]:s.fixed[1]]
+		if posix.mprotect(raw_data(pages), len(pages), {.READ}) == .OK {
+			room.fixed = pages
+		}
+	}
+}
+
+@(private = "file", thread_local)
+running: ^Room // whose handler runs on this thread, for on_fault
+
+@(private = "file")
+faults: struct {
+	once:      sync.Once,
+	page:      int,
+	segv, bus: posix.sigaction_t, // what was there before on_fault
+}
+
+// on_fault is where the processor refuses an access, before wasmtime. A write into the constants of the room
+// whose handler runs on this thread makes the page writable, and is done then. It may come from the code of the
+// module, or from a copy that wasmtime does in its own code, where a fault would end the whole program. The room
+// is marked, and the turn fails. Every other fault goes on to wasmtime, and through it to whatever came first.
+@(private = "file")
+on_fault :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, state: rawptr) {
+	at := uintptr(info.si_addr)
+	if room := running; room != nil && len(room.fixed) > 0 {
+		if start := uintptr(raw_data(room.fixed)); at >= start && at < start + uintptr(len(room.fixed)) {
+			page := at - at % uintptr(faults.page)
+			posix.mprotect(rawptr(page), uint(faults.page), {.READ, .WRITE})
+			intrinsics.volatile_store(&room.broken, true)
+			return
+		}
+	}
+	before := &faults.segv if signal == .SIGSEGV else &faults.bus
+	switch {
+	case .SIGINFO in before.sa_flags:
+		before.sa_sigaction(signal, info, state)
+	case uintptr(rawptr(before.sa_handler)) > 1: // neither the default nor ignored
+		before.sa_handler(signal)
+	case:
+		// The default: the program ends, when the access comes again.
+		posix.sigaction(signal, before, nil)
+	}
+}
+
+@(private = "file")
+take_faults :: proc() {
+	faults.page = int(posix.sysconf(._PAGESIZE))
+	ours := posix.sigaction_t {
+		sa_sigaction = on_fault,
+		sa_flags     = {.SIGINFO, .ONSTACK, .SA_NODEFER},
+	}
+	posix.sigemptyset(&ours.sa_mask)
+	posix.sigaction(.SIGSEGV, &ours, &faults.segv)
+	posix.sigaction(.SIGBUS, &ours, &faults.bus)
 }
 
 @(private)
@@ -220,7 +408,7 @@ perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
 		work := t.work
 		problem = run_turn(s, room, t, input, all_of_it)
 		strain = room.visit.strain
-		if room.visit.is_deep && !all_of_it {
+		if room.visit.is_deep && !all_of_it && !room.broken {
 			// It may have run out of the small stack. A handler that traps has kept nothing, so it runs again
 			// with all of it and with the answers it has heard, as if the first time had not been. If it does
 			// not trap that way again, every later turn of the operation starts with all of it.
@@ -273,7 +461,13 @@ run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, input: rawptr, all_of_it: b
 	if error := wasmtime.global_set(room.inside, &room.stack, &top); error != nil {
 		return text_of(error)
 	}
-	return run_module(room)
+	running = room
+	problem = run_module(room)
+	running = nil
+	if intrinsics.volatile_load(&room.broken) {
+		problem = WROTE_CONSTANTS
+	}
+	return
 }
 
 // enter finds a room that is as good as new.
@@ -289,6 +483,7 @@ enter :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 	}
 	if room, problem = make_room(s); problem == "" {
 		put_back(s, room)
+		fix(s, room)
 	}
 	return
 }
@@ -310,12 +505,19 @@ put_back :: proc(s: ^Sandbox, room: ^Room) {
 	end := s.data_at + len(s.data)
 	// Above where its stack began, the last run cannot have written: the stack grows down.
 	mem.zero(room.base, min(room.top, s.data_at))
-	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), len(s.data))
-	mem.zero(&room.base[end], max(v.used - end, 0))
+	// The constants that the processor keeps read-only are as they were. The rest of the data is copied back.
+	fixed := s.fixed if len(room.fixed) > 0 else {end, end}
+	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), min(fixed[0], end) - s.data_at)
+	if fixed[1] < end {
+		mem.copy_non_overlapping(&room.base[fixed[1]], &s.data[fixed[1] - s.data_at], end - fixed[1])
+	}
+	after := max(end, fixed[1])
+	mem.zero(&room.base[after], max(v.used - after, 0))
 	when SANITIZED {
-		// The module says itself how much it used, and where its stack is. ./check does not take its word for it.
+		// The module says itself how much it used, and where its stack is, and the processor guards the constants.
+		// ./check does not take the word of either.
 		memory := memory_of(v, room.inside)
-		assert(mem.check_zero(memory[:s.data_at]) && mem.check_zero(memory[end:]), "a turn left something in its memory for the next one")
+		assert(mem.check_zero(memory[:s.data_at]) && mem.compare(memory[s.data_at:end], s.data) == 0 && mem.check_zero(memory[end:]), "a turn left something in its memory for the next one")
 	}
 	empty_memory(&v.scratch)
 	v^ = {
@@ -362,6 +564,10 @@ make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 @(private = "file")
 close_room :: proc(room: ^Room) {
 	if room != nil {
+		// The pool wipes the memory of an instance that is closed, in its own code.
+		if len(room.fixed) > 0 {
+			posix.mprotect(raw_data(room.fixed), len(room.fixed), {.READ, .WRITE})
+		}
 		wasmtime.store_delete(room.store)
 		free_memory(&room.visit.scratch)
 		free(room, runtime.heap_allocator())
@@ -489,6 +695,10 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 	v := (^Visit)(wasmtime.context_get_data(inside))
 	context = v.outside
 
+	if intrinsics.volatile_load(&container_of(v, Room, "visit").broken) {
+		// What it asks could depend on what it wrote there.
+		return wasmtime.trap_new("", 0)
+	}
 	v.answer = {}
 	memory := memory_of(v, inside)
 	question: Question

@@ -138,6 +138,7 @@ foreign lib {
 	config_concurrency_support_set :: proc(config: ^Config, on: bool) ---
 	config_memory_reservation_set :: proc(config: ^Config, size: u64) ---
 	config_memory_guard_size_set :: proc(config: ^Config, size: u64) ---
+	config_macos_use_mach_ports_set :: proc(config: ^Config, on: bool) ---
 	pooling_allocation_config_new :: proc() -> ^Pool ---
 	pooling_allocation_config_delete :: proc(pool: ^Pool) ---
 	pooling_allocation_config_total_core_instances_set :: proc(pool: ^Pool, count: u32) ---

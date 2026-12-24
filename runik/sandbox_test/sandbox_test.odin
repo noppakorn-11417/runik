@@ -731,3 +731,71 @@ a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, ask(&endless, .deep, 20).status, 200)
 }
+
+// A handler can change what it got of a constant, because that is a copy: the constant is the same next time.
+@(test)
+a_constant_stays :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	expect_open(t, &app)
+	defer runik.close(&app)
+	for _ in 0 ..< 3 {
+		out := ask(&app, .constants)
+		testing.expectf(t, out.status == 200 && strings.contains(out.response, `"name":"sun","tags":["mon","tue","wed"]`), "%d %s %s", out.status, out.fault, out.response)
+	}
+}
+
+// The processor keeps the constants of a module read-only, so they are not copied after every turn. A module made
+// by hand writes into them all the same, with a store of its own and with the copies that wasmtime does: that turn
+// fails, and the program and the next turn go on as if it had not been.
+@(test)
+a_write_into_the_constants_does_not_stay :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	// As in a_module_is_not_trusted. Its data begins at 16384 with 16 KB of constants, all 1, so that a page of
+	// every system is among them. POST /wrong, the operation 1, writes there; every turn first looks whether they
+	// are still 1, and answers with an empty list.
+	MODULE :: `(module (import "runik" "ask" (func $ask (param i32) (result i64))) (import "runik" "take" (func $take (param i32)))
+		(memory (export "memory") 1) (global (export "__stack_pointer") (mut i32) (i32.const 0))
+		(data $.rodata (i32.const 16384) "%s")
+		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
+		(func $ask_for (param $verb i64) (param $value i64)
+			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
+		(func (export "turn")
+			(call $ask_for (i64.const 6) (i64.const 0)) (call $take (i32.const 128))
+			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
+				(then (call $put (i32.const 32) (i64.const 16384)) (call $ask_for (i64.const 10) (i64.const %d)) (return)))
+			(if (i64.ne (i64.load (i32.const %d)) (i64.const 0x0101010101010101)) (then unreachable))
+			(if (i64.eq (i64.load (i32.const 128)) (i64.const 1)) (then %s))
+			(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 296) (i64.const 65536))
+			(call $ask_for (i64.const 8) (i64.const 256))))`
+	print: u64
+	{
+		app: runik.App
+		expect_open(t, &app)
+		print = app.fingerprint
+		runik.close(&app)
+	}
+	ones := strings.repeat(`\01`, 16 * 1024)
+	writes := []struct {
+		way:  string,
+		look:  int, // what the next turn looks at
+	} {
+		{`(i32.store8 (i32.const 20000) (i32.const 2))`, 20000 - 20000 % 8},
+		{`(memory.copy (i32.const 16384) (i32.const 40000) (i32.const 16384))`, 32760},
+		{`(memory.fill (i32.const 30000) (i32.const 7) (i32.const 100))`, 30000 - 30000 % 8},
+	}
+	for write in writes {
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, ones, i64(print), write.look, write.way))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		for _ in 0 ..< 3 {
+			wrote, _ := runik.call(&app, "POST", "/wrong", `{"way":"none","number":0}`)
+			testing.expectf(t, wrote.status == 500 && wrote.fault == "go_wrong: it writes into the constants of its module", "%s\n  gave %d %s", write.way, wrote.status, wrote.fault)
+			for _ in 0 ..< 2 {
+				read, _ := runik.call(&app, "GET", "/things", "")
+				testing.expectf(t, read.status == 200 && read.response == "[]", "after %s\n  gave %d %s", write.way, read.status, read.fault)
+			}
+		}
+		runik.close(&app)
+	}
+}

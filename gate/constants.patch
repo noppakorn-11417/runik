@@ -1,0 +1,18 @@
+The sandbox stops copying the constants of a module back after a turn, and forgets to have the processor keep them read-only.
+
+expect: test FAILED
+shows: a_write_into_the_constants_does_not_stay
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -328,9 +328,7 @@
+ fix :: proc(s: ^Sandbox, room: ^Room) {
+ 	if s.fixed[0] < s.fixed[1] && len(room.fixed) == 0 {
+ 		pages := room.base[s.fixed[0]:s.fixed[1]]
+-		if posix.mprotect(raw_data(pages), len(pages), {.READ}) == .OK {
+-			room.fixed = pages
+-		}
++		room.fixed = pages
+ 	}
+ }
+ 

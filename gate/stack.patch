@@ -5,12 +5,12 @@ shows: a turn left something in its memory for the next one
 
 --- a/runik/sandbox.odin
 +++ b/runik/sandbox.odin
-@@ -309,7 +309,7 @@
+@@ -516,7 +516,7 @@
  	v := &room.visit
  	end := s.data_at + len(s.data)
  	// Above where its stack began, the last run cannot have written: the stack grows down.
 -	mem.zero(room.base, min(room.top, s.data_at))
 +	mem.zero(room.base, min(room.top, s.data_at) - 1024)
- 	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), len(s.data))
- 	mem.zero(&room.base[end], max(v.used - end, 0))
- 	when SANITIZED {
+ 	// The constants that the processor keeps read-only are as they were. The rest of the data is copied back.
+ 	fixed := s.fixed if len(room.fixed) > 0 else {end, end}
+ 	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), min(fixed[0], end) - s.data_at)
