@@ -1,6 +1,6 @@
 # 11. Whoever writes a handler waits less and looks up less
 
-Proposed on 2026-12-24. Task 4.8 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until `./check` takes more than 5 seconds after one changed handler, or people start to need several rounds until it passes. Task 4.8 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -85,3 +85,8 @@ The plan calls this done when the number of rounds is a third lower. It is one r
 
 - **Which messages send somebody the wrong way, and what should they say?** None did. The two that they saw were "this handler is missing", with the line to write, and "the contract does not let this operation delete Note: it has no @deletes(Note)". Both were understood at once. What sent them the wrong way was silence: about the report that stops working, and about what `find` cannot do.
 - **Which steps can `./check` skip when only a handler has changed, with the same result?** `contract` and `test`: nothing that they read has changed. The others need the handler.
+
+## Before this is picked up again
+
+- The three new conditions are not decided yet.
+- There is a fourth one: a handler that passes its stories and fails when there is a lot of data has to be named. That was the only mistake that the trial found.

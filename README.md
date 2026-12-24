@@ -82,8 +82,21 @@ To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afte
 | 0 | Handlers, the journal, `./check` and Postgres | Done |
 | 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
 | 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Done |
-| 2 | Users, ownership of data and calls to other services | Next |
+| 4 | Reviews that take less time: `./check` tries the stories on handlers that are wrong ([how](docs/adr/0004-stories-are-tried-on-wrong-handlers.md)), and handlers get shorter ([how](docs/adr/0005-a-handler-is-ordinary-odin.md)) | Now |
+| 2 | A choice of databases, with all of their SQL. Then users, ownership of data and calls to other services | Next |
 | Later | The same protection for handlers in plain Odin, without the cost of WebAssembly. For now, safety comes before speed ([why](docs/adr/0001-handlers-in-webassembly.md)) | Planned |
+
+Beta is when phase 2 is done. These are worked out and put aside until then or later:
+
+| Proposal | Until |
+|---|---|
+| [The sandbox clears only what a request used](docs/adr/0007-the-sandbox-clears-only-what-was-used.md) | rows no longer live in memory, and the sandbox is what holds requests up |
+| [An entry on HttpArena](docs/adr/0008-an-entry-on-httparena.md) | after the beta |
+| [The old version and the new version answer the same requests](docs/adr/0009-two-versions-answer-the-same-requests.md) | there is a real app whose handlers change often |
+| [Nothing gets into `main` that `./check` does not like](docs/adr/0010-nothing-gets-into-main-that-check-does-not-like.md) | the beta |
+| [Whoever writes a handler waits less](docs/adr/0011-whoever-writes-a-handler-waits-less.md) | `./check` takes more than 5 seconds after one change |
+| [Reviews are timed before they are made faster](docs/adr/0012-reviews-are-timed-first.md) | after the beta |
+| [JSON goes sixteen bytes at a time](docs/adr/0013-json-goes-sixteen-bytes-at-a-time.md) | it is measured again with rows from a database |
 
 ## Documentation
 

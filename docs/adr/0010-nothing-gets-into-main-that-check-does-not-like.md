@@ -1,6 +1,6 @@
 # 10. Nothing gets into `main` that `./check` does not like
 
-Proposed on 2026-12-24. Task 4.6 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until the beta. The repository is private until then, and whoever pushes runs `./check` and `./gate/run` before. Two mistakes that this trial found are fixed now: an app that starts right after another one, and `./gate/run` with a story that waits. Task 4.6 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -88,3 +88,8 @@ The first one is what we would do. Everything in this proposal except point 2 wo
 ## Questions of the plan
 
 - **Is `./check` with the answer 2 a pass?** For `check`, yes: nothing is broken. For `accepted`, no. Nothing gets into `main` before both are green, so everything in `main` has been accepted.
+
+## Before this is picked up again
+
+- `accepted` gets green when somebody runs `./accept` in the same pull request, also when that is the one who wrote the change. That has to be closed, together with the page for reviews (task 4.5).
+- `./check`, `./gate/run` and `./fuzz` run with every database that the framework supports.

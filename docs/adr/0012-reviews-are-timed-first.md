@@ -1,6 +1,6 @@
 # 12. Reviews are timed before they are made faster
 
-Proposed on 2026-12-24. Task 4.0 of the plan. Nothing of this is built yet.
+Postponed on 2026-12-24, until after the beta. Task 4.0 of the plan. Nothing of this is built yet.
 
 ## Why
 
@@ -31,7 +31,7 @@ What the five mistakes are is not written here, because the people who review ca
 ### How the time is kept
 
 ```
-$ ./review
+$ ./stopwatch
 Change 3 of 10. The request:
 
     I want to pin my most important notes, so that I find them quickly. Let me pin a note and unpin it again, ...
@@ -92,3 +92,7 @@ Three people who write software and can read SQL, for about an hour and a half e
 
 - **Where do the ten changes come from?** From ten features that somebody new to the project has added, with five mistakes put in by hand.
 - **How can it be done again at Gate 4, when nobody may have seen the changes?** With ten new ones, made in the same way. What is used again is the recipe, the program and the table above, not the changes.
+
+## Before this is picked up again
+
+- This file says how many of the changes have a mistake, and the people who review can read it. The number has to change, and the new one stays outside of this repository.

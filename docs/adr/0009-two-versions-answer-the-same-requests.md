@@ -1,6 +1,6 @@
 # 9. The old version and the new version answer the same requests
 
-Proposed on 2026-12-24. Task 4.2 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until there is a real app whose handlers change often. Until then `./fuzz` and `replay` do this work, and find 23 of the 28 wrong handlers. Task 4.2 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -153,3 +153,8 @@ After it is built, the same is measured for `notes` and for the first real app, 
 - **What happens when the contract changed so that an old request cannot be sent?** Requests are made from both contracts. One that the old version answered and the new contract refuses is in a group "is refused now", with the rule that refuses it. It counts as a difference, because this is what breaks for a client. One that only the new contract takes is in a group "takes what was refused". An operation that is gone is in a group "is gone". Two refusals with other words are not a difference.
 
 No rule of the plan stands in the way of this. One addition is proposed: when task 2.0 is done, the three lines of "done when" of task 4.2 are measured again with rows in Postgres.
+
+## Before this is picked up again
+
+- It uses what every database has to be able to do after [ADR 6](0006-handlers-can-use-all-of-sql.md): undo a request, including the next id.
+- It has to say whether `replay` and `./fuzz` are still needed next to it.

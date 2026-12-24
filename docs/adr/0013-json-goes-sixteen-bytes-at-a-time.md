@@ -1,6 +1,6 @@
 # 13. JSON goes sixteen bytes at a time
 
-Proposed on 2026-12-24. Task 4.10 of the plan, which asks what SIMD, SOA and `matrix` can do for the server. SIMD is worth it, the other two are not. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until it is measured again with rows from a database ([ADR 6](0006-handlers-can-use-all-of-sql.md)). Task 4.10 of the plan, which asks what SIMD, SOA and `matrix` can do for the server. SIMD is worth it, the other two are not. Nothing of this is built yet. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -82,3 +82,8 @@ By column is faster than the index of Postgres up to about 100,000 rows. The ans
 - **Both ARM and x86?** Right on both, and faster on ARM. The speed on x86 is not measured yet.
 - **Does the core of Odin get it back?** The check for UTF-8 is ready as a change of `core:unicode/utf8` and `core:encoding/json`: reading 2 KB of Thai goes from 1,846 to 380 ns there. It is not sent.
 - **Up to how many rows is a search by column faster than an index of Postgres, and is a cache worth it?** Up to about 100,000. A cache would keep an index and not columns, and [ADR 6](0006-handlers-can-use-all-of-sql.md) leaves it out until an app is slow.
+
+## Before this is picked up again
+
+- Whole requests have to be 10% faster, on ARM and on x86. A page of 50 notes spends less of its time on JSON when its rows come from a database, so the gain may be too small.
+- The check for UTF-8 is not sent to Odin until then.

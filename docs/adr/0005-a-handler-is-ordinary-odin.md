@@ -1,19 +1,20 @@
 # 5. A handler is ordinary Odin
 
-Proposed on 2026-12-24. Task 4.9 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository. [ADR 6](0006-handlers-can-use-all-of-sql.md) uses the same handlers. Every topic of Odin's own demo and every package of `core` that a web server could use are in [a list of their own](0005-what-of-odin-is-used.md), each with what it is used for, or why not.
+Accepted on 2026-12-24. Task 4.9 of the plan. Nothing of this is built yet: round 1 waits for ADR 6, which says where words like `read` live. The numbers come from a trial outside this repository. [ADR 6](0006-handlers-can-use-all-of-sql.md) uses the same handlers. Every topic of Odin's own demo and every package of `core` that a web server could use are in [a list of their own](0005-what-of-odin-is-used.md), each with what it is used for, or why not.
 
 ## Why
 
 The framework itself uses a lot of what Odin is good at. What an operation may do is a `bit_set`, a failure is a `union`, and all memory of a request goes away at once. The handlers show little of it, and they are what people write and review.
 
 - When something is missing, a handler needs four lines to say so, because `read` only answers with a `bool`.
+- When a client leaves something out, the handler picks the value. A page has 50 notes because one line of Odin says so. The contract only says it in a comment, where nothing can check it.
 - The id of a note and the id of an order have the same type. Mix them up, and it compiles.
 - The lint forbids `defer`, `bit_set`, `map` and others. That comes from the time before the sandbox.
-- What `core:http/server` can do beyond JSON, such as sending files, cannot be used at all.
+- A handler cannot write a line to the log, and it has no random numbers.
 
 ## Decision
 
-There are two rounds. The first changes what a handler looks like, and comes before ADR 6. The second is inside the framework and the HTTP server.
+There are two rounds. The first changes what a handler looks like, and is built before ADR 6. The second is inside the framework and the HTTP server.
 
 Everything has to earn its place: a reviewer reads less, the compiler finds more, or it is measured to be faster.
 
@@ -22,9 +23,10 @@ Everything has to earn its place: a reviewer reads less, the compiler finds more
 | | Gives |
 |---|---|
 | `read` takes the failure, and `or_return` does the rest | Four lines become one |
+| A default stands in the contract: `limit?: int32 = 50` | The handler gets a plain value and has less to get wrong. Clients see it in `openapi.json`, and a change of it shows |
 | Every table has its own type of id | The compiler finds an id of the wrong table |
 | A `switch` over an enum of the contract has to name every value | A new state in the contract stops at every place that forgot it |
-| A new word `exists`, whose result has to be used | A check that somebody forgot to act on does not compile |
+| One word asks whether a row is there: `exists`. Its result has to be used | A check that somebody forgot to act on does not compile |
 | A unit can be a type of its own: `scalar Money extends int64;` | Adding a count to a price does not compile |
 | `defer`, `bit_set`, `bit_field`, `#soa`, `#simd`, and `map` for looking things up are allowed | One reason less to write something clumsy |
 
@@ -33,17 +35,24 @@ Everything has to earn its place: a reviewer reads less, the compiler finds more
 | | Gives |
 |---|---|
 | `core:log` works everywhere, and each line says which request it belongs to | Warnings of the HTTP server, which vanish today, come out |
-| `core:math/rand` works in a handler, and a story gets the same numbers every time | Handlers that need chance can be shown in a story |
-| An app can add plain handlers of `core:http/server` | Files, cookies and long answers, without a change of the framework |
+| `core:math/rand` works in a handler. In production it starts from chance of the machine, in a story from a fixed value | Nobody outside can guess a number, and a story gets the same ones every time |
 | The folder `web` is inside the program, and a browser that has a page gets 304 | One file to deploy |
 | `./dev` takes over a changed handler while the app runs | The new answer half a second after saving |
 | `./check` says when an operation needs more memory than before | The reviewer sees it |
 
 ## What it looks like
 
-In `contract.tsp` the id of a note is now `Note.id`, and not `Id`. Nothing else changes in it:
+Two things change in `contract.tsp`. The id of a note is now `Note.id`, and not `Id`. And what happens when a client leaves something out stands there, and no longer in a comment and in the handler:
 
 ```typespec
+@get
+@reads(Note)
+list(@query q?: string = "", @query after?: Note.id, @query @minValue(1) @maxValue(100) limit?: int32 = 50): Note[];
+
+@post
+@creates(Note)
+create(@minLength(1) @maxLength(80) title: string, body?: string = ""): Note;
+
 @patch
 @reads(Note)
 @updates(Note)
@@ -58,7 +67,7 @@ notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, 
 }
 
 notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {
-	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body.? or_else ""})
+	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body})
 }
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
@@ -78,38 +87,36 @@ notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request) {
 }
 ```
 
-`notes_list` stays as it is in this step. ADR 6 makes one query of its loop.
+`notes_list` keeps its loop in this step, and only gets `limit` and `q` as plain values. ADR 6 makes one query of it.
 
-Where a missing row is no failure, `note, found := hetianxia.read(&caps.notes, id)` works as before. The stories do not change, not one answer in them.
+Where a missing row is no failure, `note, found := hetianxia.read(&caps.notes, id)` works as before. When a handler only has to know that a row is there, it says so, in the same two forms, and the lint refuses a `read` whose row nobody uses:
+
+```odin
+hetianxia.exists(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+```
+ Where a handler has to know that a client left something out, the field has no default and stays a `Maybe`. The stories do not change, not one answer in them.
 
 What the compiler says now, where it said nothing before:
 
 ```
-shop/shop.odin(34:34) Error: Cannot assign value 'input.id' of type 'Order_Id' to 'Stock_Id' in a procedure argument
-	_ = hetianxia.read(&caps.stock, input.id, Not_Found{"no such item"}) or_return
+shop/shop.odin(34:33) Error: Cannot assign value 'input.id' of type 'Order_Id' to 'Stock_Id' in a procedure argument
+	hetianxia.exists(&caps.stock, input.id, Not_Found{"no such item"}) or_return
 
 shop/shop.odin(34:2) Unhandled switch case: sent
 
 shop/shop.odin(18:2) Error: 'hetianxia.exists' requires that its results must be handled
 ```
 
-### A handler of `core:http/server`
+### Chance
 
-A file or an answer that never ends does not fit in a contract of JSON. For these an app can have plain handlers of `core`. The contract names them:
+A handler uses `core:math/rand` like any other Odin code. Before each request the framework gives it a seed of 32 bytes:
 
-```typespec
-/** What people have uploaded. */
-@outside @get @route("/files/{*path}")
-files(@path path: string): bytes;
-```
-
-```odin
-files :: proc(ctx: ^http.Ctx) {
-	http.respond_dir(ctx, "public", http.route_suffix(ctx))
-}
-```
-
-Such a handler runs outside the sandbox, and no story shows what it does. So its file is in the folder `outside` of the app, the word `@outside` stands in the diff of the contract, and `./accept` shows every change of that folder to a human. The app names each one when it starts. It cannot take a request that belongs to an operation of the contract: then the app does not open.
+| Where | The seed comes from |
+|---|---|
+| A running app | The machine, a new one for every request. The generator is ChaCha8, so a number says nothing about the next one |
+| A handler that starts again, because it waited for an answer | The same seed as before, so it gets the same numbers |
+| A story | The line itself, its time and its request. So it is the same every time, also when somebody adds a line above it |
+| `replay` | The journal, which has the seed of every request that asked for a number |
 
 ### Trying a change while the app runs
 
@@ -124,7 +131,15 @@ Less, and nothing new to learn: `or_return` is the only word that has not been i
 - whether a state was forgotten
 - whether the result of a check was used
 
-There are fewer places where a handler of `notes` can be wrong: 26 and not 28, counted as in [ADR 4](0004-stories-are-tried-on-wrong-handlers.md). The plan wants 24. 18 of the 26 are in the loop of `notes_list`, which goes through the notes page by page and looks for a word. Odin cannot help there, but SQL can: with the query of ADR 6 there are 23, and only 8 of them are in Odin.
+There are fewer places where a handler of `notes` can be wrong, counted as in [ADR 4](0004-stories-are-tried-on-wrong-handlers.md). The plan wants 24 or less:
+
+| | Places | The stories of today notice |
+|---|---|---|
+| Today | 28 | 24 |
+| With this | 22 | 18 |
+| With the query of ADR 6 for `notes_list` | 18 | 18 |
+
+15 of the 22 are in the loop of `notes_list`, which goes through the notes page by page and looks for a word. Odin cannot help there, but SQL can.
 
 ## What the lint still forbids
 
@@ -145,8 +160,10 @@ The sandbox takes care of most harm. What is left has one of three reasons.
 | What can go wrong | What catches it |
 |---|---|
 | Somebody turns one kind of id into another: `Note_Id(input.id)` | It is in the diff, in plain sight. Today nothing would be |
-| A number that looks random is used as a secret | `core:math/rand` is made from the time and the request, so anybody can work it out. Secrets are task 2.7, and `core:crypto` stays out of `vocabulary.txt` |
-| A handler outside the sandbox crashes, or answers something wrong | Nothing of ours. That is why it stands in the contract, and why a human accepts every change |
+| A default breaks its own limits: `@maxValue(100) limit?: int32 = 500` | `./generate` refuses it, with the line |
+| A default changes, and old clients get another answer | It is a change of the contract, so a human has to accept it. Task 4.4 will say in a sentence what it does. A journal and a story have the value that was used, so they still give the same |
+| Somebody outside works out a random number | The seed comes from the machine. A test takes 1,000 numbers of a running app and must not find them again from the time and the request |
+| A random number is used as a password or a token | It cannot be guessed, but it stands in the journal like everything else. Secrets are task 2.7, and `core:crypto` stays out of `vocabulary.txt` |
 | A story passes although the native program and the sandbox differ | `./check` runs both, with the same story. In the trial that is how `matrix` was found |
 | One of the new checks stops working and nobody notices | `./gate/run` gets three more patches: an id of the wrong table, a forgotten state, and a result that nobody used |
 
@@ -154,7 +171,7 @@ The sandbox takes care of most harm. What is left has one of three reasons.
 
 | | Before | After |
 |---|---|---|
-| Places where a handler of `notes` can be wrong | 28 | 26, and 23 after the first step of ADR 6 |
+| Places where a handler of `notes` can be wrong | 28 | 22, and 18 after the first step of ADR 6 |
 | Warnings of the HTTP server when it runs out of files, in 1.5 seconds | 0 | 167 |
 | Time from saving a handler to the new answer | stop, build and start again | 0.5 s, at worst 0.6. After a change of the contract 2 to 4 s |
 | Writing one line to the log | – | 1.1 µs |
@@ -174,19 +191,16 @@ Actix is written in Rust, has no garbage collector either, and needs 10, 45, 67 
 ## What else there was
 
 - **`read` without a failure to give**, where the framework finds the 404 of the contract by itself. One word less. But an operation can have two of them, and the reader no longer sees which one it is and what it says.
+- **Defaults in the handler, with `or_else`, as today.** Nothing to add to the framework. But the same value then stands in a comment and in the code, and nobody notices when the two differ.
 - **An id as a struct, `Id(Note)`.** The compiler would find the same mistakes. But then `after = 0` and comparing two ids need words of their own, and JSON as well.
 - **Handlers that set `context.logger` or `context.allocator` themselves.** That is ordinary Odin too. But then what an operation can do is no longer all in `caps`.
-- **Nothing outside the sandbox.** Safest. But sooner or later every app sends a file, and then it would have to go around the framework.
-
-## A rule of the plan that should change
-
-The plan wants 24 places or less when this task is done. That should be counted after the first step of ADR 6. To get there before, we would have to write the loop of `notes_list` in another way now, and throw it away one step later.
+- **Plain handlers of `core:http/server` next to the others**, for files and long answers. The first version of this proposal had them, and the trial shows that they work. But they run outside the sandbox, one that crashes takes the app with it, and no story shows what they do. When an app has to send files, a handler in the sandbox looks at the rights and answers with the name of a file. The framework checks that the file is in a folder that the contract allows, and sends it. Then a story can show which file it is.
 
 ## Questions of the plan
 
 - **What do the handlers of `notes` look like?** See above.
 - **Which rules of the lint are still needed?** See the table above. Each one was tried in both worlds.
-- **How does a reviewer see a handler of `core` that has no contract and no story?** It has a line in the contract, a folder of its own, and a human accepts every change of it.
+- **How does a reviewer see a handler of `core` that has no contract and no story?** There are none. All code of an app runs in the sandbox.
 - **Which of our code does what `core` does?** Reading JSON (308 lines) has to stay. `core` reads `"3"` as a number and `null` as 0, and it ignores fields that nobody knows. Writing JSON (103) stays, because `core` writes Thai vowels as `\u0e49`. Reading times (65) stays until `core` reads more than two digits of a second. The router (30) stays, because stories need one without a server. Four small parts can go: 41 lines of splitting a query, comparing files, and a hash.
 - **If only three things may show that Odin suits an HTTP server?** These three.
 

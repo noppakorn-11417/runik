@@ -76,7 +76,7 @@ This belongs to [ADR 5](0005-a-handler-is-ordinary-odin.md). It goes through the
 | `time.now` | 1970, without a word | handlers have `caps.now` |
 | `os.get_env` and the rest of `os` | nothing, without a word | not in `vocabulary.txt` |
 | `time/timezone` | every zone is UTC, without a word | not in `vocabulary.txt`. A zone can be read from a file inside the program |
-| `math/rand` without a seed, `crypto.rand_bytes` | stops the request | the framework gives the seed. Secrets are task 2.7 |
+| `math/rand` without a seed, `crypto.rand_bytes` | stops the request | the framework gives the seed, from the machine. Secrets are task 2.7 |
 | Walking through a `map` | another order. It also changes between two native runs | forbidden |
 | `matrix` | `0` instead of `-0` | forbidden |
 | `crypto/mldsa` | its key does not fit on the stack | not needed |

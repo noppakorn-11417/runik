@@ -1,6 +1,6 @@
 # 8. An entry on HttpArena
 
-Proposed on 2026-12-24. Not a task of the plan yet. This proposes to add it. Nothing of this is built. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until after the beta and a release of Odin that has `core:http/server`. Not a task of the plan yet. This proposes to add it. Nothing of this is built. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -134,3 +134,8 @@ A run was 3 seconds long, twice. That is hard on ASP.NET and Spring Boot, which 
 
 - May the repository become public? Without that there is no entry. It would also give `main` real protection for free ([ADR 10](0010-nothing-gets-into-main-that-check-does-not-like.md)).
 - May we offer Odin the missing side of TLS, once 8947 and 8948 are in?
+
+## Before this is picked up again
+
+- The numbers above are with [ADR 7](0007-the-sandbox-clears-only-what-was-used.md), which is postponed as well. Without it, short answers would be about a fifth slower. Requests that ask Postgres hardly notice it.
+- What ordinary apps use has to be told apart from what is only there for the benchmark. For `@waits` we know no ordinary app yet.

@@ -1,6 +1,6 @@
 # 6. Handlers can use all of SQL
 
-Proposed on 2026-12-24. Task 2.0 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them. Once it is built, [ADR 3](0003-writes-are-saved-together.md) no longer holds.
+Proposed on 2026-12-24, and sent back on the same day: the framework should not depend on one database. A new version is being written. What follows is the first one. Task 2.0 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them. Once it is built, [ADR 3](0003-writes-are-saved-together.md) no longer holds.
 
 ## Why
 
@@ -61,13 +61,11 @@ from (
 where stock.item = l.item
 ```
 
-A list whose filter and order the client picks is one query as well:
+A list whose filter and order the client picks is one query as well. The contract says what they are when the client leaves them out, `sort?: OrderSort = OrderSort.newest` and `limit?: int32 = 50`:
 
 ```odin
 orders_list :: proc(caps: ^Orders_List_Caps, input: Orders_List_Request) -> []Order_View {
-	sort := input.sort.? or_else .newest
-	limit := input.limit.? or_else 50
-	return hetianxia.query(&caps.sql, #load("queries/orders.sql", string), Order_View, input.state, input.from, input.until, sort, limit)
+	return hetianxia.query(&caps.sql, #load("queries/orders.sql", string), Order_View, input.state, input.from, input.until, input.sort, input.limit)
 }
 ```
 
@@ -88,10 +86,10 @@ order by
 limit $5
 ```
 
-The loop of `notes_list`, 18 lines today, becomes this:
+The loop of `notes_list`, 18 lines today, becomes this. Together with the handlers of ADR 5, `notes` has 18 places where it can be wrong and not 28, and the stories of today notice every one:
 
 ```sql
--- Notes after $2 whose title contains $1, or all of them, in the order they were made. At most $3.
+-- Notes after $2 whose title contains $1, in the order they were made. At most $3.
 select *
 from notes
 where id > $2 and position($1 in title) > 0

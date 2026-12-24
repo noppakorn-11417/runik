@@ -1,6 +1,6 @@
 # 7. The sandbox clears only what a request used
 
-Proposed on 2026-12-24. Nothing of this is built yet. The numbers come from a trial outside this repository. It changes one thing in [ADR 2](0002-instances-are-used-again.md): there, the whole stack is cleared and all data is copied back after every request.
+Postponed on 2026-12-24, until rows no longer live in memory ([ADR 6](0006-handlers-can-use-all-of-sql.md)) and a measurement shows that the sandbox is what holds requests up. Nothing of this is built yet. The numbers come from a trial outside this repository. It changes one thing in [ADR 2](0002-instances-are-used-again.md): there, the whole stack is cleared and all data is copied back after every request.
 
 ## Why
 
@@ -64,3 +64,8 @@ The last line is the price: today not even the next request would see it. If tha
 - **A story gives the same every time, and two versions can be compared:** a request that ran again gives the same answer, and `./check` runs all stories in both kinds of instance.
 - **200 means saved:** nothing changes there.
 - **It looks like Odin:** this is inside `hetianxia/sandbox.odin`, 60 lines more.
+
+## Before this is picked up again
+
+- After ADR 6 a handler can start again each time it asks the database, so its memory is cleared more often. It is measured with requests that really ask a database, and not with a sum.
+- The way that copies the constants back after every request is measured next to it. It keeps requests apart as strictly as today, and gave 395,000 requests per second where this proposal gave 459,000.

@@ -1,6 +1,6 @@
 # 4. Stories are tried on handlers that are wrong
 
-Proposed on 2026-12-24. Task 4.1 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Accepted on 2026-12-24. Task 4.1 of the plan. Nothing of this is built yet. The numbers come from a trial outside this repository.
 
 ## Why
 
@@ -25,7 +25,9 @@ Two of the four that get past the stories of today are a real gap. In line 15 of
 - A mistake is tried on every story that reaches its place, until one gives another answer. The other stories cannot notice it, because up to that place the handler is the right one.
 - A crash, or a loop that never ends, counts as noticed. The sandbox stops a loop after 0.03 to 0.1 seconds.
 - Before anything else the stories run with no mistake switched on, and have to pass. So the copy does what the real handlers do.
+- **Each line of a story has a limit of work of its own.** The copy asks at every place whether a mistake is switched on, and that is work too: 1.06 times as much as the real handler for a loop like the one in `notes_list`, and 2.5 to 3.6 times for a loop that only calculates. With the usual limit, a mistake that changes no answer could be stopped for that reason alone, and would count as noticed. So the run without a mistake also measures how much more work each line is than with the real handler, and the limit of that line grows by as much. When this run reaches the limit itself, `./check` says that the copy is the reason and not the handler.
 - When anything has changed, all of it runs again: a handler, a story, the contract or the framework. When nothing has, the last result still counts, as in the step `test`.
+- From the first query of [ADR 6](0006-handlers-can-use-all-of-sql.md) on, the step makes SQL wrong as well. Otherwise nothing would look at the logic that moves there.
 - The program that `./release` builds has nothing of this in it.
 
 ## What it looks like
@@ -77,12 +79,14 @@ notes_list: `limit = limit` is left out
 | A boundary moves: `<` and `<=`, `>` and `>=` | 3 |
 | One side of `&&` or `\|\|` is left out | 2 |
 | `after`, `limit` or `newest` is left out of a `find` | 2 |
-| A number is one higher | 2 |
+| A number is one higher. Next to `<` and `>=` it is one lower | 2 |
 | `==` and `!=`, `+` and `-`, `*` and `/`, `true` and `false` change places | 0 |
 
 These are not made:
 
 - **Mistakes that another one covers.** A condition that is turned around is noticed whenever "always true" and "always false" are. Without such doubles there are 28 mistakes and not 34, and the same gaps show.
+- **The same boundary twice.** `x < 4` is the same mistake as `x <= 3`, which is made already. So the number in `x < 3` becomes 2 and not 4. For `>` and `<=` it is the other way round, and so it is when the number stands on the left.
+- **A default that is one lower.** With `or_else -1` instead of `or_else 0`, `notes` answers every request the same.
 - **Another text in an error.** Every story compares it already.
 - **Another field of the same type.** A story notices that, unless both fields have the same value in it. This kind is worth adding when such a mistake gets past the stories once.
 
@@ -93,7 +97,7 @@ These are not made:
 | The copy does something else than the real handlers | The stories run on it first with no mistake switched on |
 | A mistake cannot be written in Odin, and the copy does not build | A test builds a handler that uses everything the lint allows. In the trial that was 98 mistakes in one handler, and it built |
 | The step finds nothing any more, and nobody sees it | A new patch in `gate/` takes a story away. `./check` has to say `caught FAILED`, about a handler that did not change |
-| A mistake counts as noticed for the wrong reason | Only another answer, another write, a crash or the limit of work counts. When the module does not open, the step fails |
+| A mistake counts as noticed for the wrong reason | Only another answer, another write, a crash or the limit of work counts, and that limit is measured for each line. When the module does not open, the step fails |
 | A loop keeps `./check` busy for ever | The limit of work in the sandbox. Two of the 28 are such loops |
 | A reason stays in `uncaught.txt` after the handler has changed | A line that fits no mistake fails the step, and so does one that a story does notice |
 | A reason is not true | Only a human can see that. `./accept` shows the line and the reason |
