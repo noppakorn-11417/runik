@@ -29,13 +29,13 @@ interface Hello {
   @get
   greet(@query @maxLength(40) name?: string = "world"): Greeting | TooLoud;
 
-  /** Adds up what it is given. */
   /** The first ways to say hello, as many as asked for. */
   @get
   @route("/languages")
   @reads(Language)
   languages(@query @minValue(1) @maxValue(100) limit?: int32 = 100): Language[];
 
+  /** Adds up what it is given. */
   @post
   @route("/sum")
   sum(@maxItems(100) numbers: int64[]): Total;

@@ -36,7 +36,7 @@ Hello_Greet_Request :: struct {
 Hello_Greet_Error :: union {Too_Loud}
 
 // GET /hello/languages
-// Adds up what it is given.The first ways to say hello, as many as asked for.
+// The first ways to say hello, as many as asked for.
 Hello_Languages :: #type proc(caps: ^Hello_Languages_Caps, input: Hello_Languages_Request) -> []Language
 Hello_Languages_Caps :: struct {
 	now:       runik.Time,
@@ -47,6 +47,7 @@ Hello_Languages_Request :: struct {
 }
 
 // POST /hello/sum
+// Adds up what it is given.
 Hello_Sum :: #type proc(caps: ^Hello_Sum_Caps, input: Hello_Sum_Request) -> Total
 Hello_Sum_Caps :: struct {
 	now: runik.Time,

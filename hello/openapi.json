@@ -61,7 +61,7 @@
     "/hello/languages": {
       "get": {
         "operationId": "Hello_languages",
-        "description": "Adds up what it is given.The first ways to say hello, as many as asked for.",
+        "description": "The first ways to say hello, as many as asked for.",
         "parameters": [
           {
             "name": "limit",
@@ -107,6 +107,7 @@
     "/hello/sum": {
       "post": {
         "operationId": "Hello_sum",
+        "description": "Adds up what it is given.",
         "parameters": [],
         "responses": {
           "200": {
