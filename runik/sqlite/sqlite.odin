@@ -487,15 +487,9 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		return
 	}
 
-	// The unique indexes that are there already, besides the primary key: their names, whether a constraint
-	// owns them, whether they cover every row, their plain columns in order, and how many of their parts are
-	// expressions.
+	// The unique indexes that are there already.
 	there: [][]string
-	there, problem = rows(conn, `select l.name, l.origin, l.partial,
-			coalesce((select group_concat(x.name, ',' order by x.seqno) from pragma_index_xinfo(l.name) x where x.key = 1), ''),
-			(select count(*) from pragma_index_xinfo(l.name) x where x.key = 1 and x.cid = -2)
-		from pragma_index_list(?1) l where l."unique" = 1 and l.origin <> 'pk' order by l.name`, table.name)
-	if problem != "" {
+	if there, problem = unique_indexes(conn, table.name); problem != "" {
 		return
 	}
 	// One that holds all columns of a @unique means the same: a value that it refuses gives the failure of the
@@ -506,14 +500,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		is_plain := row[2] == "0" && row[4] == "0"
 		explained := false
 		for &index, n in table.indexes {
-			if !index.unique || len(index.fields) > len(columns) {
-				continue
-			}
-			holds := true
-			for field in index.fields {
-				holds &&= slice.contains(columns, runik.json_name(fields, field))
-			}
-			if !holds {
+			if !index.unique || !holds(columns, fields, index.fields) {
 				continue
 			}
 			explained = true
@@ -528,7 +515,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		if explained || rights & {.Create, .Update} == {} {
 			continue
 		}
-		if row[0] == fmt.tprintf("%s_%s_key", table.name, strings.join(columns, "_")) && is_plain && row[1] == "c" {
+		if row[0] == fmt.tprintf("runik_%s_%s_key", table.name, strings.join(columns, "_")) && is_plain && row[1] == "c" {
 			// The framework made it for a @unique that is gone. It refuses what the contract now allows.
 			return fmt.aprintf(`table %s has the unique index "%s" on %s, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "%s"`, table.name, row[0], row[3], row[0])
 		}
@@ -542,6 +529,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 			continue
 		}
 		columns, label, named := strings.builder_make(), strings.builder_make(), strings.builder_make()
+		strings.write_string(&label, "runik_" if index.unique else "")
 		strings.write_string(&label, table.name)
 		for field, i in index.fields {
 			name := runik.json_name(fields, field)
@@ -562,7 +550,52 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		twice, _ := rows(conn, fmt.aprintf(`select %s from "%s" group by %s having count(*) > 1 limit 1`, strings.to_string(columns), table.name, strings.to_string(columns)))
 		return fmt.aprintf("two rows of table %s have the same %s, and the contract says that it is unique. Change one of them first: %s is there twice", table.name, strings.to_string(columns), strings.join(twice[0] if len(twice) > 0 else nil, ", "))
 	}
+
+	// `if not exists` makes nothing when the name is taken, by an index of somebody else that may not be unique, or
+	// not for every row. Then no index keeps what the contract says, and the app does not open.
+	if there, problem = unique_indexes(conn, table.name); problem != "" {
+		return
+	}
+	next: for index in table.indexes {
+		if !index.unique {
+			continue
+		}
+		for row in there {
+			columns := strings.split(row[3], ",") if row[3] != "" else nil
+			if row[2] == "0" && row[4] == "0" && len(columns) == len(index.fields) && holds(columns, fields, index.fields) {
+				continue next
+			}
+		}
+		names := make([]string, len(index.fields))
+		for field, i in index.fields {
+			names[i] = runik.json_name(fields, field)
+		}
+		name := fmt.tprintf("runik_%s_%s_key", table.name, strings.join(names, "_"))
+		return fmt.aprintf(`table %s, column%s %s: the contract says that it is unique, and the index "%s" is in the way, which is not unique on exactly %s for every row: drop it with: drop index "%s"`, table.name, "s" if len(names) > 1 else "", strings.join(names, ", "), name, strings.join(names, ", "), name)
+	}
 	return ""
+}
+
+// unique_indexes gives the unique indexes of a table, besides its primary key: their names, whether a constraint
+// owns them, whether they leave rows out, their plain columns in order, and how many of their parts are
+// expressions.
+@(private = "file")
+unique_indexes :: proc(conn: ^Conn, table: string) -> ([][]string, string) {
+	return rows(conn, `select l.name, l.origin, l.partial,
+			coalesce((select group_concat(x.name, ',' order by x.seqno) from pragma_index_xinfo(l.name) x where x.key = 1), ''),
+			(select count(*) from pragma_index_xinfo(l.name) x where x.key = 1 and x.cid = -2)
+		from pragma_index_list(?1) l where l."unique" = 1 and l.origin <> 'pk' order by l.name`, table)
+}
+
+// holds says whether the columns of an index hold all the fields of one of the contract.
+@(private = "file")
+holds :: proc(columns: []string, row: ^runtime.Type_Info_Struct, fields: []int) -> bool {
+	for field in fields {
+		if !slice.contains(columns, runik.json_name(row, field)) {
+			return false
+		}
+	}
+	return true
 }
 
 // write_words writes the SQL of the five words once, for each table.

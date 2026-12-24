@@ -294,8 +294,41 @@ a_unique_index_that_was_dropped :: proc(t: ^testing.T) {
 	path := file_for("dropped_unique")
 	defer remove_files(path)
 	testing.expect_value(t, opens(path, unique_names), "")
-	testing.expect_value(t, opens(path, any_names), `table rows has the unique index "rows_name_key" on name, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "rows_name_key"`)
-	testing.expect_value(t, look(t, path, "select count(*) from sqlite_schema where name = 'rows_name_key'"), "1")
+	testing.expect_value(t, opens(path, any_names), `table rows has the unique index "runik_rows_name_key" on name, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "runik_rows_name_key"`)
+	testing.expect_value(t, look(t, path, "select count(*) from sqlite_schema where name = 'runik_rows_name_key'"), "1")
+}
+
+// An index that has the name which the app gives its own, and is not unique on exactly those columns for every
+// row, does not let the app open: SQLite would not make the right one, and two rows could have the same name.
+@(test)
+an_index_in_the_way :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("in_the_way")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key, name text not null); create unique index runik_rows_name_key on rows (name) where id > 100")
+	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows_name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows_name_key"`)
+	look(t, path, "drop index runik_rows_name_key; create index runik_rows_name_key on rows (name)")
+	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows_name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows_name_key"`)
+}
+
+// An index of somebody else that is not unique, or has the name that an earlier version gave its own, keeps
+// nothing from working: the app makes the unique index of its contract, or warns about one that it does not know.
+@(test)
+indexes_with_old_names :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("old_names")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key, name text not null); create index rows_name_key on rows (name)")
+	nbio.ensure_thread_event_loop()
+	{
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, unique_names, path), "")
+		testing.expect_value(t, suite.ask(&app, "POST /one").status, 204)
+		testing.expect_value(t, suite.show(suite.ask(&app, "POST /one")), `409 {"error":"taken","message":"this name is taken"}`)
+		runik.close(&app)
+	}
+	look(t, path, "drop index runik_rows_name_key; drop index rows_name_key; create unique index rows_name_key on rows (name)")
+	testing.expect_value(t, opens(path, any_names), "")
 }
 
 // A unique index that somebody else made is left alone. One that means what a @unique means answers with its
