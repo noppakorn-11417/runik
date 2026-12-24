@@ -6,6 +6,8 @@
 #
 #   ./fuzz [app] [examples]     default notes, 200 for each operation
 #
+# What the document of one app cannot say stands in <app>/fuzz.toml, in the words of schemathesis.toml.
+#
 # Needs uv, which fetches Schemathesis: https://docs.astral.sh/uv
 set -eu
 cd "$(dirname "$0")"
@@ -41,6 +43,7 @@ allow-x00 = false
 unsupported_method.enabled = false
 not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 END
+[ ! -f "$root/$app/fuzz.toml" ] || cat "$root/$app/fuzz.toml" >>schemathesis.toml
 ./app serve 0 --record record.tsv >server.log 2>&1 & # any port that is free, and it says which
 server=$!
 until url=$(grep -m 1 -o 'http://127\.0\.0\.1:[0-9]*' server.log); do

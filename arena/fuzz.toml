@@ -1,0 +1,6 @@
+
+# Any JSON may have a number in it that does not fit into 64 bits, such as 9223372036854775808. The framework refuses it
+# with a 400, because it could not give back the same number. An OpenAPI document cannot say that.
+[[operations]]
+include-path = "/json"
+checks.positive_data_acceptance.expected-statuses = ["2xx", "400"]
