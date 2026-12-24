@@ -5,6 +5,7 @@ package sqlite
 // left in the folder for temporary files. A test makes its files there, and removes them.
 
 import runik ".."
+import "base:runtime"
 import "../suite"
 import sq "c"
 import "core:c"
@@ -1206,6 +1207,37 @@ a_file_that_is_held :: proc(t: ^testing.T) {
 	testing.expect_value(t, sq.exec(other, "commit", nil, nil, nil), sq.Result.OK)
 	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
 	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 1 2")
+}
+
+// A connection that cannot read the file for a moment, here because another program holds all of it, says
+// that nobody is at fault, and remembers nothing of it: the statement is read once the file is there again.
+@(test)
+a_file_that_cannot_be_read_for_a_moment :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path, other := file_for("unreadable"), file_for("unreadable_other")
+	defer remove_files(path)
+	defer remove_files(other)
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	// A file without a log, where one that writes keeps everybody else from reading.
+	look(t, other, "create table rows (id integer primary key, name text not null)")
+	conn := Conn {
+		store      = (^Store)(app.held),
+		statements = make(map[Statement_Key]^Prepared, runtime.heap_allocator()),
+	}
+	testing.expect_value(t, sq.open_v2(strings.clone_to_cstring(other), &conn.db, {.READWRITE}, nil), sq.Result.OK)
+	defer close_conn(&conn)
+	holder: ^sq.DB
+	testing.expect_value(t, sq.open_v2(strings.clone_to_cstring(other), &holder, {.READWRITE}, nil), sq.Result.OK)
+	defer sq.close_v2(holder)
+	testing.expect_value(t, sq.exec(holder, "begin exclusive", nil, nil, nil), sq.Result.OK)
+	READ :: "select name from rows"
+	found, lost := prepared(&conn, nil, 0, statement_of(READ), nil)
+	testing.expect(t, found == nil && strings.has_suffix(lost, ": database is locked"), lost)
+	testing.expect_value(t, sq.exec(holder, "commit", nil, nil, nil), sq.Result.OK)
+	found, lost = prepared(&conn, nil, 0, statement_of(READ), nil)
+	testing.expect(t, found != nil && found.problem == "" && lost == "", found.problem if found != nil else lost)
 }
 
 // A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.

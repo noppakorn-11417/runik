@@ -345,27 +345,31 @@ go :: proc(conn: ^Conn, st: ^sq.Stmt) -> bool {
 
 // prepared reads a statement for a role once on a connection. That is when the authorizer is asked, and for
 // SQL of the app, when rights.odin looks at it.
-prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, query: ^runik.Query) -> ^Prepared {
+// A problem that is not about the statement, such as a file that cannot be read, is not kept: it says `lost`.
+prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, query: ^runik.Query) -> (found: ^Prepared, lost: string) {
 	at := Statement_Key{statement.key, number}
 	if known, ok := conn.statements[at]; ok {
-		return known
+		return known, ""
 	}
-	context.allocator = heap()
-	found := new(Prepared)
 	st: ^sq.Stmt
+	problem: string
 	if query != nil {
-		problem: string
 		st, problem = learn(conn, role, query)
-		found.problem = strings.clone(problem)
 	} else {
 		conn.role, conn.denied = role, ""
 		result: sq.Result
 		st, _, result = sq.prepare(conn.db, statement.text, {.PERSISTENT})
 		if result != .OK {
-			found.problem = strings.clone(conn.denied if conn.denied != "" else sq.message(conn.db))
+			problem = conn.denied if conn.denied != "" else sq.message(conn.db)
 		}
 	}
 	conn.role = role
+	if problem != "" && is_lost(sq.errcode(conn.db)) {
+		return nil, fmt.aprintf("%s: %s", conn.store.path, sq.message(conn.db))
+	}
+	context.allocator = heap()
+	found = new(Prepared)
+	found.problem = strings.clone(problem)
 	if st != nil {
 		found.st = st
 		found.columns = make([]string, sq.column_count(st))
@@ -376,7 +380,16 @@ prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, qu
 		found.fits = make(map[typeid]^runik.Fit)
 	}
 	conn.statements[at] = found
-	return found
+	return found, ""
+}
+
+// is_lost says whether a result of SQLite is about the file and not about the statement: nobody is at fault.
+is_lost :: proc(result: sq.Result) -> bool {
+	#partial switch sq.Result(i32(result) & 0xff) {
+	case .BUSY, .LOCKED, .IOERR, .FULL, .CANTOPEN, .NOMEM, .CORRUPT, .NOTADB, .READONLY:
+		return true
+	}
+	return false
 }
 
 // reader gives this thread a connection that reads. A turn has it to itself until it is over.
@@ -822,7 +835,11 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 		}
 	}
 
-	found := prepared(conn, role, number if role != nil else 0, statement, query)
+	found, lost := prepared(conn, role, number if role != nil else 0, statement, query)
+	if found == nil {
+		q.problem = lost
+		return .Lost
+	}
 	if found.problem != "" {
 		q.problem = found.problem
 		return .Refused
@@ -937,8 +954,7 @@ refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
 		}
 		return .Refused
 	}
-	#partial switch sq.Result(i32(result) & 0xff) {
-	case .BUSY, .LOCKED, .IOERR, .FULL, .CANTOPEN, .NOMEM, .CORRUPT, .NOTADB, .READONLY:
+	if is_lost(result) {
 		q.problem = fmt.aprintf("%s: %s", conn.store.path, message)
 		return .Lost
 	}
