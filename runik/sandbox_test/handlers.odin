@@ -3,6 +3,9 @@
 package sandbox_test
 
 import "../../runik"
+import "core:fmt"
+import "core:log"
+import "core:math/rand"
 
 Thing :: struct {
 	id:   runik.Id,
@@ -67,12 +70,23 @@ Echo_Sql_Caps :: struct {
 	sql:    runik.Sql({.Read, .Update}, runik.No_Failure),
 }
 
+Throw :: #type proc(caps: ^Throw_Caps) -> Throws
+Throw_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, runik.Id, {.Create}, runik.No_Failure),
+}
+Throws :: struct {
+	before: int,
+	after:  int,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "things", Thing)
 	runik.route(app, "GET /things", List, list)
 	runik.route(app, "POST /wrong", Go_Wrong, go_wrong)
 	runik.route(app, "POST /words", Use_Words, use_words)
 	runik.route(app, "POST /sql", Echo_Sql, echo_sql)
+	runik.route(app, "POST /throw", Throw, throw)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 
@@ -219,4 +233,18 @@ recurse :: proc(depth: int, over: [8]int) -> int {
 	mine := over
 	mine[depth % 8] += 1
 	return recurse(depth + 1, mine) + mine[0]
+}
+
+// throw writes a line before every question and after the last, and takes a number before the first and after
+// the last. In the sandbox it starts again after every question, and a row with another number in it would
+// be another question.
+throw :: proc(caps: ^Throw_Caps) -> (throws: Throws) {
+	throws.before = rand.int_max(max(int))
+	for i in 0 ..< 3 {
+		log.infof("%d writes %d", throws.before, i)
+		runik.create(&caps.things, Thing{name = fmt.aprint(throws.before)})
+	}
+	throws.after = rand.int_max(max(int))
+	log.warnf("%d is done", throws.before)
+	return
 }

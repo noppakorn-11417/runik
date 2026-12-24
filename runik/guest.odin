@@ -49,6 +49,8 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	context.allocator = {take_memory, nil}
 	context.temp_allocator = context.allocator
 	context.assertion_failure_proc = crash
+	context.logger = {log_to_host, nil, .Debug, {}}
+	context.random_generator = {chance_from_host, nil}
 	if !this_app.is_ready {
 		memory.free = uintptr(&__heap_base)
 	}
@@ -62,7 +64,7 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	#force_no_inline runtime._startup_runtime()
 	contract(&this_app)
 	this_app.is_ready = true
-	ask_host(&Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base))})
+	ask_host(&Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(memory.free)})
 }
 
 @(private)
@@ -217,6 +219,27 @@ answer :: proc($T: typeid, question: Question) -> ^T {
 	room, _ := runtime.mem_alloc_non_zeroed(size, 8)
 	take_answer(raw_data(room))
 	return (^T)(raw_data(room))
+}
+
+// log_to_host is context.logger in here. The host keeps the lines until the turn is over.
+@(private)
+log_to_host :: proc(_: rawptr, level: runtime.Logger_Level, text: string, _: runtime.Logger_Options, location := #caller_location) {
+	line := Log_Line{level, text, location.file_path, int(location.line)}
+	ask_host(&Question{verb = .Log, value = address_of(&line)})
+}
+
+// chance is the generator of the turn. It gets its seed from the host the first time a handler wants a number,
+// and that is the same seed again when the handler starts again.
+@(private)
+chance: ^runtime.Default_Random_State
+
+@(private)
+chance_from_host :: proc(_: rawptr, mode: runtime.Random_Generator_Mode, p: []byte) {
+	if chance == nil {
+		chance = new(runtime.Default_Random_State)
+		runtime.default_random_generator_proc(chance, .Reset, answer(Seed, {verb = .Seed})[:])
+	}
+	runtime.default_random_generator_proc(chance, mode, p)
 }
 
 // crash is what a failed bounds check or assertion of the handler comes to.

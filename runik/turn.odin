@@ -32,6 +32,7 @@ App :: struct {
 	busy:        bool,
 	waiting:     [dynamic]^Turn,
 	record:      ^os.File, // every request is written here in the form of a story. nil keeps no record
+	quiet:       bool, // serve writes no line for each request
 }
 
 Outcome :: struct {
@@ -43,6 +44,7 @@ Outcome :: struct {
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
 	now:      Time, // of the turn
+	log:      string, // what the handler wrote with core:log, a line each
 }
 
 // Turn is one request, from the moment it has an operation until its answer may be sent. Its handler can
@@ -52,6 +54,8 @@ Turn :: struct {
 	app:      ^App,
 	route:    ^Route,
 	now:      Time,
+	id:       u64, // of a live request, see log.odin
+	since:    time.Tick, // when it came
 	input:    rawptr, // what the client gave, as the operation takes it
 	memory:   runtime.Allocator, // of the turn. It lasts until the answer is sent
 	over:     proc(t: ^Turn), // is called when the turn has its outcome, on the thread that started it. May be nil
@@ -67,6 +71,12 @@ Turn :: struct {
 	writes:   []Write, // what it changed
 	kept:     bool,
 	attempt:  Attempt,
+	needed:   int, // bytes that the handler took in the sandbox, in its last run
+	// Its log and its random numbers, see log.odin and chance.odin. A handler that starts again keeps the seed.
+	logged:   strings.Builder, // in this run
+	seed:     Seed,
+	seeded:   bool,
+	chance:   ^runtime.Default_Random_State, // of a handler in this program, in this run
 
 	// The rest is how it gets there.
 	thread:   int, // that started it
@@ -205,6 +215,7 @@ call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Rout
 		app    = app,
 		route  = r,
 		now    = time_now(),
+		id     = next_request(),
 		input  = input,
 		memory = context.allocator,
 	}
@@ -383,6 +394,8 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 run_handler :: proc(t: ^Turn) {
 	t.asked, t.stop = 0, .No
 	t.failure, t.out = nil, {}
+	clear(&t.logged.buf)
+	t.chance = nil
 	if t.heard.allocator.procedure == nil {
 		t.heard.allocator = t.memory
 	}
@@ -451,6 +464,7 @@ ended :: proc(t: ^Turn) {
 @(private)
 finished :: proc(t: ^Turn) {
 	app := t.app
+	t.out.log = strings.to_string(t.logged)
 	report(t)
 	if app.record != nil {
 		write_record(t)
@@ -708,18 +722,28 @@ perform :: proc(t: ^Turn) {
 	}
 
 	context.user_ptr = t
+	context.logger = {log_in_turn, t, .Debug, {}}
+	context.random_generator = {chance_in_turn, t}
 	// Odin cannot recover from a failed bounds check, so without the sandbox the process dies. A record
-	// keeps the request that did it.
+	// keeps the request that did it, and the lines of the handler come out first.
 	context.assertion_failure_proc = proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 		t := (^Turn)(context.user_ptr)
 		fail(t, fmt.aprintf("%s: %s", prefix, message))
-		if t.at == "" && t.app.record != nil {
-			write_record(t)
-		} else if t.at != "" {
+		t.out.log = strings.to_string(t.logged)
+		if t.at == "" {
+			report(t)
+			write_gathered()
+			if t.app.record != nil {
+				write_record(t)
+			}
+		} else {
 			fmt.eprintf("%s: ", t.at)
 		}
 		input, _ := to_json({t.input, request_type(t.route).id})
 		fmt.eprintfln("%s crashed on %s %s", t.route.name, t.route.pattern, input)
+		if t.at != "" {
+			fmt.eprint(logged_lines(t.out.log))
+		}
 		runtime.default_assertion_failure_proc(prefix, message, loc)
 	}
 	t.route.call(t, caps, t.input)

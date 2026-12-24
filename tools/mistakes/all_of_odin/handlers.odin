@@ -2,6 +2,8 @@ package all_of_odin
 
 import "../../../runik"
 import "core:fmt"
+import "core:log"
+import "core:math/rand"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -26,10 +28,12 @@ items :: proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error) 
 	kind := input.kind.? or_else .tea
 	limit := int(input.limit.? or_else MOST)
 	open := input.open.? or_else true
+	log.debugf("item %d with %d names", i64(input.id), len(input.names))
 
 	item, found := runik.read(&caps.items, input.id)
 	if !found {
 		if input.id != 0 {
+			log.warnf("nobody made item %d", i64(input.id))
 			return {}, Not_Found{fmt.aprintf("no item %d", i64(input.id))}
 		}
 		item = runik.create(&caps.items, Item{kind = kind, name = "new " + "item", price = 1.5, until = caps.now, open = true})
@@ -198,9 +202,14 @@ word_in :: proc(text: string) -> (word: Word, ok: bool) {
 	return word, true
 }
 
+// The dice are thrown before the first question and after the last. In the sandbox the handler starts again
+// after each of them, and gets the same numbers every time.
 merge :: proc(caps: ^Merge_Caps, input: Merge_Request) -> (answer: Merge_Answer, err: Merge_Error) {
+	dice := make([dynamic]int)
+	append(&dice, 1 + rand.int_max(6))
 	item := runik.read(&caps.items, input.id, Not_Found{"no such item"}) or_return
 	if traits := traits_of(item); .milky in traits && .open not_in traits {
+		log.errorf("the milk of item %d is gone", i64(item.id))
 		return {}, Closed{"the milk is gone"}
 	}
 	for id in input.others {
@@ -224,6 +233,15 @@ merge :: proc(caps: ^Merge_Caps, input: Merge_Request) -> (answer: Merge_Answer,
 		sums[i] = counts[name] if name in counts else -1
 	}
 	answer.sums, answer.notes, answer.words = sums, tally.notes, tally.words
+
+	if rand.float64() < 0.5 {
+		append(&dice, 1 + rand.int_max(6))
+	}
+	answer.dice = dice[:]
+	names := slice.clone(input.names)
+	rand.shuffle(names)
+	answer.pick = rand.choice(names)
+	log.infof("item %d threw %v and picked %q", i64(item.id), answer.dice, answer.pick)
 	return
 }
 

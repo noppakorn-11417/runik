@@ -1,7 +1,6 @@
 #+build !freestanding
 package runik
 
-import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -25,23 +24,52 @@ time_now :: proc() -> Time {
 // time_text writes at least milliseconds. It fails for a year that RFC 3339 cannot write.
 @(private)
 time_text :: proc(t: Time) -> (text: string, ok: bool) {
+	b := strings.builder_make(0, 27)
+	ok = write_time(&b, t)
+	return strings.to_string(b), ok
+}
+
+// write_time is time_text without fmt, which takes longer than all the rest. serve writes a time for every
+// request.
+@(private)
+write_time :: proc(b: ^strings.Builder, t: Time) -> bool {
 	days, rest := i64(t) / DAY, i64(t) % DAY
 	if rest < 0 {
 		days, rest = days - 1, rest + DAY
 	}
 	date, err := datetime.ordinal_to_date(datetime.Ordinal(days) + unix_epoch())
 	if err != .None || date.year < 1 || date.year > 9999 {
-		return "", false
+		return false
 	}
-	b := strings.builder_make(0, 27)
 	seconds, micros := rest / SECOND, rest % SECOND
-	fmt.sbprintf(&b, "%04d-%02d-%02dT%02d:%02d:%02d.", date.year, date.month, date.day, seconds / 3600, seconds / 60 % 60, seconds % 60)
-	if micros % 1000 == 0 {
-		fmt.sbprintf(&b, "%03dZ", micros / 1000)
-	} else {
-		fmt.sbprintf(&b, "%06dZ", micros)
+	parts := [?]struct {
+		value: i64,
+		width: int,
+		after: byte,
+	}{{date.year, 4, '-'}, {i64(date.month), 2, '-'}, {i64(date.day), 2, 'T'}, {seconds / 3600, 2, ':'}, {seconds / 60 % 60, 2, ':'}, {seconds % 60, 2, '.'}}
+	for part in parts {
+		write_digits(b, part.value, part.width)
+		strings.write_byte(b, part.after)
 	}
-	return strings.to_string(b), true
+	if micros % 1000 == 0 {
+		write_digits(b, micros / 1000, 3)
+	} else {
+		write_digits(b, micros, 6)
+	}
+	strings.write_byte(b, 'Z')
+	return true
+}
+
+// write_digits writes a number that is not negative with zeros in front, as in 007.
+@(private)
+write_digits :: proc(b: ^strings.Builder, value: i64, width: int) {
+	digits: [20]byte
+	v := value
+	for i := width - 1; i >= 0; i -= 1 {
+		digits[i] = '0' + byte(v % 10)
+		v /= 10
+	}
+	strings.write_bytes(b, digits[:width])
 }
 
 @(private)

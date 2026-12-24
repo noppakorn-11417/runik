@@ -9,6 +9,7 @@ import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
 // be reached. Every request is a turn on the thread that brought it, and nothing there waits for anything.
@@ -20,12 +21,16 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		waiting = make([dynamic]^Job),
 	}
 	defer delete(front.waiting)
+	// The threads of the server start with this context, so what core:http/server warns about comes out.
+	context.logger = {log_of_server, nil, .Debug, {}}
 	server := http.server_make({
-		address      = address,
-		port         = port,
+		address              = address,
+		port                 = port,
 		// A record has its lines in the order in which things happened, so one thread brings them.
-		thread_count = 1 if app.tries else app.threads,
-		handlers     = {http.body_parser, http.handler(&front, answer)},
+		thread_count         = 1 if app.tries else app.threads,
+		handlers             = {http.body_parser, http.handler(&front, answer)},
+		thread_initializer   = gather,
+		thread_deinitializer = write_gathered,
 	})
 	if err := http.listen(&server); err != nil {
 		return fmt.aprintf("cannot listen on port %d: %v", port, err)
@@ -45,6 +50,8 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread.destroy(native) // which waits for it to end
 	}
 	opened(&server)
+	gather()
+	defer write_gathered()
 	if err := http.serve(&server); err != nil {
 		return fmt.aprintf("%v", err)
 	}
@@ -76,29 +83,35 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 
 	front := (^Front)(data)
 	app := front.app
-	body, ok := http.body_parser_collect(ctx)
-	if !ok {
-		send(ctx, refuse(400, "invalid", "the body cannot be read"))
-		return
-	}
+	since, now, id := time.tick_now(), time_now(), next_request()
 	// The server leaves out the body of the answer to a HEAD itself.
 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
+	body, ok := http.body_parser_collect(ctx)
+	if !ok {
+		refused(app, ctx, refuse(400, "invalid", "the body cannot be read"), now, id, method, nil, since)
+		return
+	}
 	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body))
 	if !fits {
-		send(ctx, out)
+		refused(app, ctx, out, now, id, method, route, since)
 		return
 	}
 	turn := Turn {
 		app    = app,
 		route  = route,
-		now    = time_now(),
+		now    = now,
+		id     = id,
+		since  = since,
 		input  = input,
 		memory = context.allocator,
 		ctx    = ctx,
 		over = proc(t: ^Turn) {
 			ctx := (^http.Ctx)(t.ctx)
 			context.temp_allocator = http.temp_allocator(ctx)
-			send(ctx, t.out)
+			if !t.app.quiet {
+				request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
+			}
+			send(ctx, t.out, t.id) // after this the turn may be gone
 		},
 	}
 	if app.sandbox.ready != nil || !route.stores || app.adapter == nil {
@@ -106,6 +119,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 	// This thread also carries the connections of other clients, so it must not wait inside a handler.
+	turn.over = nil // run_native answers on this thread
 	job := http.context_add(ctx, Job{turn = turn, ctx = ctx, loop = nbio.current_thread_event_loop()})
 	sync.guard(&front.lock)
 	append(&front.waiting, job)
@@ -152,32 +166,32 @@ run_native :: proc(front: ^Front) {
 					page     = strings.clone(job.turn.out.page, context.temp_allocator),
 				}
 				free_memory(&job.memory)
-				send(job.ctx, out)
+				t := &job.turn
+				if !t.app.quiet {
+					request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
+				}
+				send(job.ctx, out, t.id)
 			}, l = job.loop)
 		}
 	}
 }
 
-@(private)
-report :: proc(t: ^Turn) {
-	switch out := t.out; {
-	case out.fault != "":
-		// The client only learns that the handler failed. Whoever runs the app gets the reason, and a record
-		// has the request.
-		if t.at == "" {
-			now, _ := time_text(t.now)
-			fmt.eprintfln("runik: %s %s: %s", now, t.route.pattern, out.fault)
-		}
-	case out.strain > 50 && !sync.atomic_exchange(&t.route.strained, true):
-		// Tests have little data, and tables grow. Somebody should know before it starts to fail.
-		now, _ := time_text(t.now)
-		fmt.eprintfln("runik: %s %s: this request used %d%% of what a handler may use, and at 100%% it fails. It should read fewer rows, or ask fewer questions one after the other", now, t.route.pattern, out.strain)
+// refused answers a request that reached no handler.
+@(private = "file")
+refused :: proc(app: ^App, ctx: ^http.Ctx, out: Outcome, now: Time, id: u64, method: string, r: ^Route, since: time.Tick) {
+	send(ctx, out, id)
+	if !app.quiet {
+		request_line(now, id, method, r, out.status, since, 0)
 	}
 }
 
+// send gives a 500 and a 503 the id of the request, so that whoever sees one can say which it was.
 @(private)
-send :: proc(ctx: ^http.Ctx, out: Outcome) {
+send :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	ctx.res.status = http.Status(out.status)
+	if out.status == 500 || out.status == 503 {
+		http.set_header(ctx, "X-Request-Id", request_id(id))
+	}
 	if out.allow != "" {
 		http.set_header(ctx, "Allow", out.allow)
 	}

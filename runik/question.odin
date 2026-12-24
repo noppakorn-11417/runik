@@ -31,6 +31,8 @@ Verb :: enum {
 	Finish,
 	Crash,
 	Describe,
+	Log,
+	Seed,
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,
@@ -106,6 +108,19 @@ Crash :: struct {
 	prefix, message, file: string,
 	line:                  int,
 }
+
+// Log_Line is what a handler in the sandbox writes with core:log. The host adds which request it belongs to.
+@(private)
+Log_Line :: struct {
+	level: runtime.Logger_Level,
+	text:  string,
+	file:  string,
+	line:  int,
+}
+
+// Seed starts the random numbers of a turn. The generator is the one of base:runtime, ChaCha8, on both sides.
+@(private)
+Seed :: [32]byte
 
 // MEMORY_LIMIT is what an instance of the module may have, and what may go in and come out of it.
 @(private)

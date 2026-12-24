@@ -25,10 +25,13 @@ USAGE :: `usage:
                         and add every request to the file in the form of a story
     --native            run the handlers as a part of this program, to debug: a handler that crashes takes
                         the whole app with it
+    --quiet             write no line for each request. What handlers log, and what went wrong, still
+                        comes out
   replay <file>         run today's handlers on a record or a story and print the differences
     --native            without the sandbox
   stories <dir>         run every story in a directory, and check that together they show every way an
                         operation can end
+    --memory <file>     write how much memory each operation took at most in the sandbox
   database              print which database this app was built for
   queries <file>        print as JSON what the database says about each line of the file: the pattern of an
                         operation, a tab, and a query that it asks. For ./check
@@ -52,17 +55,22 @@ module_inside :: proc() -> []byte {
 command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	context.allocator = store_allocator()
 	name := args[0] if len(args) > 0 else ""
-	native, record, address, argument := false, "", "", ""
+	native, quiet, record, memory, address, argument := false, false, "", "", "", ""
 	rest := args[1:] if len(args) > 1 else nil
 	for i := 0; i < len(rest); i += 1 {
 		switch {
 		case rest[i] == "--native":
 			native = true
+		case rest[i] == "--quiet":
+			quiet = true
 		case rest[i] == "--record" && i + 1 < len(rest):
 			record = rest[i + 1]
 			i += 1
 		case rest[i] == "--address" && i + 1 < len(rest):
 			address = rest[i + 1]
+			i += 1
+		case rest[i] == "--memory" && i + 1 < len(rest):
+			memory = rest[i + 1]
 			i += 1
 		case argument == "":
 			argument = rest[i]
@@ -77,9 +85,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	problem := USAGE
 	switch {
 	case name == "serve":
-		problem = serve_command(contract, argument if argument != "" else "8080", record, native, address)
+		problem = serve_command(contract, argument if argument != "" else "8080", record, native, address, quiet)
 	case name == "stories" && argument != "":
-		return 0 if stories(contract, argument) == 0 else 1
+		return 0 if stories(contract, argument, memory) == 0 else 1
 	case name == "replay" && argument != "":
 		text, err := os.read_entire_file(argument, context.allocator)
 		if err != nil {
@@ -105,7 +113,7 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 }
 
 @(private)
-serve_command :: proc(contract: proc(app: ^App), port_text, record: string, native: bool, address_text: string) -> (problem: string) {
+serve_command :: proc(contract: proc(app: ^App), port_text, record: string, native: bool, address_text := "", quiet := false) -> (problem: string) {
 	port, ok := strconv.parse_int(port_text)
 	if !ok {
 		return fmt.aprintf("%q is not a port", port_text)
@@ -139,6 +147,7 @@ serve_command :: proc(contract: proc(app: ^App), port_text, record: string, nati
 	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if native else module); problem != "" {
 		return
 	}
+	app.quiet = quiet
 	return serve(&app, address, port, proc(server: ^http.Server) {
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 			return http.shutdown_async((^http.Server)(server))

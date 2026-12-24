@@ -1,13 +1,15 @@
-# A tea and a milk to work with.
+# A tea and a milk to work with. Merging throws one die or two, and picks one of the names. Each line has its own
+# numbers, and they are the same every time.
 2026-12-23T09:00:00Z	-	POST /items	{"id":0,"names":["bbb","aaa","ccc"]}	200	[{"id":1,"kind":"tea","name":"bbb, ccc","count":0,"price":1.5,"until":"2026-12-23T09:00:00.000Z","open":true}]	?
 2026-12-23T09:00:01Z	-	POST /items	{"id":0,"kind":"milk","names":[]}	200	[{"id":1,"kind":"tea","name":"bbb, ccc","count":0,"price":1.5,"until":"2026-12-23T09:00:00.000Z","open":true},{"id":2,"kind":"milk","name":"new item","count":0,"price":1.5,"until":"2026-12-23T09:00:01.000Z","open":true}]	?
 # Only notes such as tea=3 count, and only with a number below ten. The rest is there and says nothing.
-2026-12-23T09:00:02Z	-	POST /merge	{"id":1,"others":[2],"notes":["tea=3","milk=2","tea=4","many=12","ten=10","nine=9","nothing","a=b","a=1=2"],"names":["tea","milk","many","ten","nine","nothing","a",""]}	200	{"name":"","sums":[7,2,-1,-1,9,-1,-1,-1],"notes":9,"words":4}	?
-2026-12-23T09:00:03Z	-	POST /merge	{"id":2,"others":[],"notes":[],"names":[]}	200	{"name":"new item","sums":[],"notes":0,"words":0}	?
+2026-12-23T09:00:02Z	-	POST /merge	{"id":1,"others":[2],"notes":["tea=3","milk=2","tea=4","many=12","ten=10","nine=9","nothing","a=b","a=1=2"],"names":["tea","milk","many","ten","nine","nothing","a",""]}	200	{"name":"","sums":[7,2,-1,-1,9,-1,-1,-1],"notes":9,"words":4,"dice":[4,3],"pick":"ten"}	?
+2026-12-23T09:00:03Z	-	POST /merge	{"id":2,"others":[],"notes":[],"names":[]}	200	{"name":"new item","sums":[],"notes":0,"words":0,"dice":[4,5],"pick":""}	?
+2026-12-23T09:00:03.5Z	-	POST /merge	{"id":2,"others":[],"notes":[],"names":["a","b","c","d"]}	200	{"name":"new item","sums":[-1,-1,-1,-1],"notes":0,"words":0,"dice":[1],"pick":"a"}	?
 2026-12-23T09:00:04Z	-	POST /merge	{"id":9,"others":[],"notes":[],"names":[]}	404	{"error":"not_found","message":"no such item"}	-
 2026-12-23T09:00:05Z	-	POST /merge	{"id":1,"others":[2,9],"notes":[],"names":[]}	404	{"error":"not_found","message":"no such item next to it"}	-
 # After two days both are closed, and only the milk is gone.
 2026-12-25T09:00:06Z	-	POST /items	{"id":2,"kind":"milk","names":[]}	200	[{"id":1,"kind":"tea","name":"bbb, ccc","count":0,"price":1.5,"until":"2026-12-23T09:00:00.000Z","open":true},{"id":2,"kind":"milk","name":"new item","count":0,"price":0.5,"until":"2026-12-23T09:00:01.000Z","open":false}]	?
 2026-12-25T09:00:07Z	-	POST /items	{"id":1,"names":[]}	200	[{"id":1,"kind":"tea","name":"","count":0,"price":0.5,"until":"2026-12-23T09:00:00.000Z","open":false},{"id":2,"kind":"milk","name":"new item","count":0,"price":0.5,"until":"2026-12-23T09:00:01.000Z","open":false}]	?
 2026-12-25T09:00:08Z	-	POST /merge	{"id":2,"others":[],"notes":[],"names":[]}	409	{"error":"closed","message":"the milk is gone"}	-
-2026-12-25T09:00:09Z	-	POST /merge	{"id":1,"others":[],"notes":[],"names":[]}	200	{"name":"","sums":[],"notes":0,"words":0}	?
+2026-12-25T09:00:09Z	-	POST /merge	{"id":1,"others":[],"notes":[],"names":[]}	200	{"name":"","sums":[],"notes":0,"words":0,"dice":[2],"pick":""}	?

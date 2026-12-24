@@ -22,6 +22,9 @@ import "core:strings"
 // A story is written by somebody, and says what has to happen. A record is written by the app while
 // somebody tries it: `serve --record`. Both are played by `replay`. The rows live in the database, and the
 // file is what was asked of them.
+//
+// A turn that took a random number has an eighth column in a record: the seed of its numbers, see
+// chance.odin. A line without one, as in a story or an older record, gets a seed from what it says.
 @(private)
 Line :: struct {
 	now:      Time,
@@ -30,6 +33,7 @@ Line :: struct {
 	status:   string,
 	response: string,
 	writes:   string,
+	seed:     Maybe(Seed),
 }
 
 @(private)
@@ -40,7 +44,8 @@ line_of :: proc(t: ^Turn, input: string, is_page := false) -> string {
 	now, _ := time_text(t.now)
 	response := shown(t, is_page) if t.out.response != "" else NOTHING
 	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
-	return fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, input, t.out.status, response, writes)
+	line := fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, input, t.out.status, response, writes)
+	return fmt.aprintf("%s\t%s", line, seed_text(t.seed)) if t.seeded else line
 }
 
 // shown is what a turn answered, as a line has it.
@@ -56,19 +61,24 @@ shown :: proc(t: ^Turn, is_page: bool) -> string {
 @(private)
 read_line :: proc(text: string) -> (line: Line, problem: string) {
 	columns := strings.split(text, "\t")
-	if len(columns) != 7 {
-		return line, fmt.aprintf("a line has 7 columns with a tab between them, this one has %d", len(columns))
+	if len(columns) != 7 && len(columns) != 8 {
+		return line, fmt.aprintf("a line has 7 columns with a tab between them, and an eighth for a seed. This one has %d", len(columns))
+	}
+	if len(columns) == 8 {
+		seed, is_seed := read_seed(columns[7])
+		if !is_seed {
+			return line, "the eighth column is the seed of the random numbers of the turn: 64 hex digits"
+		}
+		line.seed = seed
 	}
 	if columns[1] != NOTHING {
 		return line, fmt.aprintf("the second column is the caller, and nobody can log in yet: write %s", NOTHING)
 	}
-	line = {
-		route    = columns[2],
-		input    = columns[3],
-		status   = columns[4],
-		response = columns[5],
-		writes   = columns[6],
-	}
+	line.route = columns[2]
+	line.input = columns[3]
+	line.status = columns[4]
+	line.response = columns[5]
+	line.writes = columns[6]
 	line.now, problem = read_time(columns[0])
 	return line, fmt.aprintf("%s: %s", columns[0], problem) if problem != "" else ""
 }
@@ -304,6 +314,7 @@ retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := A
 		attempt = attempt,
 		judge   = judge,
 	}
+	t.seed, t.seeded = told.line.seed.? or_else {}, told.line.seed != nil
 	problem: string
 	if t.input, problem = from_request_json(told.route, told.line.input); problem == "" {
 		play(t)
@@ -349,12 +360,27 @@ in_one_line :: proc(status, response, writes: string) -> string {
 @(private)
 Turns :: map[string]int
 
+// Logged is what each line of a story wrote to the log, by its number.
+@(private)
+Logged :: map[int]string
+
+// Needed is the most memory that a line took in the sandbox, for each operation.
+@(private)
+Needed :: map[string]Need
+
+@(private)
+Need :: struct {
+	bytes: int,
+	at:    string, // the line
+}
+
 // replay runs today's handlers on the lines of a record or a story, in a store that is empty at first, and
 // prints every difference. The store moves on by what the line says was written: what a handler writes
 // otherwise is undone, and the rows of the line are put in its place. So one difference does not cause the
-// next. A line that says "?" there leaves it to the handler.
+// next. A line that says "?" there leaves it to the handler. With `logged` the log of each line has to be the
+// same as in an earlier replay, and the first replay fills it in.
 @(private)
-replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = nil, journal: ^strings.Builder = nil) -> (differences: int) {
+replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = nil, journal: ^strings.Builder = nil, logged: ^Logged = nil, needed: ^Needed = nil) -> (differences: int) {
 	if app.adapter != nil {
 		if problem := app.adapter.trying.empty(app); problem != "" {
 			fmt.eprintfln("%s: the store cannot be emptied: %s", name, problem)
@@ -404,9 +430,23 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 				seen[strings.clone(fmt.aprintf("%s page", r.pattern), caller)] += 1
 			}
 		}
-		if got != told.expected {
+		before, is_known := "", false
+		if logged != nil {
+			before, is_known = logged[number]
+		}
+		switch {
+		case got != told.expected:
 			differences += 1
 			fmt.eprintfln("%s: %s %s\n  expected  %s\n  got       %s", at, r.pattern, told.line.input, told.expected, got)
+			fmt.eprint(logged_lines(t.out.log))
+		case is_known && before != t.out.log:
+			differences += 1
+			fmt.eprintfln("%s: %s %s writes another log\n  expected  %s\n  got       %s", at, r.pattern, told.line.input, in_one_line_log(before), in_one_line_log(t.out.log))
+		case logged != nil && !is_known:
+			logged[number] = strings.clone(t.out.log, caller)
+		}
+		if needed != nil && !t.native && t.out.fault == "" && t.needed > needed[r.pattern].bytes {
+			needed[strings.clone(r.pattern, caller)] = {t.needed, strings.clone(at, caller)}
 		}
 		if journal != nil {
 			fmt.sbprintln(journal, line_of(t, told.line.input, told.is_page))

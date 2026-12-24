@@ -1,0 +1,15 @@
+# The most memory that one request of each operation takes in the stories, in the sandbox, rounded up to a
+# power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
+GET /orders	1 KB
+GET /orders/:id	1 KB
+POST /orders	1 KB
+POST /orders/:id/pay	1 KB
+POST /orders/send	1 KB
+GET /orders/:id/comments	1 KB
+POST /orders/:id/comments	1 KB
+GET /reports/states	1 KB
+GET /reports/items	1 KB
+POST /customers	1 KB
+GET /customers/:id/ledger	1 KB
+GET /customers/search	2 KB
+POST /stock/:item	1 KB

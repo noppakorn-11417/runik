@@ -31,3 +31,5 @@ cheap.sql: `id` is left out
     and a request can show the difference only by luck.
 count.sql: `union all` is `union`
     Each round counts one higher, so no two rows are the same.
+merge: `rand.float64() < 0.5` is `rand.float64() <= 0.5`
+    A number of the generator is exactly one half only by a chance of one in 2^53.

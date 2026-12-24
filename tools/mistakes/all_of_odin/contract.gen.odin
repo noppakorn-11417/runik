@@ -79,6 +79,8 @@ Merge_Answer :: struct {
 	sums:  []int,
 	notes: int,
 	words: int,
+	dice:  []int,
+	pick:  string,
 }
 Merge_Error :: union {
 	Not_Found,

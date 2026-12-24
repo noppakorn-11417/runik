@@ -7,13 +7,14 @@
 //	          what each one does now
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
 //	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
-//	          the sandbox. Together the stories show every way an operation can end. An app with a database
-//	          runs them on one of the same kind, which RUNIK_TEST_DATABASE names
+//	          the sandbox, with the same lines of the log each time. Together the stories show every way an
+//	          operation can end, and no operation needs more memory than memory.txt says. An app with a
+//	          database runs them on one of the same kind, which RUNIK_TEST_DATABASE names
 //	caught    with a mistake anywhere in a handler, some story gets another answer
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
 //	./check [--json] [--strict] [app]     default notes
-//	./check --write-queries [app]   for ./generate: write the queries.txt of an app that compiles
+//	./check --write-queries [app]   for ./generate: write the queries.txt and memory.txt of an app that compiles
 //
 // With --strict a step that did not run, or ran only in part, has failed. CI uses it: there, what did not run
 // must not look like what passed.
@@ -79,7 +80,12 @@ main :: proc() {
 		os.exit(1)
 	}
 	if writes_queries {
-		write_queries()
+		// Only the program of the app can say what a query does and how much memory a request takes.
+		compiles := compile().status == .ok
+		write_queries(compiles)
+		if reason := write_memory(compiles); reason != "" {
+			fmt.printfln("%s is as it was: %s", in_app("memory.txt"), reason)
+		}
 		return
 	}
 
@@ -260,15 +266,15 @@ queries :: proc() -> Step {
 	return passed(NAME)
 }
 
-// write_queries is for ./generate. Only the program of the app can say what a query does, so it has to compile.
-write_queries :: proc() {
+// write_queries is for ./generate.
+write_queries :: proc(compiles: bool) {
 	txt := in_app("queries.txt")
 	if !has_queries() {
 		os.remove(txt)
 		return
 	}
 	reason := ""
-	if compile().status != .ok {
+	if !compiles {
 		reason = "the app does not compile, ./check says why"
 	} else if problems, made := make_queries(); !made {
 		reason = problems[0].message if len(problems) > 0 else "nothing was made"
@@ -399,6 +405,11 @@ test :: proc() -> Step {
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
 	if database != "" && expect(&problems, module_of(ALL_OF_ODIN)) && expect(&problems, program_of(ALL_OF_ODIN)) {
+		// Natively and in the sandbox, with the same answers, logs and random numbers.
+		env, _ := database_of(ALL_OF_ODIN)
+		if output, exit_code := run({program_path(ALL_OF_ODIN), "stories", ALL_OF_ODIN + "/stories"}, env); exit_code != 0 {
+			append(&problems, ..said_by_program(ALL_OF_ODIN, output))
+		}
 		found, _ := uncaught(ALL_OF_ODIN)
 		append(&problems, ..found)
 	}
@@ -496,11 +507,117 @@ stories :: proc() -> Step {
 	if missing != "" {
 		return {name = NAME, status = .failed, problems = slice.clone([]Problem{{message = missing}})}
 	}
-	output, exit_code := run({program_path(app), "stories", in_app("stories")}, env)
-	if exit_code == 0 {
-		return passed(NAME)
+	output, exit_code := run({program_path(app), "stories", in_app("stories"), "--memory", MEASURED}, env)
+	if exit_code != 0 {
+		return {name = NAME, status = .failed, problems = said_by_program(app, output)}
 	}
-	return {name = NAME, status = .failed, problems = said_by_program(app, output)}
+	if problems := more_memory(); len(problems) > 0 {
+		return {name = NAME, status = .failed, problems = problems}
+	}
+	return passed(NAME)
+}
+
+// What the stories measured: for each operation, the most memory that one request took in the sandbox.
+MEASURED :: "build/memory_measured.txt"
+
+// memory.txt says how much memory one request of each operation may take in the stories, as a human accepted
+// it. It is rounded up to a power of two, and at least 1 KB, so that a small change does not change it and
+// somebody still reads the difference:
+//
+//	GET /notes	4 KB
+//
+// A request that needs more fails the step until ./generate has written the new size for a human to accept.
+// ./generate keeps a size while the operation fits it, and makes it smaller only at a quarter of it.
+Measured :: struct {
+	pattern: string,
+	bytes:   int,
+	at:      string, // the line of the story
+}
+
+read_measured :: proc() -> []Measured {
+	text, _ := os.read_entire_file(MEASURED, context.allocator)
+	list: [dynamic]Measured
+	rest := string(text)
+	for line in strings.split_lines_iterator(&rest) {
+		if columns := strings.split(line, "\t"); len(columns) == 3 {
+			append(&list, Measured{columns[0], strconv.parse_int(columns[1]) or_else 0, columns[2]})
+		}
+	}
+	return list[:]
+}
+
+// read_memory gives the sizes of memory.txt in KB, by operation, and the line of each.
+read_memory :: proc() -> (sizes: map[string][2]int) {
+	text, _ := os.read_entire_file(in_app("memory.txt"), context.allocator)
+	rest := string(text)
+	for number := 1; rest != ""; number += 1 {
+		line, _ := strings.split_lines_iterator(&rest)
+		pattern, _, size := strings.partition(line, "\t")
+		if kb, ok := strconv.parse_int(strings.trim_suffix(size, " KB")); ok && !strings.has_prefix(line, "#") {
+			sizes[pattern] = {kb, number}
+		}
+	}
+	return
+}
+
+kb_for :: proc(bytes: int) -> int {
+	kb := 1
+	for kb * 1024 < bytes {
+		kb *= 2
+	}
+	return kb
+}
+
+more_memory :: proc() -> []Problem {
+	txt := in_app("memory.txt")
+	if !os.exists(txt) {
+		return slice.clone([]Problem{{txt, 0, "it is not there yet: run ./generate"}})
+	}
+	sizes := read_memory()
+	problems: [dynamic]Problem
+	for m in read_measured() {
+		accepted, is_known := sizes[m.pattern]
+		switch {
+		case !is_known:
+			append(&problems, Problem{txt, 1, fmt.aprintf("%s is not in it: run ./generate", m.pattern)})
+		case m.bytes > accepted[0] * 1024:
+			append(&problems, Problem{txt, accepted[1], fmt.aprintf("%s needs more memory than %d KB: %d bytes in %s. Run ./generate, and a human looks at the difference", m.pattern, accepted[0], m.bytes, m.at)})
+		}
+		delete_key(&sizes, m.pattern)
+	}
+	for pattern, accepted in sizes {
+		append(&problems, Problem{txt, accepted[1], fmt.aprintf("no story runs %s any more: run ./generate", pattern)})
+	}
+	return problems[:]
+}
+
+// write_memory is for ./generate.
+write_memory :: proc(compiles: bool) -> (reason: string) {
+	if !compiles || len(build_program()) > 0 {
+		return "the app does not compile, ./check says why"
+	}
+	env, missing := database_of(app)
+	if missing != "" {
+		return missing
+	}
+	if _, exit_code := run({program_path(app), "stories", in_app("stories"), "--memory", MEASURED}, env); exit_code != 0 {
+		return "the stories do not pass, ./check says why"
+	}
+	sizes := read_memory()
+	b := strings.builder_make()
+	strings.write_string(&b, "# The most memory that one request of each operation takes in the stories, in the sandbox, rounded up to a\n")
+	strings.write_string(&b, "# power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.\n")
+	for m in read_measured() {
+		kb := kb_for(m.bytes)
+		if accepted, is_known := sizes[m.pattern]; is_known && m.bytes <= accepted[0] * 1024 && kb * 4 > accepted[0] {
+			kb = accepted[0]
+		}
+		fmt.sbprintfln(&b, "%s\t%d KB", m.pattern, kb)
+	}
+	if err := os.write_entire_file(in_app("memory.txt"), b.buf[:]); err != nil {
+		return fmt.aprintf("cannot write it: %v", err)
+	}
+	return ""
 }
 
 // said_by_program reads the problems that the program of an app prints. It names a query or a page as the app
@@ -767,7 +884,7 @@ accepted :: proc() -> Step {
 
 	files: [dynamic]string
 	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
-	for name in ([]string{"database.gen.odin", "uncaught.txt", "queries.txt"}) {
+	for name in ([]string{"database.gen.odin", "uncaught.txt", "queries.txt", "memory.txt"}) {
 		if os.exists(in_app(name)) {
 			append(&files, in_app(name))
 		}

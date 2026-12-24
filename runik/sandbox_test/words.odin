@@ -2,7 +2,9 @@ package sandbox_test
 
 import "../../runik"
 import "core:fmt"
+import "core:log"
 import "core:math"
+import "core:math/rand"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -72,5 +74,17 @@ use_words :: proc(caps: ^Use_Words_Caps, input: Use_Words_Request) -> []string {
 		strings.contains(text, part), strings.count(text, part), strings.equal_fold(text, part), strings.has_prefix(text, part),
 		strings.has_suffix(text, part), strings.index(text, part), utf8.rune_count_in_string(text),
 	))
+
+	// Each seed gives other numbers, so only what does not depend on them is said. The stories of
+	// tools/mistakes/all_of_odin show the numbers themselves.
+	shuffled := slice.clone(input.ints)
+	rand.shuffle(shuffled)
+	slice.sort(shuffled)
+	chance := rand.float64()
+	append(&said, fmt.aprintf("%v %v %v %v", shuffled, rand.int_max(1), rand.choice([]string{text}), chance >= 0 && chance < 1))
+	log.debugf("%d texts", len(said))
+	log.infof("%q", text)
+	log.warnf("%v", input.reals)
+	log.errorf("%x", input.ints)
 	return said[:]
 }

@@ -24,9 +24,10 @@ open_to_try :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (pr
 
 // stories runs every story in a directory. A story starts from an empty store and says what each request
 // has to answer. Together they have to show every way an operation can end, because a way that nobody
-// showed is one that nobody looked at.
+// showed is one that nobody looked at. With a path for `memory` it writes there how much memory each
+// operation took at most in the sandbox: its pattern, a tab, the bytes, a tab and the line of the story.
 @(private)
-stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
+stories :: proc(contract: proc(app: ^App), dir: string, memory := "") -> (problems: int) {
 	files, err := os.read_all_directory_by_path(dir, context.allocator)
 	if err != nil {
 		fmt.eprintfln("cannot read %s: %v", dir, err)
@@ -47,6 +48,7 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 
 	thread.create_and_start(stop_what_never_ends)
 	seen := make(Turns)
+	needed := make(Needed)
 	for file in files {
 		if !strings.has_suffix(file.name, ".tsv") {
 			continue
@@ -59,20 +61,21 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 			continue
 		}
 		journal := strings.builder_make()
+		logged := make(Logged)
 		// Natively first, where a handler runs once and a question waits for its answer.
-		differences := replay(&app, path, string(text), true, &seen, &journal)
+		differences := replay(&app, path, string(text), true, &seen, &journal, &logged)
 		if differences == 0 {
 			// Once more, from what the first time gave. A handler that remembers something outside the
 			// tables gives another answer now, and so does a row that changes by being written down.
-			differences = replay(&app, path, strings.to_string(journal), true)
+			differences = replay(&app, path, strings.to_string(journal), true, logged = &logged)
 			if differences > 0 {
 				fmt.eprintfln("%s: these differences appear only the second time it runs", path)
 			}
 		}
 		if differences == 0 && app.sandbox.ready != nil {
 			// The same in the sandbox, where a handler starts again after every question that waits. Every
-			// column has to be what it is natively.
-			differences = replay(&app, path, strings.to_string(journal))
+			// column has to be what it is natively, and so has every line of the log.
+			differences = replay(&app, path, strings.to_string(journal), logged = &logged, needed = &needed)
 			if differences > 0 {
 				fmt.eprintfln("%s: these differences appear only in the sandbox", path)
 			}
@@ -115,6 +118,18 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 	for name in unasked {
 		fmt.eprintfln("%s/queries/%s: no story runs it", filepath.dir(strings.trim_right(dir, "/")), name)
 		problems += 1
+	}
+	if memory != "" && problems == 0 {
+		b := strings.builder_make()
+		for r in app.routes {
+			if need, is_known := needed[r.pattern]; is_known {
+				fmt.sbprintfln(&b, "%s\t%d\t%s", r.pattern, need.bytes, need.at)
+			}
+		}
+		if write_err := os.write_entire_file(memory, b.buf[:]); write_err != nil {
+			fmt.eprintfln("cannot write %s: %v", memory, write_err)
+			problems += 1
+		}
 	}
 	return
 }

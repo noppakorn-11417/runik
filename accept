@@ -1,5 +1,5 @@
 #!/bin/sh
-# For a human. Shows how the contract, the stories, queries.txt and the vocabulary differ from what was accepted
+# For a human. Shows how the contract, the stories, queries.txt, memory.txt and the vocabulary differ from what was accepted
 # before and, on "yes", accepts them as they are now.
 #
 #   ./accept [app]     default notes
@@ -25,7 +25,7 @@ esac
 # Without Node, ./check cannot compare the .gen.odin files with contract.tsp. Then a human reads them too.
 compared=$(tr -d ' \n' <build/check.json | grep -c '"name":"contract","status":"ok"')
 
-files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/database.gen.odin "$app"/uncaught.txt "$app"/queries.txt 2>/dev/null) $(ls "$app"/stories/*)"
+files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/database.gen.odin "$app"/uncaught.txt "$app"/queries.txt "$app"/memory.txt 2>/dev/null) $(ls "$app"/stories/*)"
 for file in $files; do
 	before=$(sed -n "s|^\([0-9a-f]*\) $file\$|\1|p" "$app/accepted.txt" 2>/dev/null)
 	[ "$before" = "$(git hash-object "$file")" ] && continue

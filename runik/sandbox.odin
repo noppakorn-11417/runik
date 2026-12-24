@@ -56,6 +56,7 @@ Sandbox :: struct {
 	ready:   ^wasmtime.Instance_Pre, // the module, compiled and linked. nil runs handlers natively
 	data_at: int, // where the data of the module begins in its memory. Below it is the stack
 	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
+	heap_at: int, // where the memory that a turn is given begins
 	idle:    [64]^Room, // a place for every thread
 }
 
@@ -90,6 +91,7 @@ Visit :: struct {
 	is_done: bool,
 	problem: string, // why this side stopped the handler
 	sees:    u64, // the fingerprint of the contract in the module
+	heap_at: int, // as the module describes it
 }
 
 // Answer is a value for the handler, or a list of rows. Nothing is copied before the handler has room.
@@ -176,7 +178,7 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 		close_room(room)
 		return "the module in this program was built from another contract: build it again with ./release"
 	}
-	s.data_at = room.visit.used
+	s.data_at, s.heap_at = room.visit.used, room.visit.heap_at
 	memory := memory_of(&room.visit, room.inside)
 	end := len(memory)
 	for end > s.data_at && memory[end - 1] == 0 {
@@ -521,7 +523,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		if t != nil || q.limit < 0 || q.limit > len(memory) {
 			return stop(v, "it describes its contract at the wrong time")
 		}
-		v.sees, v.used = q.value, q.limit
+		v.sees, v.used, v.heap_at = q.value, q.limit, int(q.used)
 		v.is_done = true
 		return true
 	}
@@ -562,7 +564,14 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		}
 		v.is_done = true
 		conclude(t, data, done.failure, done.message)
+		t.needed = v.used - t.app.sandbox.heap_at
 		return true
+	case .Log:
+		line: Log_Line
+		copy_out(v, memory, q.value, type_info_of(Log_Line), &line, 0) or_return
+		return add_line(t, line.level, line.text, line.file, line.line) || stop(v, "it logs at a level that core:log does not have")
+	case .Seed:
+		return prepare(v, {type = type_info_of(Seed), values = one_value(seed_of(t))})
 	case .Crash:
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
@@ -586,6 +595,8 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Finish   = {},
 		.Crash    = {},
 		.Describe = {},
+		.Log      = {},
+		.Seed     = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}

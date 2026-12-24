@@ -1,8 +1,11 @@
 #+build !freestanding
 package runik
 
+import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import http "core:http/server"
+import "core:math/rand"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -91,6 +94,13 @@ what_time :: proc(caps: ^None) -> Far_Away {
 }
 
 @(private = "file")
+Thrown :: struct {number: int, at: Time}
+@(private = "file")
+throw :: proc(caps: ^None) -> Thrown {
+	return {rand.int_max(max(int)), caps.now}
+}
+
+@(private = "file")
 test_contract :: proc(app: ^App) {
 	route(app, "POST /items", type_of(add_item), add_item)
 	route(app, "GET /items/:id", type_of(get_item), get_item)
@@ -102,6 +112,7 @@ test_contract :: proc(app: ^App) {
 	route(app, "GET /search/fixed", type_of(fixed), fixed)
 	route(app, "POST /items/clear", type_of(fixed), fixed)
 	route(app, "GET /now", type_of(what_time), what_time)
+	route(app, "GET /throw", type_of(throw), throw)
 }
 
 @(private = "file")
@@ -688,4 +699,117 @@ the_core_names_no_database :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, files >= 15, "only %d files were read, so this test looked in the wrong place", files)
+}
+
+// The numbers of a live request come from a seed of the machine. Who knows the request and its time cannot
+// work them out: not the way a story does, and not with a hash of the two.
+@(test)
+nobody_can_work_out_a_random_number :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+	seen := make(map[int]bool)
+	for _ in 0 ..< 1000 {
+		out, r := call(&app, "GET", "/throw", "")
+		value, problem := from_json(out.response, type_info_of(Thrown))
+		testing.expect_value(t, problem, "")
+		thrown := (^Thrown)(value)^
+		testing.expectf(t, !seen[thrown.number], "%d came twice", thrown.number)
+		seen[thrown.number] = true
+
+		as_a_story := Turn{app = &app, route = r, now = thrown.at, at = "a story", memory = context.allocator}
+		as_a_story.input = new_value(request_type(r))
+		chance := runtime_state_of(seed_of(&as_a_story)^)
+		now := thrown.at
+		hashed := hash.fnv64a(transmute([]byte)r.pattern, hash.fnv64a(([^]byte)(&now)[:size_of(now)]))
+		guesses := []int{rand.int_max(max(int), chance), rand.int_max(max(int), runtime_state_of(hashed))}
+		for guess in guesses {
+			testing.expectf(t, guess != thrown.number, "%d can be worked out from the time %v", thrown.number, thrown.at)
+		}
+	}
+	testing.expect_value(t, len(seen), 1000)
+}
+
+@(private = "file")
+runtime_state_of :: proc(seed: $T) -> runtime.Random_Generator {
+	seed := seed
+	state := new(runtime.Default_Random_State)
+	generator := runtime.default_random_generator(state)
+	runtime.random_generator_reset_bytes(generator, ([^]byte)(&seed)[:size_of(seed)])
+	return generator
+}
+
+// A record has the seed of a turn that took a number. A line without one, as in a story or an older record,
+// gets the same seed from what it says every time.
+@(test)
+a_record_keeps_the_seed :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	testing.expect_value(t, open_to_try(&app, test_contract, nil), "")
+	defer close(&app)
+	story := "2026-12-23T09:00:00Z\t-\tGET /throw\t{}\t200\t-\t-"
+	journal := strings.builder_make()
+	testing.expect_value(t, replay(&app, "story", story, journal = &journal), 1) // nobody knows the number before, and the journal has it
+	line := strings.trim_space(strings.to_string(journal))
+	columns := strings.split(line, "\t")
+	testing.expect_value(t, len(columns), 8)
+	testing.expect_value(t, replay(&app, "record", line), 0)
+	testing.expect_value(t, replay(&app, "record", line), 0)
+	// The same line with the seed of another turn gets another number.
+	columns[7] = strings.repeat("ab", 32)
+	testing.expect_value(t, replay(&app, "record", strings.join(columns, "\t")), 1)
+	// And without the seed it is a story again, which gets its seed from the line.
+	testing.expect_value(t, replay(&app, "story", strings.join(columns[:7], "\t")), 0)
+	columns[7] = "ab"
+	testing.expect_value(t, replay(&app, "record", strings.join(columns, "\t")), 1)
+}
+
+// An answer of 500 says which request it was, as its lines on stderr do. Other answers do not.
+@(test)
+a_failure_names_its_request :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	expect_open(t, &running.app)
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	context.allocator = context.temp_allocator
+	ask :: proc(path: string) -> string {
+		socket, err := net.dial_tcp(net.IP4_Loopback, running.server.endpoint.port)
+		fmt.assertf(err == nil, "%v", err)
+		defer net.close(socket)
+		net.send_tcp(socket, transmute([]byte)fmt.aprintf("GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", path))
+		answer: [dynamic]byte
+		room: [1024]byte
+		for {
+			n, recv_err := net.recv_tcp(socket, room[:])
+			if n == 0 || recv_err != nil {
+				break
+			}
+			append(&answer, ..room[:n])
+		}
+		return string(answer[:])
+	}
+	failed, fine := ask("/dangling"), ask("/items/1")
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+
+	_, _, id := strings.partition(failed, "X-Request-Id: ")
+	id, _, _ = strings.partition(id, "\r\n")
+	name, _, number := strings.partition(id, "-")
+	testing.expectf(t, strings.has_prefix(failed, "HTTP/1.1 500") && len(name) == 3 && number != "" && strings.trim_left(number, "0123456789") == "", "%s", failed)
+	testing.expectf(t, strings.has_prefix(fine, "HTTP/1.1 200") && !strings.contains(fine, "X-Request-Id"), "%s", fine)
 }

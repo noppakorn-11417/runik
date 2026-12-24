@@ -19,14 +19,24 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 
-// Procedures of core a handler may call. Each gives the same result for the same arguments, takes
-// memory only from context.allocator, and neither takes nor returns a pointer.
+// Procedures of core a handler may call. Each takes memory only from context.allocator, neither takes nor
+// returns a pointer, and gives the same result for the same arguments. Those of core:log and core:math/rand
+// write to the log of the turn and take from its generator, which the framework sets up for every turn: in
+// a story they give the same every time, natively and in the sandbox.
 CORE := []string {
 	"core:fmt.aprintf",
 	"core:fmt.tprintf",
+	"core:log.debugf",
+	"core:log.errorf",
+	"core:log.infof",
+	"core:log.warnf",
 	"core:math.ceil",
 	"core:math.floor",
 	"core:math.round",
+	"core:math/rand.choice",
+	"core:math/rand.float64",
+	"core:math/rand.int_max",
+	"core:math/rand.shuffle",
 	"core:slice.clone",
 	"core:slice.concatenate",
 	"core:slice.contains",

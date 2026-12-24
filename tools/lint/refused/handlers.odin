@@ -5,6 +5,8 @@ package refused
 
 import "../../../runik"
 import "core:fmt"
+import "core:log"
+import "core:math/rand"
 import "core:os" //! a handler cannot import core:os
 
 Kind :: enum {
@@ -119,4 +121,13 @@ outside :: proc(caps: ^One_Caps, number: f32) -> int {
 		return caps.rows[size].kind
 	}
 	return len(caps.rows._hidden) + somewhere //! _hidden belongs to the framework | somewhere is not available to a handler
+}
+
+// The framework sets up the logger and the generator of every turn, and keeps what they give the same.
+chance :: proc(names: []string) -> string {
+	log.info("plain") //! core:log.info is not in vocabulary.txt
+	log.fatalf("the end") //! core:log.fatalf is not in vocabulary.txt
+	rand.reset(42) //! core:math/rand.reset is not in vocabulary.txt
+	context.random_generator = {} //! context belongs to the framework
+	return names[rand.uint64() % u64(len(names))] //! core:math/rand.uint64 is not in vocabulary.txt
 }

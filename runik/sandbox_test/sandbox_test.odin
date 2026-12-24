@@ -5,7 +5,9 @@ import "../../runik"
 import "../wasmtime"
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
 import "core:hash"
+import "core:nbio"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -197,6 +199,11 @@ every_word_says_the_same_in_the_sandbox :: proc(t: ^testing.T) {
 		`{"text":"-42","part":"-42","reals":[9007199254740993,4503599627370497.5],"ints":[-1,-2,-3],"small":16777217}`,
 		`{"text":"ÀÉÎ straße İI ﬀ 🥚🥚","part":"🥚","reals":[1e300,-1e300,1e22,1e23],"ints":[100,99,98],"small":-7.5}`,
 	}
+	// Not the temporary allocator of the thread: core:log puts back what a line took from it, and a turn
+	// that lives there would lose its log.
+	memory: runtime.Arena
+	defer runtime.arena_destroy(&memory)
+	context.allocator = runtime.arena_allocator(&memory)
 	for body in bodies {
 		here, _ := runik.call(&native, "POST", "/words", body)
 		there, _ := runik.call(&inside, "POST", "/words", body)
@@ -205,6 +212,60 @@ every_word_says_the_same_in_the_sandbox :: proc(t: ^testing.T) {
 		if a, b := without_time(here.response), without_time(there.response); a != b {
 			testing.expectf(t, false, "%s\n  here     %s\n  sandbox  %s %s", body, a, b, there.fault)
 		}
+		testing.expectf(t, here.log == there.log, "%s\n  logged here     %s\n  logged sandbox  %s", body, here.log, there.log)
+	}
+}
+
+// A handler that starts again writes each line once, and gets the same numbers every time, also when 200 of
+// them wait at once.
+@(test)
+a_handler_that_starts_again_logs_once :: proc(t: ^testing.T) {
+	native_app, inside_app: runik.App
+	native, inside := &native_app, &inside_app
+	testing.expect_value(t, runik.open(native, contract), "")
+	defer runik.close(native)
+	expect_open(t, inside)
+	defer runik.close(inside)
+	memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+	defer runtime.arena_destroy(&memory)
+	for app in ([]^runik.App{native, inside}) {
+		context.allocator = runtime.arena_allocator(&memory)
+		out, _ := runik.call(app, "POST", "/throw", "")
+		testing.expect_value(t, out.status, 200)
+		throws: struct {
+			before, after: int,
+		}
+		_ = json.unmarshal_string(out.response, &throws)
+		lines := strings.split_lines(strings.trim_space(out.log))
+		testing.expectf(t, len(lines) == 4, "%s", out.log)
+		for line, i in lines {
+			said := fmt.tprintf("%d writes %d", throws.before, i) if i < 3 else fmt.tprintf("%d is done", throws.before)
+			testing.expectf(t, strings.has_suffix(line, said), "line %d is %q, and not about %s", i + 1, line, said)
+		}
+	}
+
+	// All of them wait for their rows at once, on one thread, as on a thread of the server.
+	nbio.ensure_thread_event_loop()
+	turns := make([]runik.Turn, 200)
+	over := 0
+	for &turn, i in turns {
+		turn = {
+			app    = inside,
+			route  = &inside.routes[4],
+			now    = runik.Time(i),
+			memory = runtime.arena_allocator(&memory),
+			ctx    = &over,
+			over   = proc(t: ^runik.Turn) {(^int)(t.ctx)^ += 1},
+		}
+		testing.expect_value(t, turn.route.pattern, "POST /throw")
+		runik.start(&turn)
+	}
+	for over < len(turns) {
+		nbio.tick()
+	}
+	for turn in turns {
+		testing.expect_value(t, turn.out.status, 200)
+		testing.expect_value(t, strings.count(turn.out.log, "\n"), 4)
 	}
 }
 
