@@ -11,7 +11,7 @@ One request is one turn, and it goes through one seam, whether it comes from HTT
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
 - `runik/postgres` is the first adapter. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
 - An app picks its database with `@database("postgres")` in the contract. An app without a `@table` needs no database.
-- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `hello/`, an app without a database.
+- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `hello/`, an app without a database, with a page in `web/` that calls its operation.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
 They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
@@ -57,13 +57,41 @@ With `@page("pages/note.html")` on an operation, the client gets an HTML page in
 - A name that the answer does not have, or a page that no operation uses, also keeps the app from opening.
 - A page can be up to 16 MB.
 
+## The folder web
+
+The files in the folder `web/` of an app go to a browser as they are: HTML pages, CSS, JavaScript, pictures, fonts. All of them are inside the program, so there is one file to deploy.
+
+- A `GET` or `HEAD` of a path that no operation has gets the file at that path, with a `Content-Type` from the end of its name and an `ETag`, which is the hash of the file. A browser that has the file already sends `If-None-Match`, and gets a 304 without the file. `Cache-Control: no-cache` makes it ask every time, so a file that changed is seen at once.
+- The `index.html` of a folder is also at the path of the folder: `web/index.html` is at `/`.
+- When a file and an operation have the same path, the app does not open, and says which two are in the way of each other.
+- Only a file that is there can be asked for. A path is looked up, and is never made into the name of a file, so `..` does not lead out of the folder. A file whose name starts with a dot is not sent.
+- `./generate` sees whether an app has the folder `web` and which folders are in it, and writes that into `contract.gen.odin`. After a new folder, run `./generate` again. The files do not go into the module of the sandbox, because the app makes its memory new for every turn.
+
+## Changing an app while it runs
+
+`./dev [app] [port]` opens an app as `./serve` does, with the same database, and watches the files of the app. What it does when one is saved depends on the file:
+
+| Saved | What happens |
+|---|---|
+| a handler, or a query in `queries/` | the lint reads it, the module of the sandbox is built, and the contract is read again. When a query changed, the database reads every query first, as when an app opens |
+| a file in `pages/` or `web/` | the contract is read again, and an HTML page is read with the type of its answer, as when an app opens |
+| `contract.tsp` | the emitter writes a new `contract.gen.odin`, which counts as the next save |
+| `contract.gen.odin`, or the framework | a new program is built and tried, and gets the port that is open |
+
+- When that works, the requests that are being answered end with the old handlers, and those that come in the meantime wait. The new handlers, queries, pages and files take over between two requests. No request is lost, and the rows stay, because the app keeps its database.
+- When it does not work (something does not compile, the lint refuses it, the database does not take a query, or a page cannot be read), the app answers as before, and the terminal says what is wrong, with the file and the line.
+- A handler with a type that the program does not have yet, such as a struct for the rows of a query, also needs a new program, because values go from the sandbox to the program in the types of the program.
+- A program of `./dev` reads queries, pages and the files of `web/` from the folder of the app, and not from inside itself.
+- All of this is behind one switch, `DEV` in `runik/question.odin`. A program of `./release` has none of it.
+- A client that keeps its connection open loses it when a new program gets the port, as when a server closes. It can connect again at once.
+
 ## Sandbox
 
 `./release` compiles the handlers into a WebAssembly module and puts it inside the program, and the handlers run in there. A program that is built the ordinary way runs the handlers directly, for debugging and for AddressSanitizer. The handler files are the same ones. `./check` runs every story both ways, and a difference in a single column is a failure.
 
 - An instance is used again, but after every turn the app makes its memory what it was when it was new: the stack, the data of the module, and every byte that was handed out to that turn. So a global variable does not get from one request to the next. An instance where a turn broke, or that handed out more than 1 MB, is thrown away.
 - What is not wiped is memory that was never handed out. A handler that passes the lint cannot write there, but a module that somebody made by hand can, so use only modules from `./release`.
-- A module reaches the outside in two ways: `ask`, to ask the database or tell it to do something, and `take`, to receive the answer. So it cannot open a file, use the network or read the clock by itself. A module that wants anything else does not start.
+- A module reaches the outside in two ways: `ask`, to ask the database or tell it to do something, and `take`, to receive the answer. So it cannot open a file, use the network or read the clock by itself. A module that wants anything else does not start. The lines of the log and the seed of random numbers go through `ask` as well.
 - Every question is compared with the rights in the contract again at run time, and every pointer that comes out has to point inside the memory of the module.
 - When the app opens, it compares its own contract with that of the module (tables, operations and how types lie in memory). When they differ, it does not open.
 
@@ -79,6 +107,42 @@ These are the limits of one turn. Going over one gives a 500. The first time tha
 | Data that is written, together with the answer | 16 MB |
 
 For now, safety comes before speed. The plan is a way in Odin alone that protects as well, without WebAssembly.
+
+## The log and random numbers
+
+A handler uses `core:log` (`debugf`, `infof`, `warnf`, `errorf`) and `core:math/rand` (`int_max`, `float64`, `choice`, `shuffle`) as any Odin code does. The framework gives every turn a logger and a generator of its own, in the sandbox and without it.
+
+**The log.** The lines of a turn stay with it until it is over. Then they come out on stderr together with its result, also when it got a 500 or crashed. When a handler starts again, because it waits for an answer or lost to another turn, the lines of the run that did not end are thrown away, and the next run writes them again. So each line comes out once. It says the time of the turn, the id of the request, the operation and the status:
+
+```
+2026-12-25T09:00:00.123Z 4k2-17 PATCH /notes/:id 409 warn notes/notes.odin:40: note 1 has this title
+2026-12-25T09:00:00.123Z 4k2-17 PATCH /notes/:id 409 1.4ms
+```
+
+- The text stays on one line, and a line break in it becomes `\n`. So what a client sends cannot look like the line of another request.
+- What a handler did wrong (a 500) and the warning that an operation used more than half of a limit come out the same way. So do the warnings of `core:http/server`, such as that it cannot take a connection because the process has no file handles left.
+- In the sandbox the lines count towards the data that is written together with the answer.
+- `caught` makes no mistakes in a line of the log, because no answer shows it.
+
+**A line for each request.** `serve` writes one as soon as the answer is known: the time, the id, the operation (and not the path, which may have an id or a name in it that somebody typed), the status, how long it took, and "started 3 times" when the whole turn started more than once. The input is not in it. A request that fits no operation has `-` instead of the pattern.
+
+- The id is three characters for this run of the program and a number that counts the requests, such as `4k2-17`. An answer of 500 or 503 has it in the header `X-Request-Id` too, so whoever sees the error can say which request it was.
+- Each thread collects its lines, and writes them when a round of its event loop ends, or when there are more than 64 KB of them. So a busy server does not have to call the system for every request.
+- `serve --quiet` leaves these lines out. What handlers log, and what went wrong, still comes out.
+- Stories, `replay` and `caught` have neither these lines nor ids.
+
+**The log of a story** belongs to the line that made it, and is shown only below a line that got the wrong answer, so that the result does not drown in it. When `./check` runs the stories the second time and in the sandbox, every line has to log the same, to the letter.
+
+**Random numbers** come from the ChaCha8 of `base:runtime`, in the sandbox and without it. It gets a seed of 32 bytes when a handler asks for its first number:
+
+| Where | Where the seed comes from |
+|---|---|
+| A running app | the machine, another one for every request. So nobody outside can work the numbers out from the time and the request |
+| A handler that starts again | the same seed as before, and so the same numbers |
+| A story | the line itself: its time and its request (SHA-256). So it gets the same numbers every time, even when somebody adds a line above it |
+| `replay` of a record | the eighth column of the line |
+
+A request that asks for no number has no seed, and pays nothing for it.
 
 ## Postgres
 
@@ -143,8 +207,11 @@ time  caller  operation  input  status  response  writes
 - A story can have `?` in the column `writes` when it does not matter. It can also have empty lines, and lines that start with `#`.
 - The JSON in a story can have any spaces, and its fields in any order.
 - For an operation that answers with an HTML page, `response` is the data that goes into the page. When it is written as one text (`"<!DOCTYPE html>..."`), it is the whole page as the client gets it. Each such operation needs at least one line that shows the whole page.
+- The record of a turn that asked for random numbers has an eighth column: the seed, as 64 hex digits. A line with seven columns, such as a story that somebody wrote or an older record, works as before, and gets its seed from the line.
 - A line with `-` as its operation has only the column `writes`. It puts rows there that exist without any request, such as those of a table that the app only reads.
 - In a story the ids of the tables start apart: the first table at 1, the second at 1001, and so on. When a handler or a query takes the id of the wrong table, it finds no row, and the story fails.
+
+`<app>/memory.txt` says how much memory in the sandbox a request of each operation takes at most in the stories. The numbers are the same on every machine, rounded up to a power of two and at least 1 KB. When an operation takes more than that, the step `stories` fails. `./generate` writes the new size, for a human to look at and to accept with `./accept`. It keeps the old one for as long as that is enough, and makes it smaller when less than a quarter of it is used, so a small change does not change the file. Twice as much is always seen, and less than that may not be. The numbers are only as good as the data in the stories.
 
 The step `caught` of `./check` looks at whether the stories notice a handler that is wrong. It writes a copy of the handlers and the SQL that has every small mistake it can make, switches them on one at a time, and runs the stories. A mistake that no story notices needs another story, or a reason in `<app>/uncaught.txt`, which a human has to accept with `./accept`. This copy is not in the program that `./release` builds.
 
@@ -155,12 +222,14 @@ In a block with nothing in it to make wrong, such as a `case` that only returns 
 ```
 ./setup                          builds the pinned compiler and downloads wasmtime (once, the first time)
 ./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it
+./dev [app] [port]               like ./serve, and takes over what is saved while the app runs
 ./release [app]                  builds the program for production, which runs the handlers in the sandbox
 ./generate [app]                 turns contract.tsp into code and writes queries.txt (needs Node)
 ./check [--json] [--strict] [app] checks everything, in 8 steps. --strict counts a step that was skipped, or ran only in part, as failed (for CI)
-./accept [app]                   a human accepts the contract, stories and queries.txt that check waits for
+./accept [app]                   a human accepts the contract, stories, queries.txt and memory.txt that check waits for
 build/notes_release serve [port] opens only the app, with the database that DATABASE_URL names
     --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
+    --quiet                      writes no line for each request
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story
 build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs
 build/notes stories <dir>        runs every story, and says which outcomes have no story yet
@@ -181,3 +250,5 @@ For an app with a database, `./check`, the stories and `./fuzz` use `runik_test`
 - A record keeps inputs and responses as text, secrets included. So it is for trying an app, and not for production.
 - An `id` does not say which row was saved first. A client that asks only for what is "newer than the last id I saw" may miss a row that was saved later. Let it ask for a few from before that as well.
 - There is no limit yet on a query that takes a lot of disk space in the database, only the 5 seconds.
+- Nobody outside can work out a random number, but a record has the seed. So a random number is not for passwords or tokens. `core:crypto` is not in `vocabulary.txt` yet.
+- The log has no limit per second yet, so a handler that writes a lot in a loop makes stderr long. In the sandbox there is the limit of 16 MB for each turn.
