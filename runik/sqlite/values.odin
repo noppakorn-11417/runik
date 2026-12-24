@@ -85,6 +85,9 @@ wants_of :: proc(st: ^sq.Stmt) -> []Want {
 	return wants
 }
 
+// What a value of a handler may not hold, as the framework says it of a row that a handler writes.
+UNWRITABLE :: "something that could not be read back: a number or a time that JSON does not have, an enum value without a name, or a text that is not UTF-8 or has a zero in it"
+
 // bind gives a statement one value of a handler. Text is not copied, so the value has to live until the
 // statement is reset.
 bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want := Want.Any) -> (problem: string) {

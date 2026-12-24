@@ -1240,6 +1240,46 @@ a_file_that_cannot_be_read_for_a_moment :: proc(t: ^testing.T) {
 	testing.expect(t, found != nil && found.problem == "" && lost == "", found.problem if found != nil else lost)
 }
 
+// SQL gets no value that could not be read back: half a letter, or a number that JSON does not have. The turn
+// fails, and the row stays as it was.
+@(test)
+values_that_could_not_be_read_back :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("unreadable_values")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	RENAME :: "update rows set name = ?2 where id = ?1"
+	WEIGH :: "update rows set name = 'heavy' where id = ?1 and ?2 > 0"
+	Value :: struct {
+		id:     Row_Id,
+		name:   string,
+		weight: f64,
+	}
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		cut :: proc(caps: ^Change_Caps, input: Value) {
+			_ = runik.execute(&caps.sql, RENAME, input.id, input.name[:4])
+		}
+		weigh :: proc(caps: ^Change_Caps, input: Value) {
+			zero := input.weight - input.weight
+			_ = runik.execute(&caps.sql, WEIGH, input.id, zero / zero)
+		}
+		rows_contract(app)
+		runik.route(app, "POST /cut", type_of(cut), cut)
+		runik.route(app, "POST /weigh", type_of(weigh), weigh)
+		runik.queries(app, {{name = "rename.sql", data = transmute([]byte)string(RENAME)}, {name = "weigh.sql", data = transmute([]byte)string(WEIGH)}})
+	}, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	cut := suite.ask(&app, "POST /cut", Value{id = 1, name = "สวัสดี"})
+	testing.expect_value(t, cut.status, 500)
+	testing.expect(t, strings.contains(cut.fault, "queries/rename.sql: $2 holds something that could not be read back"), cut.fault)
+	weigh := suite.ask(&app, "POST /weigh", Value{id = 1, weight = 1})
+	testing.expect_value(t, weigh.status, 500)
+	testing.expect(t, strings.contains(weigh.fault, "queries/weigh.sql: $2 holds something that could not be read back"), weigh.fault)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":1,"name":"one"}]`)
+}
+
 // A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.
 @(test)
 the_clock :: proc(t: ^testing.T) {
