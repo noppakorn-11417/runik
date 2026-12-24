@@ -9,8 +9,8 @@ One request is one turn, and it goes through one seam, whether it comes from HTT
 ## The core and the adapters
 
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
-- `runik/postgres` is the first adapter. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
-- An app picks its database with `@database("postgres")` in the contract. An app without a `@table` needs no database.
+- `runik/postgres` and `runik/sqlite` are the adapters. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
+- An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes` and `shop` on both in that way.
 - Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `hello/`, an app without a database, with a page in `web/` that calls its operation.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
@@ -41,7 +41,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 ## The SQL of an app
 
-One SQL statement is one file in `<app>/queries/`. It is the SQL of the database that the app picked, all of it. The handler only sends the values of `$1`, `$2` and so on along with it, so a text from a client can never become SQL.
+One SQL statement is one file in `<app>/queries/`. It is the SQL of the database that the app picked, all of it. The handler only sends the values of `$1`, `$2` and so on along with it (`?1`, `?2` on SQLite), so a text from a client can never become SQL.
 
 - **Who may do what.** A query may do what the contract lets its operation do, and no more. There are two guards: Postgres reads every query before the app opens, and at run time the query uses the role of the operation. A query that touches a table outside the contract, asks for the clock or a random value (`now()`, `random()`), or asks about the insides of Postgres keeps the app from opening, with the file and the line.
 - **A column goes into the field with its name.** Every column needs a field, and every field needs a column. The column `rating_score` can go into `score` inside of `rating`, when no field has the whole name.
@@ -172,6 +172,17 @@ PgBouncer works in session mode only. Each connection of the app has statements 
 
 A turn that finds no free connection waits in line, and who comes first is served first. It waits no longer than the app waits for the database (5 seconds), and no more than 8,192 turns wait on one thread. Beyond that the answer is 503, and stderr says why. A turn that has waited too long gets no connection any more, because nobody waits for its answer. When a connection breaks while a turn waits for its answer, that turn gets a 503, and the next request connects again. The way to the server and back, measured when a connection is made, does not count as the time of a query.
 
+## SQLite
+
+SQLite is inside the program of the app, so there is nothing to install and no server to start. `DATABASE_URL` is the path of the file, such as `data/notes.db`. What is said above about tables, about tables of somebody else and about rights holds here too. This is different:
+
+- **SQL** is that of SQLite. A time is a number of microseconds: `date(placed / 1000000, 'unixepoch', '+7 hours')` is the day in Thailand. A list or a model inside is text, for `json_each`.
+- **Rights.** SQLite has no roles. While it reads a query, it asks the adapter about every table and column that the query touches, and the adapter answers from the contract. What it does not ask about, such as an id that a query writes by itself, the adapter finds in the program that SQLite makes of the query. That program can look different in another version, so an app uses the one that `./setup` builds.
+- **Writing** is one turn at a time. One thread takes the turns that wait, saves what they wrote with one write to the disk, and then all of them get their answers. So no turn is in the way of another, but a slow one makes the others wait. That is why it is stopped after 1 second, with a 500. No more than 4,096 turns wait, and none longer than the app waits for the database (5 seconds). Beyond that the answer is 503.
+- **Reading** goes on in every thread at once, and does not wait for writing. A query that reads for long moves to one of two threads for slow work, and is stopped after 5 seconds.
+- **The file** can be used by several programs at the same time, when they run on the same machine. Next to it are two more, `-wal` and `-shm`. They belong to it while an app has it open, so to copy the rows, ask SQLite (`.backup`) and not the file system.
+- **A table that was there before** has to count its ids with `autoincrement` when operations both create and delete its rows, because without it SQLite gives the id of a deleted row again. A table `without rowid` cannot be used. In both cases the app does not open, and says why.
+
 ## What is guaranteed
 
 | What | What it means |
@@ -201,7 +212,7 @@ time  caller  operation  input  status  response  writes
 
 - A column with nothing in it is `-`. There is no login yet, so the caller is always `-`.
 - `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`.
-- Stories, replays and records use a place of their own in the database that `DATABASE_URL` names (a schema called `runik_try_<number>`). It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
+- Stories, replays and records use a place of their own. On Postgres that is a schema called `runik_try_<number>` in the database that `DATABASE_URL` names, and on SQLite a file in the folder of the machine for temporary files. It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
 - When the file of `--record` is there already, the app starts from the rows that the file tells of, and adds its lines at the end.
 - After each line, `replay` makes the rows what the file says. So one difference does not make the later lines differ too.
 - A story can have `?` in the column `writes` when it does not matter. It can also have empty lines, and lines that start with `#`.
@@ -220,8 +231,8 @@ In a block with nothing in it to make wrong, such as a `case` that only returns 
 ## Commands
 
 ```
-./setup                          builds the pinned compiler and downloads wasmtime (once, the first time)
-./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it
+./setup                          builds the pinned compiler and SQLite, and downloads wasmtime (once, the first time)
+./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it. On SQLite the rows are in data/<app>.db
 ./dev [app] [port]               like ./serve, and takes over what is saved while the app runs
 ./release [app]                  builds the program for production, which runs the handlers in the sandbox
 ./generate [app]                 turns contract.tsp into code and writes queries.txt (needs Node)
@@ -241,7 +252,7 @@ build/notes stories <dir>        runs every story, and says which outcomes have 
 
 `serve` opens an app at 127.0.0.1 unless it is told otherwise, so no other machine gets in. For an app that has to be reached from elsewhere, such as one in a container, there is `--address 0.0.0.0`. But the framework has no login yet: the app does not ask who sends a request. Whoever opens it to a network has to put something in front of it that asks first. `./serve` is always at 127.0.0.1. `--record` does not go together with `--address`, because a record writes everything that a client sends into a file. With an address that cannot be read, such as one with a port in it or the name of a machine, the app does not open, and says why.
 
-For an app with a database, `./check`, the stories and `./fuzz` use `runik_test` in the Postgres of `compose.yaml`, or what `RUNIK_TEST_DATABASE` names.
+For an app on Postgres, `./check`, the stories and `./fuzz` use `runik_test` in the Postgres of `compose.yaml`, or what `RUNIK_TEST_DATABASE` names. An app on SQLite needs no Docker.
 
 ## What is not guaranteed yet
 
