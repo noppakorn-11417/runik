@@ -719,6 +719,10 @@ close :: proc(app: ^runik.App) {
 		}
 		// What still waits on the event loop of this thread is too late from now on. The loops of other
 		// threads, and this one when the server has stopped, are gone already.
+		if my.expiry != nil {
+			nbio.remove(my.expiry)
+			my.expiry = nil
+		}
 		for line in my.lines {
 			if line.reader != nil {
 				nbio.remove(line.reader)

@@ -93,6 +93,7 @@ Held :: struct {
 	asked:      int, // questions of this try
 	asking:     ^runik.Ask, // the question that is out, or that waits for a line
 	parked:     Statement, // of a question that waits for a line
+	waits_since: time.Tick, // for a line, or in the lane. Zero when it does not wait
 	values:     []any,
 	// The answer of the question that is out, as it comes in.
 	shape:      ^Shape,
@@ -129,6 +130,7 @@ Mine :: struct {
 	// Those that lost against somebody else go one after the other, or they would only get in each other's way.
 	lane:         queue.Queue(^Held),
 	lane_is_busy: bool,
+	expiry:       ^nbio.Operation, // the one timer for all who wait, set for the one who waits longest
 	paces:        map[u64]Pace,
 	fits:         map[Fit_Key]^runik.Fit,
 	// After a connection that could not be made, none is tried before this.
@@ -163,6 +165,10 @@ CHUNK :: 256
 // No question brings back more than this. The values of its rows are counted while they come in, and when
 // there are more, the rest is thrown away as it arrives.
 LIMIT :: 16 * 1024 * 1024
+
+// So many turns wait at most on a thread, for a line and in the lane each. A client over HTTP/1.1 has one request
+// at a time, so thousands of them on one thread are no fault. A turn that waits holds the memory of its request.
+MOST_WAITING :: 8192
 
 // A statement has at most so many parameters.
 MOST_VALUES :: 64
@@ -504,8 +510,14 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 		return .Again
 	}
 	park :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -> runik.Step {
+		if queue.len(my.waiting) >= MOST_WAITING {
+			q.problem = fmt.aprintf("more than %d requests wait for a connection to the database", MOST_WAITING)
+			return .Lost
+		}
 		h.asking, h.parked, h.values = q, statement, values
+		h.waits_since = time.tick_now()
 		queue.push_back(&my.waiting, h)
+		watch_waiting(h.store)
 		return .Waits
 	}
 
@@ -792,8 +804,15 @@ go_on :: proc(h: ^Held, line: ^Line) {
 			h.fault = {}
 			h.tries += 1
 			if h.tries == 1 {
+				if my.lane_is_busy && queue.len(my.lane) >= MOST_WAITING {
+					runik.say_lost(fmt.tprintf("more than %d requests wait to change rows that others change too", MOST_WAITING))
+					runik.went_on(t, .Lost)
+					return
+				}
 				if my.lane_is_busy {
+					h.waits_since = time.tick_now()
 					queue.push_back(&my.lane, h)
+					watch_waiting(h.store)
 					return
 				}
 				my.lane_is_busy = true
@@ -821,12 +840,63 @@ leave_lane :: proc(h: ^Held) {
 		return
 	}
 	h.tries = 0
-	if queue.len(my.lane) > 0 {
+	for queue.len(my.lane) > 0 {
 		next := queue.pop_front(&my.lane)
+		if waited_too_long(next) {
+			give_up(next) // its answer is worth nothing by now
+			continue
+		}
+		next.waits_since = {}
 		runik.went_on(next.turn, .Again)
-	} else {
-		my.lane_is_busy = false
+		return
 	}
+	my.lane_is_busy = false
+}
+
+// waited_too_long says whether a turn waited longer than the app waits for the database.
+waited_too_long :: proc(h: ^Held) -> bool {
+	return time.tick_since(h.waits_since) >= h.store.app.patience
+}
+
+// give_up tells a turn that waited too long that the database is lost for it. It holds nothing.
+give_up :: proc(h: ^Held) {
+	context.allocator = runik.memory_of(h.turn)
+	context.temp_allocator = context.allocator
+	h.waits_since = {}
+	why := fmt.aprintf("it waited longer than %v for a connection to the database", h.store.app.patience)
+	if h.asking != nil && h.ending == .No && h.tries == 0 {
+		h.asking.problem = why // the turn says it when it hears Lost
+	} else {
+		runik.say_lost(why)
+	}
+	runik.went_on(h.turn, .Lost)
+}
+
+// watch_waiting sets the timer of the thread for the turn that waits longest, unless it is set. The queues go
+// first come, first served, so the one at the front of each is the first who waits too long.
+watch_waiting :: proc(store: ^Store) {
+	if my.expiry != nil {
+		return
+	}
+	oldest: time.Tick
+	for q in ([]^queue.Queue(^Held){&my.waiting, &my.lane}) {
+		if queue.len(q^) > 0 && (oldest == {} || time.tick_diff(queue.front(q).waits_since, oldest) > 0) {
+			oldest = queue.front(q).waits_since
+		}
+	}
+	if oldest == {} {
+		return
+	}
+	due := store.app.patience - time.tick_since(oldest)
+	my.expiry = nbio.timeout_poly(max(due, 0), store, proc(_: ^nbio.Operation, store: ^Store) {
+		my.expiry = nil
+		for q in ([]^queue.Queue(^Held){&my.waiting, &my.lane}) {
+			for queue.len(q^) > 0 && waited_too_long(queue.front(q)) {
+				give_up(queue.pop_front(q))
+			}
+		}
+		watch_waiting(store)
+	})
 }
 
 // wake lets the turns that wait for a line try again, the one that waits longest first, for as long as a line is
@@ -840,6 +910,11 @@ wake :: proc(all := false) {
 			return
 		}
 		h := queue.pop_front(&my.waiting)
+		if waited_too_long(h) {
+			give_up(h) // its answer is worth nothing by now, so it takes no line
+			continue
+		}
+		h.waits_since = {}
 		context.allocator = runik.memory_of(h.turn)
 		context.temp_allocator = context.allocator
 		if step := ask_line(h, h.asking, h.parked, h.values); step != .Waits {

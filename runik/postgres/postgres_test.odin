@@ -1028,3 +1028,43 @@ a_database_far_away :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !takes_long((^Store)(app.held).words[0].find[0].key), "a page of no rows counts as long")
 }
+
+// ---- the queue for a connection
+
+// A turn waits for a connection at most as long as the app waits for the database, and then hears 503. The
+// queue of a thread is not longer than MOST_WAITING: who comes after that hears 503 at once.
+@(test)
+the_queue_for_a_connection_ends :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "queue", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, rows_contract, url), "")
+	defer runik.close(&app)
+	(^Store)(app.held).lines_each = 2 // one for short questions, and one for all others
+	row := runik.Ask{verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "first"})}
+
+	// The first holds the other connection, and does not end before the others have waited too long.
+	holder: runik.Turn
+	asks_by_hand(&app, &holder, 0, row)
+	testing.expect(t, tick_until(&holder.has_step))
+	waiting := make([]runik.Turn, MOST_WAITING + 1)
+	for &turn in waiting {
+		asks_by_hand(&app, &turn, 0, row)
+	}
+	last := &waiting[MOST_WAITING]
+	testing.expect(t, last.has_step && last.step == .Lost, "one more than a queue holds waits too")
+	testing.expect(t, !waiting[0].has_step, "the first who waits did not wait")
+	testing.expect(t, tick_until(&waiting[MOST_WAITING - 1].has_step), "nobody tells those who wait that they waited too long")
+	for turn in waiting {
+		testing.expect_value(t, turn.step, runik.Step.Lost)
+	}
+	ends_by_hand(&holder)
+	testing.expect(t, tick_until(&holder.is_over))
+	testing.expect_value(t, suite.ask(&app, "GET /rows").status, 200)
+}
