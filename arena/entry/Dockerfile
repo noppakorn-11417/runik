@@ -12,7 +12,8 @@ COPY . arena/
 RUN ./release arena
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libpq5 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 libssl3t64 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /runik/build/arena_release /server
-EXPOSE 8080
-CMD ["sh", "-c", "DATABASE_CONNECTIONS=$DATABASE_MAX_CONN exec /server serve 8080"]
+COPY serve.sh /serve.sh
+EXPOSE 8080 8081
+CMD ["/serve.sh"]

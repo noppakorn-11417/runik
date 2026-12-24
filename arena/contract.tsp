@@ -57,7 +57,7 @@ model FortunePage {
   fortunes: Fortune[];
 }
 
-/** Fifty items that come with the app, in data/dataset.json. */
+/** An item of data/dataset.json. The three there are examples: `serve --data <folder>` reads the real ones. */
 @data("dataset")
 model Offer {
   id: Id;
@@ -111,7 +111,7 @@ op fortunes(): FortunePage;
 @waits
 op delay(@path @minValue(0) @maxValue(60000) ms: int32): int32;
 
-/** The first items of those that come with the app, and what they cost. */
+/** The first items of the dataset, and what they cost. */
 @get
 @route("/json/{count}")
 @reads(Offer)

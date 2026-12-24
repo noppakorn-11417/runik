@@ -253,7 +253,7 @@
     "/json/{count}": {
       "get": {
         "operationId": "prices",
-        "description": "The first items of those that come with the app, and what they cost.",
+        "description": "The first items of the dataset, and what they cost.",
         "parameters": [
           {
             "name": "count",

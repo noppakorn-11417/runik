@@ -50,7 +50,7 @@ Fortune_Page :: struct {
 	fortunes: []Fortune,
 }
 
-// Fifty items that come with the app, in data/dataset.json.
+// An item of data/dataset.json. The three there are examples: `serve --data <folder>` reads the real ones.
 Offer :: struct {
 	id:       Offer_Id,
 	name:     string,
@@ -138,7 +138,7 @@ Arena_Delay_Request :: struct {
 }
 
 // GET /json/:count
-// The first items of those that come with the app, and what they cost.
+// The first items of the dataset, and what they cost.
 Arena_Prices :: #type proc(caps: ^Arena_Prices_Caps, input: Arena_Prices_Request) -> Prices
 Arena_Prices_Caps :: struct {
 	now:     runik.Time,
