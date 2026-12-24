@@ -59,10 +59,11 @@ import "core:unicode/utf8"
 // A name in a query cannot make up one of the two words, because Postgres writes a space in a name as `\ `.
 @(private = "file")
 READER :: `
-create or replace function pg_temp.runik_check(as_role name, who text) returns table (kind text, said text, word text)
+create or replace function pg_temp.runik_check(as_roles name[], who text) returns table (of_role int, kind text, said text, word text)
 language plpgsql set plan_cache_mode = force_generic_plan set enable_seqscan = off set enable_hashjoin = off set enable_mergejoin = off as $reader$
 #variable_conflict use_column
-declare q record; denied text; tables oid[] := array[<tables>]::text[]::regclass[]::oid[]; models text[] := array[<models>]::text[];
+declare q record; denied text[] := array_fill(null::text, array[cardinality(as_roles)]);
+  tables oid[] := array[<tables>]::text[]::regclass[]::oid[]; models text[] := array[<models>]::text[];
   -- The columns that hold a word of an enum: nobody reads those as names of people. 2.state is one of the second table.
   enums text[] := array[<enums>]::text[];
   -- Some databases put text without a language in the order of its bytes, and some in that of a dictionary,
@@ -73,22 +74,24 @@ begin
   select statement as text, array_to_string(parameter_types, ', ') as types,
       array_to_string(array_fill('null'::text, array[cardinality(parameter_types)]), ', ') as nulls, coalesce(cardinality(result_types), 0) as gives
     into strict q from pg_prepared_statements where name = 'runik_check';
-  begin
-    execute format('set local role %I', as_role);
-    execute 'explain execute runik_check' || case when q.nulls <> '' then '(' || q.nulls || ')' else '' end;
-    reset role;
-  exception when insufficient_privilege then
-    -- The role is what it was before: Postgres takes back all that the block did.
-    denied := sqlerrm;
-  when others then
-    return query select 'no', sqlerrm, '';
-    deallocate runik_check;
-    return;
-  end;
+  for i in 1 .. cardinality(as_roles) loop
+    begin
+      execute format('set local role %I', as_roles[i]);
+      execute 'explain execute runik_check' || case when q.nulls <> '' then '(' || q.nulls || ')' else '' end;
+      reset role;
+    exception when insufficient_privilege then
+      -- The role is what it was before: Postgres takes back all that the block did.
+      denied[i] := sqlerrm;
+    when others then
+      return query select 0, 'no', sqlerrm, '';
+      deallocate runik_check;
+      return;
+    end;
+  end loop;
   begin
     execute format('create function pg_temp.runik_look(%s) returns %s language sql begin atomic %s' || E'\n; end', q.types, case q.gives when 0 then 'void' else 'setof record' end, q.text);
   exception when others then
-    return query select 'no', case
+    return query select 0, 'no', case
       when sqlerrm ~ ' is not yet supported in unquoted SQL function body$' or sqlerrm = 'SELECT ... INTO is not allowed here'
         then 'it is ' || substring(sqlerrm from '^(.*) is not ') || ': a query is one select, insert, update, delete or merge'
       else sqlerrm end, '';
@@ -107,10 +110,11 @@ begin
       left join pg_attribute a on a.attrelid = p.rel and a.attnum + 7 = any(w.columns)
     where p.perms & w.bit <> 0),
   -- The right that Postgres refused, in the word of the contract. To hold rows for update asks for the right to update.
-  lacks(rel, word, holds) as (select p.rel, w.word, w.bit = 4 and p.updated = '{}'
-    from p cross join lateral (values ('reads', 2, 'select'), ('creates', 1, 'insert'), ('updates', 4, 'update'), ('deletes', 8, 'delete')) w(word, bit, privilege)
-    where denied is not null and p.rel = any(tables) and p.perms & w.bit <> 0 and not has_table_privilege(as_role, p.rel, w.privilege)
-      and (w.bit <> 2 or p.selected = '{}' or exists (select from unnest(p.selected) c where c = 7 or c > 7 and not has_column_privilege(as_role, p.rel, (c - 7)::int2, 'select')))),
+  lacks(r, rel, word, holds) as (select g.r, p.rel, w.word, w.bit = 4 and p.updated = '{}'
+    from p cross join generate_subscripts(as_roles, 1) g(r)
+      cross join lateral (values ('reads', 2, 'select'), ('creates', 1, 'insert'), ('updates', 4, 'update'), ('deletes', 8, 'delete')) w(word, bit, privilege)
+    where denied[g.r] is not null and p.rel = any(tables) and p.perms & w.bit <> 0 and not has_table_privilege(as_roles[g.r], p.rel, w.privilege)
+      and (w.bit <> 2 or p.selected = '{}' or exists (select from unnest(p.selected) c where c = 7 or c > 7 and not has_column_privilege(as_roles[g.r], p.rel, (c - 7)::int2, 'select')))),
   -- What a foreign key does by itself when a row goes or its key changes: d deletes rows of rel, u changes them.
   f(parent, rel, letter, name) as (
     (select p.rel, k.conrelid, case k.confdeltype when 'c' then 'd' else 'u' end, k.conname
@@ -142,25 +146,29 @@ begin
       cross join lateral regexp_matches(own.s, ':ressortgroupref (\d+) :resorigtbl (\d+) :resorigcol (\d+) :resjunk', 'g') e
     where o.closes and e[2] <> '0'
       and e[1] = any(array(select r[1] from regexp_matches(substring(o.s from '^\(([^()]*)\)'), ':tleSortGroupRef (\d+)', 'g') r)))
-  select x.kind, x.said, x.word from (
+  -- What depends on the rights is said for each role, by its place in as_roles. The rest holds for all, as role 0.
+  select x.r, x.kind, x.said, x.word from (
+    select l.r, 'no' as kind, case when l.holds then 'it holds rows of ' || l.rel::regclass::text || ' for a change (for update)' else 'it ' || l.word || ' ' || l.rel::regclass::text end
+        || ', and ' || who || ' has no @' || l.word || '(' || models[array_position(tables, l.rel)] || ')' as said, l.rel::regclass::text as word, case l.word when 'reads' then 3 else 2 end as n
+      from lacks l
+    -- A role that may write a table and not read it may still name the row that it writes. Nothing else.
+    union all select g.r, 'no', 'it reads ' || p.rel::regclass::text || ', and ' || who || ' has no @reads(' || models[array_position(tables, p.rel)] || ')', p.rel::regclass::text, 3
+      from p cross join generate_subscripts(as_roles, 1) g(r) where p.rel = any(tables) and p.perms & 15 = 2 and exists (select from pg_attribute a
+        where a.attrelid = p.rel and a.attnum > 0 and not a.attisdropped and not has_column_privilege(as_roles[g.r], p.rel, a.attnum, 'select'))
+    union all select g.r, 'no', case f.letter when 'd' then 'it deletes from ' || f.parent::regclass::text || ', and rows of ' || f.rel::regclass::text || ' go with them (' || f.name || ' cascades): ' || who || ' has no @deletes('
+        else 'it changes ' || f.parent::regclass::text || ', and rows of ' || f.rel::regclass::text || ' change with them (' || f.name || '): ' || who || ' has no @updates(' end
+        || coalesce(models[array_position(tables, f.rel)], f.rel::regclass::text) || ')', f.parent::regclass::text, case when f.parent in (select rel from p) then 5 else 6 end
+      from f cross join generate_subscripts(as_roles, 1) g(r)
+      where not case f.letter when 'd' then has_table_privilege(as_roles[g.r], f.rel, 'delete') else has_any_column_privilege(as_roles[g.r], f.rel, 'update') end
+    union all select g.r, 'no', denied[g.r], '', 10 from generate_subscripts(as_roles, 1) g(r) where denied[g.r] is not null
+    union all select 0, y.* from (
     select d.word as kind, d.rel::regclass::text as said, coalesce(string_agg(distinct d.column, ', '), '') as word, 0 as n from does d group by d.rel, d.word
     union all select 'no', 'it is empty: a query is one select, insert, update, delete or merge', '', 0 from body where t !~ '\{QUERY '
     union all select 'no', 'it uses ' || p.rel::regclass::text || ', which is no table of the contract', p.rel::regclass::text, 1 from p where p.rel <> all(tables)
-    union all select 'no', case when l.holds then 'it holds rows of ' || l.rel::regclass::text || ' for a change (for update)' else 'it ' || l.word || ' ' || l.rel::regclass::text end
-        || ', and ' || who || ' has no @' || l.word || '(' || models[array_position(tables, l.rel)] || ')', l.rel::regclass::text, case l.word when 'reads' then 3 else 2 end
-      from lacks l
-    -- A role that may write a table and not read it may still name the row that it writes. Nothing else.
-    union all select 'no', 'it reads ' || p.rel::regclass::text || ', and ' || who || ' has no @reads(' || models[array_position(tables, p.rel)] || ')', p.rel::regclass::text, 3
-      from p where p.rel = any(tables) and p.perms & 15 = 2 and exists (select from pg_attribute a
-        where a.attrelid = p.rel and a.attnum > 0 and not a.attisdropped and not has_column_privilege(as_role, p.rel, a.attnum, 'select'))
     union all select 'no', 'it uses ' || a.attname || ' of ' || p.rel::regclass::text || ': where a row lies and which transaction wrote it is not data', a.attname::text, 4
       from p join pg_attribute a on a.attrelid = p.rel and a.attnum < 0 and a.attnum + 7 = any(p.selected)
     union all select 'no', 'it writes ' || a.attname || ' of ' || p.rel::regclass::text || '. Postgres counts it itself: leave ' || a.attname || ' out', a.attname::text, 4
       from p join pg_attribute a on a.attrelid = p.rel and a.attidentity <> '' and a.attnum + 7 = any(p.inserted || p.updated)
-    union all select 'no', case f.letter when 'd' then 'it deletes from ' || f.parent::regclass::text || ', and rows of ' || f.rel::regclass::text || ' go with them (' || f.name || ' cascades): ' || who || ' has no @deletes('
-        else 'it changes ' || f.parent::regclass::text || ', and rows of ' || f.rel::regclass::text || ' change with them (' || f.name || '): ' || who || ' has no @updates(' end
-        || coalesce(models[array_position(tables, f.rel)], f.rel::regclass::text) || ')', f.parent::regclass::text, case when f.parent in (select rel from p) then 5 else 6 end
-      from f where not case f.letter when 'd' then has_table_privilege(as_role, f.rel, 'delete') else has_any_column_privilege(as_role, f.rel, 'update') end
     -- What a table carries and no query shows. A trigger and a rule do their work when the table is written, the others always.
     union all select 'no', p.rel::regclass::text || ' has the ' || h.what || ': ' || h.why, p.rel::regclass::text, 7
       from p join lateral (
@@ -214,7 +222,6 @@ begin
         || array(select (current_date + day)::timestamp::text || '''::timestamp without time zone' from generate_series(-1, 1) day)
         || array(select (current_date + day)::timestamptz::text || '''::timestamp with time zone' from generate_series(-1, 1) day)) moment
         where position('''' || moment in written) > 0)
-    union all select 'no', denied, '', 10 where denied is not null
     -- An update or a delete of one table, with nothing that narrows it.
     union all select distinct 'remark', 'changes every row of ' || r[1]::oid::regclass::text, '', 0
       from body, regexp_matches(t, ':rteperminfos \(((?:\{RTEPERMISSIONINFO [^{}]*\} ?)+)\) :jointree \{FROMEXPR :fromlist \(\{RANGETBLREF :rtindex \d+\}\) :quals <>\}', 'g') one,
@@ -240,7 +247,7 @@ begin
     union all select 'remark', 'turns a text into a time while it runs: the word now in such a text would be the clock', '', 0
       from body where t ~ ':resulttype (1082|1083|1114|1184|1266) :resultcollid'
     union all select 'remark', 'leaves out rows that somebody else holds, or fails on them (skip locked, nowait): the answer depends on who else is at work', '', 0
-      from body where t ~ ':waitPolicy [12] ') x
+      from body where t ~ ':waitPolicy [12] ') y) x
   order by x.kind, x.n, x.said;
   execute format('drop function pg_temp.runik_look(%s)', q.types);
   deallocate runik_check;
@@ -270,50 +277,85 @@ learn_to_read :: proc(db: ^Database, schema: string, tables: []^runik.Table) -> 
 
 // read_query asks Postgres about one query, as the role of the operation that asks it. `who` is that operation
 // as a refusal names it, such as POST /orders/:id/pay. `types` are the types of the parameters when the adapter
-// knows them: a query that leaves one of its parameters out cannot be read without.
-read_query :: proc(db: ^Database, role, who, file, text: string, types: []u32) -> (about: runik.Description) {
+// knows them: a query that leaves one of its parameters out cannot be read without. When the connection breaks,
+// Postgres has said nothing about the query: `lost` says why, and the description is empty.
+read_query :: proc(db: ^Database, role, who, file, text: string, types: []u32) -> (about: runik.Description, lost: string) {
+	roles := []string{role}
+	abouts: []runik.Description
+	if abouts, lost = read_query_as(db, roles, who, file, text, types); lost != "" {
+		return
+	}
+	return abouts[0], ""
+}
+
+// read_query_as is read_query for many roles at once, in one trip: the tree of a query is the same for all of
+// them, and only what they may do differs.
+read_query_as :: proc(db: ^Database, roles: []string, who, file, text: string, types: []u32) -> (abouts: []runik.Description, lost: string) {
 	said :: proc(file, text, problem: string, at: int) -> string {
 		return fmt.aprintf("%s:%d: %s", file, 1 + strings.count(text[:clamp(at, 0, len(text))], "\n"), problem)
 	}
+	abouts = make([]runik.Description, len(roles))
 	// Postgres takes one statement this way, and refuses a text that holds two.
 	sync.lock(&db.lock)
 	prepared := pq.prepare(db.conn, "runik_check", strings.clone_to_cstring(text), c.int(len(types)), raw_data(types))
 	sync.unlock(&db.lock)
 	defer pq.clear(prepared)
 	if pq.resultStatus(prepared) != COMMAND_OK {
+		if lost = broken(db); lost != "" {
+			return
+		}
 		problem := strings.clone_from_cstring(pq.resultErrorField(prepared, 'M'))
 		if problem == "cannot insert multiple commands into a prepared statement" {
 			problem = "it holds more than one statement. A query is one: put the other in a file of its own"
 		}
 		// Postgres counts characters, from 1.
 		place, _ := strconv.parse_int(string(pq.resultErrorField(prepared, 'P')))
-		about.refused = said(file, text, problem, utf8.rune_offset(text, place - 1))
-		return
-	}
-	rows, err := sql(db, fmt.aprintf("select * from pg_temp.runik_check(%s, %s)", literal(db, role), literal(db, who)))
-	if err.message != "" {
-		sql(db, "deallocate runik_check")
-		about.refused = said(file, text, err.message, 0)
-		return
-	}
-	touches: [dynamic]runik.Touch
-	remarks: [dynamic]string
-	lower := strings.to_lower(text)
-	for row in rows {
-		switch row[0] {
-		case "remark":
-			// What that does to names is added here: a database that is not in UTF-8 could not read these letters.
-			append(&remarks, fmt.aprintf("%s: names that start with เ แ โ ใ ไ come after ฮ", row[1]) if strings.has_suffix(row[1], " without a language") else row[1])
-		case "no":
-			if about.refused == "" {
-				// A message of Postgres about a right ends with the name of the thing. The line that names it is the nearest.
-				word := row[2] if row[2] != "" else strings.trim(row[1][strings.last_index_byte(row[1], ' ') + 1:], `"`)
-				about.refused = said(file, text, row[1], strings.index(lower, strings.to_lower(word)))
-			}
-		case:
-			append(&touches, runik.Touch{row[0], row[1], strings.split(row[2], ", ") if row[2] != "" else nil})
+		refused := said(file, text, problem, utf8.rune_offset(text, place - 1))
+		for &about in abouts {
+			about.refused = refused
 		}
+		return
 	}
-	about.touches, about.remarks = touches[:], remarks[:]
+	list := strings.builder_make()
+	for role, i in roles {
+		fmt.sbprintf(&list, "%s%s", ", " if i > 0 else "", literal(db, role))
+	}
+	rows, err := sql(db, fmt.aprintf("select * from pg_temp.runik_check(array[%s]::name[], %s)", strings.to_string(list), literal(db, who)))
+	if err.message != "" {
+		if lost = broken(db); lost != "" {
+			return
+		}
+		sql(db, "deallocate runik_check")
+		refused := said(file, text, err.message, 0)
+		for &about in abouts {
+			about.refused = refused
+		}
+		return
+	}
+	lower := strings.to_lower(text)
+	for &about, i in abouts {
+		touches: [dynamic]runik.Touch
+		remarks: [dynamic]string
+		// A row is of every role, or of the one at its place, counting from 1.
+		for row in rows {
+			if row[0] != "0" && row[0] != fmt.tprint(i + 1) {
+				continue
+			}
+			switch row[1] {
+			case "remark":
+				// What that does to names is added here: a database that is not in UTF-8 could not read these letters.
+				append(&remarks, fmt.aprintf("%s: names that start with เ แ โ ใ ไ come after ฮ", row[2]) if strings.has_suffix(row[2], " without a language") else row[2])
+			case "no":
+				if about.refused == "" {
+					// A message of Postgres about a right ends with the name of the thing. The line that names it is the nearest.
+					word := row[3] if row[3] != "" else strings.trim(row[2][strings.last_index_byte(row[2], ' ') + 1:], `"`)
+					about.refused = said(file, text, row[2], strings.index(lower, strings.to_lower(word)))
+				}
+			case:
+				append(&touches, runik.Touch{row[1], row[2], strings.split(row[3], ", ") if row[3] != "" else nil})
+			}
+		}
+		about.touches, about.remarks = touches[:], remarks[:]
+	}
 	return
 }

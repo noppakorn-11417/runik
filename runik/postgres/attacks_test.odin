@@ -249,7 +249,7 @@ unmake_world :: proc(t: ^testing.T, w: ^World) {
 		}
 	}
 	// What learn_to_read and make_up made would go with the connection, a moment too late.
-	strings.write_string(&b, "drop function if exists pg_temp.runik_check(name, text); drop function if exists pg_temp.runik_plan()")
+	strings.write_string(&b, "drop function if exists pg_temp.runik_check(name[], text); drop function if exists pg_temp.runik_plan()")
 	say(t, &w.owner, strings.to_string(b))
 	pq.finish(w.owner.conn)
 	say(t, &w.admin, fmt.aprintf("drop role %s", w.user))
@@ -271,7 +271,7 @@ in_schema :: proc(t: ^testing.T, w: ^World, schema: string) -> []^runik.Table {
 // stopped says whether a query is refused when it is read, and holds the refusal against the line `says`.
 @(private = "file")
 stopped :: proc(t: ^testing.T, w: ^World, e: Entry, operation: string, loc := #caller_location) -> bool {
-	about := read_query(&w.owner, role_of(w, operation), operation, e.name, e.text, nil)
+	about, _ := read_query(&w.owner, role_of(w, operation), operation, e.name, e.text, nil)
 	_, _, problem := strings.partition(about.refused, ": ")
 	if e.says != "" && about.refused != "" {
 		testing.expectf(t, problem == e.says, "%s says:\n%s\nand not:\n%s", e.name, problem, e.says, loc = loc)
@@ -537,7 +537,7 @@ what_a_reviewer_is_told :: proc(t: ^testing.T) {
 		alter table replies drop constraint replies_owner_note_fkey; alter table notes disable row level security; alter table replies disable row level security`, SCHEMA, SHOP))
 	tables := in_schema(t, &w, SCHEMA)
 	for e in entries(#load("attacks/remarks.sql", string)) {
-		about := read_query(owner, w.user, "", e.name, e.text, nil)
+		about, _ := read_query(owner, w.user, "", e.name, e.text, nil)
 		testing.expect_value(t, about.refused, "")
 		testing.expectf(t, strings.join(about.remarks, "; ") == e.says, "%s (%s) gets the remark:\n%s\nand not:\n%s", e.name, e.about, strings.join(about.remarks, "; "), e.says)
 	}

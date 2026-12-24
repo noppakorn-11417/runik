@@ -126,7 +126,7 @@ TRIES_OF_THE_GONE :: `select nspname from pg_namespace where nspname ~ '^runik_t
 Store :: struct {
 	app:       ^runik.App,
 	url:       string,
-	owner:     Database, // makes tables and roles when the app opens, and no request ever uses it
+	owner:     Database, // makes tables and roles when the app opens. A live app ends it before the first request
 	schema:    string, // where the tables are
 	session:   string, // what every connection is told first
 	limits:    string, // what one that answers requests is told as well, after it has prepared every statement: preparing waits for locks
@@ -144,7 +144,7 @@ Store :: struct {
 	late:      map[u64]^Shape,
 	me:        string, // the role that owns the tables
 	reading:   sync.Mutex, // of the owner, while Postgres reads a query for somebody
-	read:      map[[2]u64]string, // for an operation and a query that it asked: why it may not, or nothing
+	read:      map[[2]u64]string, // for a role and a query: why it may not, or nothing. The text names the operation as OPERATION
 	made_up:   bool, // the tables hold the rows that plans.odin makes up, to see what a query goes through
 }
 
@@ -242,6 +242,16 @@ load_libpq :: proc() {
 	}
 }
 
+// broken says why a connection is gone, or nothing while it works.
+broken :: proc(db: ^Database) -> string {
+	sync.guard(&db.lock)
+	if pq.status(db.conn) == CONNECTION_OK {
+		return ""
+	}
+	message := strings.trim_space(strings.clone_from_cstring(pq.errorMessage(db.conn)))
+	return message if message != "" else "the connection to the database broke"
+}
+
 literal :: proc(db: ^Database, text: string) -> string {
 	sync.guard(&db.lock)
 	quoted := pq.escapeLiteral(db.conn, strings.clone_to_cstring(text), len(text))
@@ -276,7 +286,15 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	scratch: runtime.Arena
 	defer runtime.arena_destroy(&scratch)
 	context.allocator = runtime.arena_allocator(&scratch)
-	return strings.clone(open_tables(store), caller)
+	if problem = open_tables(store); problem != "" {
+		return strings.clone(problem, caller)
+	}
+	if !store.tries {
+		// Postgres has said all it has to say. So no request waits for this connection, nor fails when it is gone.
+		pq.finish(store.owner.conn)
+		store.owner.conn = nil
+	}
+	return ""
 }
 
 // share_lines says how many connections a thread of the server may have. All threads together have at most as
@@ -372,7 +390,49 @@ open_tables :: proc(store: ^Store) -> (problem: string) {
 	if problem = read_queries(store); problem != "" {
 		return
 	}
-	return learn_shapes(store)
+	if problem = learn_shapes(store); problem != "" {
+		return
+	}
+	return "" if store.tries else read_rights(store)
+}
+
+// read_rights lets Postgres read every query as the role of every operation that has SQL, before the first
+// request. A role is shared by the operations with the same rights, and one trip reads a query for all roles.
+@(private = "file")
+read_rights :: proc(store: ^Store) -> (problem: string) {
+	app := store.app
+	roles: [dynamic]string
+	for r in app.routes {
+		role := store.roles[r.number].name
+		if r.sql != {} && role != "" && !slice.contains(roles[:], role) {
+			append(&roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return ""
+	}
+	for query in queries_of(app) {
+		if query.wrong != 0 {
+			continue
+		}
+		abouts, lost := read_query_as(&store.owner, roles[:], OPERATION, name_of(query), query.text, types_of(store, query))
+		if lost != "" {
+			return lost // not a refusal: nobody knows yet what Postgres would say
+		}
+		for role, i in roles {
+			store.read[{role_key(role), query.key}] = strings.clone(abouts[i].refused, app.memory)
+		}
+	}
+	return ""
+}
+
+// OPERATION stands for the operation in what is read for a role, and becomes the one that asks.
+@(private = "file")
+OPERATION :: "{operation}"
+
+@(private = "file")
+role_key :: proc(role: string) -> u64 {
+	return hash.fnv64a(transmute([]byte)role)
 }
 
 // read_queries lets Postgres read every query of the app before the first request, as the role that owns the
@@ -401,7 +461,11 @@ read_queries :: proc(store: ^Store) -> (problem: string) {
 	}
 	for query in queries_of(store.app) {
 		if query.wrong == 0 {
-			if about := read_query(db, store.me, "", name_of(query), query.text, nil); about.refused != "" {
+			about, lost := read_query(db, store.me, "", name_of(query), query.text, nil)
+			if lost != "" {
+				return lost
+			}
+			if about.refused != "" {
 				return about.refused
 			}
 		}
@@ -441,19 +505,30 @@ name_of :: proc(query: ^runik.Query) -> string {
 	return fmt.tprintf("queries/%s", query.name)
 }
 
-// may_ask says why an operation may not ask a query, or nothing. Postgres reads the query as the role of the
-// operation the first time, which takes one trip of the owner to the server for each pair of the two.
+// may_ask says why an operation may not ask a query, or nothing. A live app has read every pair when it opened.
+// A store to try things in asks the owner the first time, and when that connection is gone, `lost` says why:
+// that is nobody's fault, and nothing is remembered.
 @(private = "file")
-may_ask :: proc(store: ^Store, route: ^runik.Route, query: ^runik.Query) -> string {
-	sync.guard(&store.reading)
-	key := [2]u64{u64(route.number), query.key}
-	if said, known := store.read[key]; known {
-		return said
+may_ask :: proc(store: ^Store, route: ^runik.Route, query: ^runik.Query) -> (said: string, lost: bool) {
+	role := store.roles[route.number].name
+	key := [2]u64{role_key(role), query.key}
+	{
+		sync.guard(&store.reading)
+		known: bool
+		if said, known = store.read[key]; !known {
+			if store.owner.conn == nil {
+				return "it was not read when the app opened", false
+			}
+			about, problem := read_query(&store.owner, role, OPERATION, name_of(query), query.text, types_of(store, query))
+			if problem != "" {
+				return problem, true
+			}
+			said = strings.clone(about.refused, store.app.memory)
+			store.read[key] = said
+		}
 	}
-	context.allocator = store.app.memory
-	said := read_query(&store.owner, store.roles[route.number].name, route.pattern, name_of(query), query.text, types_of(store, query)).refused
-	store.read[key] = said
-	return said
+	replaced, _ := strings.replace_all(said, OPERATION, route.pattern)
+	return replaced, false
 }
 
 // types_of gives the types of the parameters of a query as every connection prepares it. A text that was made
@@ -1064,7 +1139,10 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 				return .Refused
 			}
 		}
-		if q.problem = may_ask(store, t.route, q.query); q.problem != "" {
+		lost: bool
+		if q.problem, lost = may_ask(store, t.route, q.query); lost {
+			return .Lost
+		} else if q.problem != "" {
 			return .Refused
 		}
 		return ask_line(h, q, {q.query.key, q.query.text}, q.values)
@@ -1132,7 +1210,24 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 
 // run runs SQL as the owner of the tables, outside of any turn. It is for tests.
 run :: proc(app: ^runik.App, text: string) -> (problem: string) {
-	_, err := sql(&(^Store)(app.held).owner, text)
+	db: Database
+	if problem = as_owner(app, &db); problem != "" {
+		return
+	}
+	defer pq.finish(db.conn)
+	_, err := sql(&db, text)
+	return err.message
+}
+
+// as_owner connects as the owner, for a test of an app that has ended the connection of its owner.
+@(private = "file")
+as_owner :: proc(app: ^runik.App, db: ^Database) -> (problem: string) {
+	store := (^Store)(app.held)
+	db.url = store.url
+	if problem = dial(db, "runik test"); problem != "" {
+		return
+	}
+	_, err := sql(db, store.session)
 	return err.message
 }
 
@@ -1151,11 +1246,16 @@ cut_off :: proc(app: ^runik.App) -> (problem: string) {
 		}
 	}
 	OURS := fmt.tprintf("from pg_stat_activity where pid in (%s)", strings.to_string(pids))
-	if _, err := sql(&store.owner, fmt.tprintf("select pg_terminate_backend(pid) %s", OURS)); err.message != "" {
+	db: Database
+	if problem = as_owner(app, &db); problem != "" {
+		return
+	}
+	defer pq.finish(db.conn)
+	if _, err := sql(&db, fmt.tprintf("select pg_terminate_backend(pid) %s", OURS)); err.message != "" {
 		return err.message
 	}
 	for _ in 0 ..< 200 {
-		rows, err := sql(&store.owner, fmt.tprintf("select count(*) %s", OURS))
+		rows, err := sql(&db, fmt.tprintf("select count(*) %s", OURS))
 		if err.message != "" {
 			return err.message
 		}

@@ -115,7 +115,11 @@ describe :: proc(app: ^runik.App, route: ^runik.Route, query: ^runik.Query) -> (
 	sync.guard(&store.reading)
 	db := &store.owner
 	types := types_of(store, query)
-	about = read_query(db, role, route.pattern, name_of(query), query.text, types)
+	lost: string
+	if about, lost = read_query(db, role, route.pattern, name_of(query), query.text, types); lost != "" {
+		about.refused = fmt.aprintf("%s: Postgres could not be asked: %s", name_of(query), lost)
+		return
+	}
 	if about.refused != "" || !store.tries {
 		return
 	}

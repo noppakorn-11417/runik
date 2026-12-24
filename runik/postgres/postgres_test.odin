@@ -849,3 +849,67 @@ the_order_of_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.show(suite.ask(&app, "GET /bytes")), `200 ["กา","ขา","ฮา","เก้า","แมว"]`)
 	testing.expect_value(t, suite.show(suite.ask(&app, "GET /thai")), `200 ["กา","เก้า","ขา","แมว","ฮา"]`)
 }
+
+// ---- the owner
+
+@(private = "file")
+COUNT :: "select count(*) from rows"
+
+@(private = "file")
+count_contract :: proc(app: ^runik.App) {
+	count :: proc(caps: ^Look_Caps) -> []i64 {
+		return runik.query(&caps.sql, COUNT, i64)
+	}
+	runik.table(app, "rows", Row)
+	runik.route(app, "GET /count", type_of(count), count)
+	runik.queries(app, {{name = "count.sql", data = transmute([]byte)string(COUNT)}})
+}
+
+// end_owner ends the connection of the owner from the side of the server, if the app still has one.
+@(private = "file")
+end_owner :: proc(t: ^testing.T, admin: ^Database, app: ^runik.App) {
+	store := (^Store)(app.held)
+	if store.owner.conn != nil {
+		tell(t, admin, fmt.aprintf("select pg_terminate_backend(%d)", pq.backendPID(store.owner.conn)))
+	}
+}
+
+// A live app asks nothing of the owner once it is open: when that connection is gone, a query that nobody
+// asked yet is answered.
+@(test)
+a_live_app_needs_no_owner :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "no_owner", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, count_contract, url), "")
+	defer runik.close(&app)
+	end_owner(t, &admin, &app)
+	first := suite.ask(&app, "GET /count")
+	testing.expect(t, first.status == 200 || first.status == 503, suite.show(first))
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /count")), "200 [0]")
+}
+
+// A store to try things in asks the owner when a pair first comes. When that connection is gone, nobody is at
+// fault: the turn hears 503, and nothing is remembered.
+@(test)
+a_try_without_its_owner :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "try_owner", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		tries = true,
+	}
+	testing.expect_value(t, runik.open(&app, count_contract, url), "")
+	defer runik.close(&app)
+	end_owner(t, &admin, &app)
+	ticks(100 * time.Millisecond)
+	testing.expect_value(t, suite.ask(&app, "GET /count").status, 503)
+	testing.expect_value(t, len((^Store)(app.held).read), 0)
+}
