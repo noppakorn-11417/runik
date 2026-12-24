@@ -35,7 +35,7 @@ Runik is a thin layer on the work of others:
 * [Odin](https://odin-lang.org), with the HTTP server of its core library
 * [TypeSpec](https://typespec.io), for the contract
 * [wasmtime](https://wasmtime.dev), for the sandbox
-* [Postgres](https://www.postgresql.org) and its library libpq, for the data
+* [Postgres](https://www.postgresql.org) and its library libpq, for the data. An app with SQL of its own needs Postgres 17 or 18
 
 It is tested on macOS with Apple silicon and on Debian 13. You also need Docker, for a Postgres to try things with, and Node 22 or newer, to turn a contract into Odin.
 
