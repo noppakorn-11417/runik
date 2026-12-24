@@ -476,6 +476,9 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		is_id := fields.names[at] == "id"
 		reads, writes := fits(type, column[1])
 		switch {
+		case written && column[5] != "0" && !is_id:
+			// Hidden: a column of a virtual table, or one whose values SQLite makes itself.
+			wrong(&problems, "table %s, column %s: SQLite makes its values itself, and operations write %s: leave out the field, or make it a plain column", table.name, column[0], field)
 		case !reads:
 			wrong(&problems, "table %s, column %s: it is %s, and %s is a %s, which cannot hold every value of it", table.name, column[0], kind, field, runik.type_text(type))
 		case written && !writes && !is_id:

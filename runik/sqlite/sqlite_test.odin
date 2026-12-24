@@ -510,6 +510,22 @@ columns_in_other_capitals :: proc(t: ^testing.T) {
 	testing.expect_value(t, look(t, other, "select group_concat(name, ' ') from pragma_table_info('Rows')"), "ID name")
 }
 
+// SQLite makes the values of a generated column itself, so an operation cannot write it. When the contract
+// names one in a table that operations write, the app does not open, and says which. One that is only read is
+// fine.
+@(test)
+a_generated_column :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("generated")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key autoincrement, first text, name text not null generated always as (coalesce(first, 'n')) stored)")
+	testing.expect_value(t, opens(path, rows_contract), "table rows, column name: SQLite makes its values itself, and operations write Row.name: leave out the field, or make it a plain column")
+	testing.expect_value(t, opens(path, proc(app: ^runik.App) {
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /rows", type_of(list_rows), list_rows)
+	}), "")
+}
+
 // A key that SQLite does not take for the number of the row: `desc`, `int` for `integer`, or one over more columns.
 // SQLite then gives a new row no id, so the app does not open, and says how to make the table again.
 @(test)
