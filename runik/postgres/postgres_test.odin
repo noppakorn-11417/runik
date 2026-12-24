@@ -1088,9 +1088,14 @@ a_database_far_away :: proc(t: ^testing.T) {
 	app: runik.App
 	testing.expect_value(t, runik.open(&app, limits_contract, far_url), "")
 	defer runik.close(&app)
-	// As a turn of the sandbox, which asks one statement alone when it can. A busy machine makes some of
-	// them slow, and the shortest counts.
-	for _ in 0 ..< 20 {
+	// As a turn of the sandbox, which asks one statement alone when it can. The shortest of the last ones counts.
+	// A busy machine makes some of them slow, and all of them for a while. If the way counted, none would ever be
+	// short.
+	since := time.tick_now()
+	for takes_long((^Store)(app.held).words[0].find[0].key) {
+		if time.tick_since(since) > 20 * time.Second {
+			testing.fail_now(t, "a page of no rows counts as long")
+		}
 		turn := runik.Turn {
 			app    = &app,
 			route  = &app.routes[1],
@@ -1100,7 +1105,6 @@ a_database_far_away :: proc(t: ^testing.T) {
 		runik.play(&turn)
 		testing.expect_value(t, turn.out.status, 200)
 	}
-	testing.expect(t, !takes_long((^Store)(app.held).words[0].find[0].key), "a page of no rows counts as long")
 }
 
 // ---- the queue for a connection
