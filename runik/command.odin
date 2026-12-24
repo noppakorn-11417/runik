@@ -3,8 +3,10 @@ package runik
 
 import "core:fmt"
 import http "core:http/server"
+import "core:net"
 import "core:os"
 import "core:strconv"
+import "core:strings"
 import "core:terminal"
 
 // run is the whole main procedure of an app.
@@ -17,6 +19,8 @@ USAGE :: `usage:
   serve [port]          answer HTTP on 127.0.0.1 (default port 8080). An app with tables keeps its rows in
                         the database that DATABASE_URL names. The handlers run in the sandbox, so this
                         program has to have their module inside, as ./release builds it
+    --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
+                        The app asks nobody who they are: whatever can reach the address can use it
     --record <file>     for trying things: start from the rows that the file says, in a store of its own,
                         and add every request to the file in the form of a story
     --native            run the handlers as a part of this program, to debug: a handler that crashes takes
@@ -48,7 +52,7 @@ module_inside :: proc() -> []byte {
 command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	context.allocator = store_allocator()
 	name := args[0] if len(args) > 0 else ""
-	native, record, argument := false, "", ""
+	native, record, address, argument := false, "", "", ""
 	rest := args[1:] if len(args) > 1 else nil
 	for i := 0; i < len(rest); i += 1 {
 		switch {
@@ -56,6 +60,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			native = true
 		case rest[i] == "--record" && i + 1 < len(rest):
 			record = rest[i + 1]
+			i += 1
+		case rest[i] == "--address" && i + 1 < len(rest):
+			address = rest[i + 1]
 			i += 1
 		case argument == "":
 			argument = rest[i]
@@ -70,7 +77,7 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	problem := USAGE
 	switch {
 	case name == "serve":
-		problem = serve_command(contract, argument if argument != "" else "8080", record, native)
+		problem = serve_command(contract, argument if argument != "" else "8080", record, native, address)
 	case name == "stories" && argument != "":
 		return 0 if stories(contract, argument) == 0 else 1
 	case name == "replay" && argument != "":
@@ -98,10 +105,23 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 }
 
 @(private)
-serve_command :: proc(contract: proc(app: ^App), port_text, record: string, native: bool) -> (problem: string) {
+serve_command :: proc(contract: proc(app: ^App), port_text, record: string, native: bool, address_text: string) -> (problem: string) {
 	port, ok := strconv.parse_int(port_text)
 	if !ok {
 		return fmt.aprintf("%q is not a port", port_text)
+	}
+	address: net.Address // nil answers on 127.0.0.1
+	if address_text != "" {
+		// An address alone, without a port or a name.
+		address = net.parse_address(address_text)
+		_, is_ip4 := address.(net.IP4_Address)
+		if address == nil || strings.contains_any(address_text, "[]") || (is_ip4 && strings.contains_rune(address_text, ':')) {
+			return fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", address_text)
+		}
+		if record != "" {
+			// A record holds everything that clients send.
+			return "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address"
+		}
 	}
 	module := module_inside()
 	if module == nil && !native {
@@ -119,10 +139,10 @@ serve_command :: proc(contract: proc(app: ^App), port_text, record: string, nati
 	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if native else module); problem != "" {
 		return
 	}
-	return serve(&app, port, proc(server: ^http.Server) {
+	return serve(&app, address, port, proc(server: ^http.Server) {
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 			return http.shutdown_async((^http.Server)(server))
 		}, server)
-		fmt.printfln("http://127.0.0.1:%d", server.endpoint.port)
+		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
 	})
 }

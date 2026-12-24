@@ -5,20 +5,23 @@ import "core:fmt"
 import http "core:http/server"
 import "core:mem"
 import "core:nbio"
+import "core:net"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
 // be reached. Every request is a turn on the thread that brought it, and nothing there waits for anything.
+// Without an address it answers on 127.0.0.1.
 @(private)
-serve :: proc(app: ^App, port: int, opened: proc(server: ^http.Server)) -> (problem: string) {
+serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server)) -> (problem: string) {
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
 	}
 	defer delete(front.waiting)
 	server := http.server_make({
+		address      = address,
 		port         = port,
 		// A record has its lines in the order in which things happened, so one thread brings them.
 		thread_count = 1 if app.tries else 0,

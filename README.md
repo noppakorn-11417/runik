@@ -130,6 +130,8 @@ http://127.0.0.1:8080
 
 The first time this starts Postgres in Docker. The table is made for you.
 
+Unless it is told otherwise, an app answers only on 127.0.0.1, so nothing else can reach it. `build/todo_release serve --address 0.0.0.0` opens it to other machines, as a container needs. The framework has no login yet: it does not ask who sends a request. Whoever opens an app to a network puts something in front of it that asks who is there.
+
 ### Try it
 
 ```console

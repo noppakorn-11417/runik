@@ -437,7 +437,7 @@ many_clients_over_http :: proc(t: ^testing.T) {
 	@(static) running: Running
 	expect_open(t, &running.app)
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -480,6 +480,51 @@ many_clients_over_http :: proc(t: ^testing.T) {
 	thread.destroy(server)
 	testing.expect_value(t, running.wrong, 0)
 	close(&running.app)
+}
+
+// With an address the app answers there, and only an address is taken for one.
+@(test)
+another_address :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	expect_open(t, &running.app)
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, net.IP6_Loopback, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+
+	socket, err := net.dial_tcp(net.IP6_Loopback, running.server.endpoint.port)
+	testing.expect_value(t, err, nil)
+	net.send_tcp(socket, transmute([]byte)string("GET /search/fixed HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+	answer: [1024]byte
+	got := 0
+	for {
+		n, recv_err := net.recv_tcp(socket, answer[got:])
+		if n == 0 || recv_err != nil {
+			break
+		}
+		got += n
+	}
+	net.close(socket)
+	testing.expectf(t, strings.has_prefix(string(answer[:got]), "HTTP/1.1 200"), "on ::1 it answers %q", answer[:got])
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+
+	context.allocator = context.temp_allocator
+	for wrong in ([]string{"localhost", "127.0.0.1:80", "[::1]", "[::1]:80", "1.2.3"}) {
+		testing.expect_value(t, serve_command(test_contract, "8080", "", false, wrong), fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", wrong))
+	}
+	testing.expect_value(t, serve_command(test_contract, "8080", "record.tsv", false, "0.0.0.0"), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
 }
 
 @(test)
@@ -610,8 +655,8 @@ serve_needs_the_sandbox_or_an_explicit_no :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	// The tests have no module inside. With a port that is none, a mistake here cannot serve for ever.
 	nothing :: proc(app: ^App) {}
-	testing.expect(t, strings.has_prefix(serve_command(nothing, "8080", "", false), "this program has no sandbox"))
-	testing.expect_value(t, serve_command(nothing, "none", "", true), `"none" is not a port`)
+	testing.expect(t, strings.has_prefix(serve_command(nothing, "8080", "", false, ""), "this program has no sandbox"))
+	testing.expect_value(t, serve_command(nothing, "none", "", true, ""), `"none" is not a port`)
 }
 
 // The core knows no database: not in an import, not in a name, not in a comment. A database is a folder
