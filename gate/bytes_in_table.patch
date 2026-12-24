@@ -1,0 +1,17 @@
+A table is to keep bytes, which it cannot do yet.
+
+expect: contract FAILED, accepted WAITS
+shows: notes/contract.tsp:19: runik-tsp/unsupported: a table cannot keep bytes yet
+
+diff --git a/notes/contract.tsp b/notes/contract.tsp
+index b9e6e26..35fa05c 100644
+--- a/notes/contract.tsp
++++ b/notes/contract.tsp
+@@ -16,6 +16,7 @@ model Note {
+   id: Id;
+   @unique(TitleTaken) title: string;
+   body: string;
++  picture: bytes;
+ }
+ 
+ @route("/notes")
