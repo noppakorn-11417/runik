@@ -1,0 +1,16 @@
+The adapter of SQLite lets a query write the id of a row through the other name that SQLite has for it.
+
+expect: test FAILED
+shows: attack rowid is not stopped when it is read
+
+--- a/runik/sqlite/rights.odin
++++ b/runik/sqlite/rights.odin
+@@ -314,7 +314,7 @@
+ 			return deny(conn, name, "it creates %s, and %s has no @creates(%v)", name, who, table.type)
+ 		case .UPDATE:
+ 			// SQLite names the id ROWID when the query calls it rowid, oid or _rowid_.
+-			if column == "id" || column == "ROWID" {
++			if column == "id" {
+ 				return deny(conn, "id", "it writes id of %s. SQLite counts it itself: leave id out", name)
+ 			}
+ 			if .Update in may {
