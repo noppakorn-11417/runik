@@ -661,6 +661,7 @@ sql_that_goes_too_far :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
 	defer runik.close(&app)
+	connect_first(&app)
 	start := time.tick_now()
 	slow := suite.ask(&app, "GET /slow")
 	testing.expect_value(t, slow.status, 500)
@@ -685,6 +686,7 @@ a_transaction_left_alone :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
 	defer runik.close(&app)
+	connect_first(&app)
 	turn: runik.Turn
 	asks_by_hand(&app, &turn, 0, {verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "left"})})
 	testing.expect(t, tick_until(&turn.has_step))
@@ -1048,12 +1050,13 @@ the_queue_for_a_connection_ends :: proc(t: ^testing.T) {
 	testing.expect_value(t, runik.open(&app, rows_contract, url), "")
 	defer runik.close(&app)
 	(^Store)(app.held).lines_each = 2 // one for short questions, and one for all others
+	connect_first(&app)
 	row := runik.Ask{verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "first"})}
 
-	// The first holds the other connection, and does not end before the others have waited too long.
-	holder: runik.Turn
-	asks_by_hand(&app, &holder, 0, row)
-	testing.expect(t, tick_until(&holder.has_step))
+	// The other connection is busy for longer than anybody waits. A turn that held it would be ended by the
+	// server as soon, so it is held by hand.
+	_, other := short_and_other(my.lines)
+	other[0].is_held = true
 	waiting := make([]runik.Turn, MOST_WAITING + 1)
 	for &turn in waiting {
 		asks_by_hand(&app, &turn, 0, row)
@@ -1065,8 +1068,7 @@ the_queue_for_a_connection_ends :: proc(t: ^testing.T) {
 	for turn in waiting {
 		testing.expect_value(t, turn.step, runik.Step.Lost)
 	}
-	ends_by_hand(&holder)
-	testing.expect(t, tick_until(&holder.is_over))
+	other[0].is_held = false
 	testing.expect_value(t, suite.ask(&app, "GET /rows").status, 200)
 }
 
@@ -1096,4 +1098,20 @@ a_query_that_could_not_be_read :: proc(t: ^testing.T) {
 	tell(t, &admin, "rollback")
 	testing.expect_value(t, about.refused, "")
 	testing.expect(t, lost != "", "a lock that it waited for too long is not a refusal")
+}
+
+// connect_first makes the connections of this thread, for a test whose patience is too short to wait for them
+// on a busy machine.
+@(private = "file")
+connect_first :: proc(app: ^runik.App) {
+	for line in lines_of((^Store)(app.held)) {
+		if line.state == .Down {
+			open_line(line)
+		}
+	}
+	for line in my.lines {
+		for line.state == .Opening {
+			nbio.tick(10 * time.Millisecond)
+		}
+	}
 }
