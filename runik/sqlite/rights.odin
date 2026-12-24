@@ -26,7 +26,6 @@ import "core:sync"
 // Rights is what every role needs to know of the file, worked out once when the app opens.
 Rights :: struct {
 	columns:   [][]Column, // of each table of the contract, by its number, in the order of SQLite
-	roots:     map[int]Root, // the tables of the contract and their indexes, by the first page of each
 	others:    map[string]bool, // tables, views and modules of SQLite that are no table of the contract
 	strangers: map[string]string, // triggers and views in the file, which the framework never makes: "trigger" or "view"
 	keys:      map[Key_Column]bool, // both ends of every foreign key, which SQLite reads to check one
@@ -87,7 +86,6 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 	conn := &store.writer
 	r := &store.rights
 	r.columns = make([][]Column, len(app.tables))
-	r.roots = make(map[int]Root)
 	r.others = make(map[string]bool)
 	r.strangers = make(map[string]string)
 	r.keys = make(map[Key_Column]bool)
@@ -96,7 +94,7 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 	slice.fill(r.every.rights, ~runik.Rights{})
 
 	found, columns, modules, keys, functions: [][]string
-	found, problem = rows(conn, "select type, name, tbl_name, rootpage from sqlite_schema")
+	found, problem = rows(conn, "select type, name, tbl_name from sqlite_schema")
 	if problem != "" {
 		return
 	}
@@ -107,10 +105,6 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 			if !ours {
 				r.others[row[1]] = true
 				continue
-			}
-			page, _ := strconv.parse_int(row[3])
-			r.roots[page] = {
-				table = number,
 			}
 			columns, problem = rows(conn, "select name from pragma_table_info(?1)", row[1])
 			if problem != "" {
@@ -129,27 +123,6 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 					r.columns[number][i].time = plain.id == runik.Time
 				}
 			}
-		case "index":
-			if !ours {
-				continue
-			}
-			page, _ := strconv.parse_int(row[3])
-			// An index without a page holds no rows of its own, such as the key of a table.
-			if page == 0 {
-				continue
-			}
-			columns, problem = rows(conn, "select cid from pragma_index_info(?1) order by seqno", row[1])
-			if problem != "" {
-				return
-			}
-			root := Root {
-				table   = number,
-				columns = make([]int, len(columns)),
-			}
-			for column, i in columns {
-				root.columns[i], _ = strconv.parse_int(column[0])
-			}
-			r.roots[page] = root
 		case "view", "trigger":
 			r.strangers[row[1]] = row[0]
 			r.others[row[1]] = true
@@ -480,6 +453,7 @@ Op :: struct {
 	code:       string,
 	p1, p2, p3: int,
 	p4:         string,
+	p5:         int,
 }
 
 @(private = "file")
@@ -489,10 +463,14 @@ program_of :: proc(st: ^sq.Stmt) -> []Op {
 	defer sq.reset(st)
 	ops := make([dynamic]Op, context.temp_allocator)
 	for sq.step(st) == .ROW {
-		append(&ops, Op{strings.clone(sq.column_string(st, 1), context.temp_allocator), int(sq.column_int64(st, 2)), int(sq.column_int64(st, 3)), int(sq.column_int64(st, 4)), strings.clone(sq.column_string(st, 5), context.temp_allocator)})
+		append(&ops, Op{strings.clone(sq.column_string(st, 1), context.temp_allocator), int(sq.column_int64(st, 2)), int(sq.column_int64(st, 3)), int(sq.column_int64(st, 4)), strings.clone(sq.column_string(st, 5), context.temp_allocator), int(sq.column_int64(st, 6))})
 	}
 	return ops[:]
 }
+
+// IS_UPDATE is the flag of an Insert that writes a row again that an update changed.
+@(private = "file")
+IS_UPDATE :: 0x04
 
 // DATES are the functions of SQLite that read a moment.
 @(private = "file")
@@ -509,18 +487,20 @@ look_at :: proc(conn: ^Conn, role: ^Role, who: string, ops: []Op) -> (why: strin
 			texts[op.p2] = op.p4
 		}
 	}
-	cursors := make(map[int]int, context.temp_allocator) // the first page that a cursor is opened on
 	for op, at in ops {
 		switch op.code {
-		case "OpenRead", "OpenWrite":
-			cursors[op.p1] = op.p2
 		case "Vacuum":
 			return "it is VACUUM: a query is one select, insert, update or delete", "vacuum"
-		case "NewRowid":
-			// An insert that brings its own id jumps over the step that makes one.
-			root, ours := store.rights.roots[cursors[op.p1]]
-			if ours && root.columns == nil && at > 0 && ops[at - 1].code == "NotNull" && ops[at - 1].p2 == at + 1 {
-				return fmt.tprintf("it writes id of %s. SQLite counts it itself: leave id out", store.app.tables[root.table].name), "id"
+		case "Insert":
+			// A new row gets the id that NewRowid makes for it, and an insert that brings its own id jumps over
+			// that step. The step names the table, and a row that an update writes again has a flag.
+			if _, ours := store.numbers[op.p4]; !ours || op.p5 & IS_UPDATE != 0 {
+				continue
+			}
+			for maker, from in ops[:at] {
+				if maker.code == "NewRowid" && maker.p1 == op.p1 && maker.p2 == op.p3 && from > 0 && ops[from - 1].code == "NotNull" && ops[from - 1].p2 == from + 1 {
+					return fmt.tprintf("it writes id of %s. SQLite counts it itself: leave id out", op.p4), "id"
+				}
 			}
 		case "Delete":
 			// `or replace` deletes a row that is in the way without asking. A delete that a statement asks for
@@ -579,7 +559,49 @@ describe :: proc(app: ^runik.App, route: ^runik.Route, query: ^runik.Query) -> (
 	sq.db_config(conn.db, .ENABLE_FKEY, keys, nil)
 	sq.db_config(conn.db, .ENABLE_TRIGGER, triggers, nil)
 	about.touches = touches_of(store, query.text, touched[:])
-	about.remarks = remarks_of(store, query.text, ops)
+	roots, wrong := roots_of(store)
+	if wrong != "" {
+		about.refused = wrong
+		return
+	}
+	about.remarks = remarks_of(store, roots, query.text, ops)
+	return
+}
+
+// roots_of finds the tables of the contract and their indexes by the first page of each, as the file has them
+// now: VACUUM moves them, also when another program runs it.
+@(private = "file")
+roots_of :: proc(store: ^Store) -> (roots: map[int]Root, problem: string) {
+	conn := &store.writer
+	found: [][]string
+	found, problem = rows(conn, "select type, tbl_name, rootpage, name from sqlite_schema where type in ('table', 'index') and rootpage > 0")
+	if problem != "" {
+		return
+	}
+	roots = make(map[int]Root)
+	for row in found {
+		number, ours := store.numbers[row[1]]
+		if !ours {
+			continue
+		}
+		page, _ := strconv.parse_int(row[2])
+		roots[page] = {
+			table = number,
+		}
+		if row[0] == "table" {
+			continue
+		}
+		columns: [][]string
+		columns, problem = rows(conn, "select cid from pragma_index_info(?1) order by seqno", row[3])
+		if problem != "" {
+			return
+		}
+		root := &roots[page]
+		root.columns = make([]int, len(columns))
+		for column, i in columns {
+			root.columns[i], _ = strconv.parse_int(column[0])
+		}
+	}
 	return
 }
 
@@ -759,7 +781,7 @@ Origin :: struct {
 //	goes through all      a table or an index of it that the program reads from its first row to its last,
 //	                      unless a limit ends that and no row is left out on the way
 @(private = "file")
-remarks_of :: proc(store: ^Store, text: string, ops: []Op) -> []string {
+remarks_of :: proc(store: ^Store, roots: map[int]Root, text: string, ops: []Op) -> []string {
 	rights := &store.rights
 	said := make([dynamic]string)
 	words := words_of(text)
@@ -836,7 +858,7 @@ remarks_of :: proc(store: ^Store, text: string, ops: []Op) -> []string {
 				sorters[op.p1] = op.p4
 			}
 		case "Column":
-			root, ours := rights.roots[cursors[op.p1]]
+			root, ours := roots[cursors[op.p1]]
 			switch {
 			case !ours:
 				delete_key(&origins, op.p3)
@@ -883,7 +905,7 @@ remarks_of :: proc(store: ^Store, text: string, ops: []Op) -> []string {
 			}
 			delete_key(&origins, op.p3)
 		case "Rewind", "Last", "Count":
-			root, ours := rights.roots[cursors[op.p1]]
+			root, ours := roots[cursors[op.p1]]
 			if !ours {
 				continue
 			}
@@ -904,7 +926,7 @@ remarks_of :: proc(store: ^Store, text: string, ops: []Op) -> []string {
 				note(&goes, store.app.tables[root.table].name)
 			}
 		case "Clear":
-			if root, ours := rights.roots[op.p1]; ours {
+			if root, ours := roots[op.p1]; ours {
 				note(&goes, store.app.tables[root.table].name)
 			}
 		case "String8", "Integer", "Int64", "Real", "Variable":

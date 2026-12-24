@@ -127,6 +127,8 @@ Reply :: struct {
 }
 
 // World is a file of the shop in memory, opened as the adapter opens one, with a role for every operation.
+// In one that is vacuumed, another program runs VACUUM after the app opened, and the first pages of its
+// tables move.
 @(private = "file")
 World :: struct {
 	app:    runik.App,
@@ -136,7 +138,7 @@ World :: struct {
 }
 
 @(private = "file")
-make_world :: proc(t: ^testing.T, w: ^World, left: bool) -> bool {
+make_world :: proc(t: ^testing.T, w: ^World, left: bool, vacuumed := false) -> bool {
 	w.tables = {
 		{number = 0, name = "customers", type = Customer},
 		{number = 1, name = "orders", type = Order},
@@ -160,11 +162,22 @@ make_world :: proc(t: ^testing.T, w: ^World, left: bool) -> bool {
 	if !testing.expect_value(t, open_conn(conn, &w.store, true), "") {
 		return false
 	}
+	if vacuumed && !testing.expect_value(t, script(conn, "create table junk (a)"), "") {
+		return false
+	}
 	if !testing.expect_value(t, script(conn, SHOP), "") || left && !testing.expect_value(t, script(conn, LEFT), "") {
 		return false
 	}
 	if !testing.expect_value(t, make_rights(&w.store), "") {
 		return false
+	}
+	if vacuumed {
+		// VACUUM needs a database of the moment beside the file, which the connection of the app may not have.
+		sq.limit(conn.db, .ATTACHED, 1)
+		defer sq.limit(conn.db, .ATTACHED, 0)
+		if !testing.expect_value(t, script(conn, "drop table junk; vacuum"), "") {
+			return false
+		}
 	}
 	w.store.roles = make([]Role, len(OPERATIONS))
 	for operation, n in OPERATIONS {
@@ -553,29 +566,39 @@ honest_queries_pass :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, len(honest) - len(entries(#load("attacks/honest.sql", string))), len(SHOP_QUERIES))
-	for e in honest {
-		w: World
-		if !make_world(t, &w, false) {
-			return
+	for vacuumed in ([]bool{false, true}) {
+		for e in honest {
+			w: World
+			if !make_world(t, &w, false, vacuumed) {
+				return
+			}
+			query := runik.Query {
+				name = fmt.tprintf("%s.sql", e.name),
+				text = e.text,
+			}
+			st, problem := learn(&w.store.writer, role_of(&w, e.operation), &query)
+			testing.expectf(t, problem == "", "%s is right, and it is refused (vacuumed: %v): %s", e.name, vacuumed, problem)
+			sq.finalize(st)
+			close_conn(&w.store.writer)
 		}
-		query := runik.Query {
-			name = fmt.tprintf("%s.sql", e.name),
-			text = e.text,
-		}
-		st, problem := learn(&w.store.writer, role_of(&w, e.operation), &query)
-		testing.expectf(t, problem == "", "%s is right, and it is refused: %s", e.name, problem)
-		sq.finalize(st)
-		close_conn(&w.store.writer)
 	}
 }
 
 @(test)
 what_a_reviewer_is_told :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
+	for vacuumed in ([]bool{false, true}) {
+		told(t, vacuumed)
+	}
+}
+
+// told holds what describe says against the lines of the entries, and against the remarks of the shop.
+@(private = "file")
+told :: proc(t: ^testing.T, vacuumed: bool) {
 	for file in ([]string{#load("attacks/remarks.sql", string), #load("attacks/honest.sql", string)}) {
 		for e in entries(file) {
 			w: World
-			if !make_world(t, &w, false) {
+			if !make_world(t, &w, false, vacuumed) {
 				return
 			}
 			query := runik.Query {
@@ -585,7 +608,7 @@ what_a_reviewer_is_told :: proc(t: ^testing.T) {
 			about := describe(&w.app, &w.routes[number_of(e.operation)], &query)
 			testing.expectf(t, about.refused == "", "%s is refused: %s", e.name, about.refused)
 			remarks := strings.join(about.remarks, "; ")
-			testing.expectf(t, remarks == e.says, "%s (%s) gets the remarks:\n%s\nand not:\n%s", e.name, e.about, remarks, e.says)
+			testing.expectf(t, remarks == e.says, "%s (%s, vacuumed: %v) gets the remarks:\n%s\nand not:\n%s", e.name, e.about, vacuumed, remarks, e.says)
 			if e.touches != "" {
 				touches := make([dynamic]string)
 				for touch in about.touches {
@@ -603,12 +626,12 @@ what_a_reviewer_is_told :: proc(t: ^testing.T) {
 				continue
 			}
 			w: World
-			if !make_world(t, &w, false) {
+			if !make_world(t, &w, false, vacuumed) {
 				return
 			}
 			query := runik.Query{name = name, text = string(file.data)}
 			about := describe(&w.app, &w.routes[number_of(q[1])], &query)
-			testing.expectf(t, about.refused == "" && strings.join(about.remarks, "; ") == q[2], "%s gets the remarks:\n%s%s\nand not:\n%s", name, about.refused, strings.join(about.remarks, "; "), q[2])
+			testing.expectf(t, about.refused == "" && strings.join(about.remarks, "; ") == q[2], "%s (vacuumed: %v) gets the remarks:\n%s%s\nand not:\n%s", name, vacuumed, about.refused, strings.join(about.remarks, "; "), q[2])
 			close_conn(&w.store.writer)
 		}
 	}
