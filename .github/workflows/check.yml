@@ -1,0 +1,116 @@
+# Every push runs ./check for the four apps. When something changed that they are made with, it also runs
+# ./gate/run, which breaks an app in every way that ./check promises to find, and ./fuzz.
+#
+# A step that ./check had to skip counts as failed here (--strict). When only ./accept is missing, a push to
+# main fails and a push to another branch does not: what is on main has been accepted by a human.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a branch makes the older run of it worthless. Every push to main gets its answer.
+  group: check-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # A pull request from a branch of this repository had its run when it was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: runik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d runik_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
+      LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the code of a pull request runs in this job
+          fetch-depth: 0 # to see what changed since the last push
+
+      - name: Install LLVM 18 with lld and the AddressSanitizer runtime, and libpq
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends llvm-18-dev lld-18 libclang-rt-18-dev libpq5
+          # On Linux the compiler looks for wasm-ld on PATH only, not next to itself.
+          echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
+
+      # Building the compiler takes minutes, so it is kept between runs. Another pin in ./setup, or another LLVM,
+      # gives another key, and the first run with it builds the compiler again.
+      - name: Read the pins of ./setup
+        id: pins
+        run: |
+          echo "key=odin-${{ hashFiles('setup') }}-llvm-$("$LLVM_CONFIG" --version)-${{ runner.arch }}" >>"$GITHUB_OUTPUT"
+      - name: Take the compiler of an earlier run
+        id: odin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .odin
+          key: ${{ steps.pins.outputs.key }}
+      - run: ./setup
+      - name: Keep the compiler for later runs, also when ./check fails
+        if: steps.odin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .odin
+          key: ${{ steps.pins.outputs.key }}
+
+      - run: npm ci --no-fund --no-audit
+
+      - name: ./check
+        run: |
+          worst=0
+          for app in notes shop arena hello; do
+            echo "== $app"
+            code=0
+            ./check --strict "$app" || code=$?
+            # Every problem also shows next to its line in the diff.
+            [ ! -f build/check.json ] || jq -r --arg app "$app" '.steps[] | .status as $status | .name as $step | .problems[] |
+              "::\(if $status == "failed" then "error" else "warning" end) title=\($app) \($step)"
+              + (if (.file // "") != "" then ",file=\(.file)" else "" end) + (if (.line // 0) > 0 then ",line=\(.line)" else "" end)
+              + "::" + (.message | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))' build/check.json
+            rm -f build/check.json
+            if [ "$code" = 2 ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "$app waits for ./accept"
+              code=0
+            fi
+            [ "$code" = 0 ] || worst=1
+          done
+          exit "$worst"
+
+      - name: See whether the framework or the tools changed
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          # A new branch has nothing before it, and then everything counts as changed.
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=$(git hash-object -t tree /dev/null)
+          git diff --name-only "$BEFORE" HEAD >"$RUNNER_TEMP/changed"
+          if grep -qE '^(runik|runik-tsp|tools|gate|notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
+            echo "framework=yes" >>"$GITHUB_OUTPUT"
+          fi
+      - run: ./gate/run
+        if: steps.changed.outputs.framework == 'yes'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.changed.outputs.framework == 'yes'
+        with:
+          version: 0.14.0
+          enable-cache: false
+      - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
+        if: steps.changed.outputs.framework == 'yes'

@@ -2,6 +2,8 @@
 # Shows that ./check catches each kind of bad change, and at which step.
 # Every gate/*.patch is applied to a copy of the project. Its header names the steps that must
 # complain, no more and no fewer, and a text a reader of the output must see.
+#
+#   ./gate/run [gate/page.patch ...]     default all of them
 cd "$(dirname "$0")/.." || exit 1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -28,7 +30,8 @@ done
 )
 "$whole/check" >"$work/out" 2>&1 || { cat "$work/out"; echo "./check has to pass before anything is broken on purpose"; exit 1; }
 
-for change in gate/*.patch; do
+[ $# -gt 0 ] || set -- gate/*.patch
+for change; do
 	rm -rf "$copy"
 	cp -Rp "$whole" "$copy"
 	if ! patch -s -p1 -d "$copy" <"$change"; then
