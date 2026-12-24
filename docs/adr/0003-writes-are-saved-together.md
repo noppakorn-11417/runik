@@ -28,7 +28,7 @@ Creating a note, measured over HTTP on Linux, in Docker on an Apple silicon Mac.
 
 The numbers are requests per second. With 64 clients an answer takes 0.9 ms instead of 9.
 
-The app was killed 56 times with `kill -9` while 24 clients wrote and deleted. It had answered 353,839 requests, and every one of them was in the tables.
+The app was killed 56 times with `kill -9` while 24 clients wrote and deleted. It had answered 353,839 requests, and every one of them was in the tables. The journal of that run has 354,017 requests, because some were saved just before the app could answer. Replayed from the first to the last, all of them give the same answers and write the same rows, in the sandbox and natively.
 
 ## What it costs
 
