@@ -1,7 +1,7 @@
 A handler that starts again writes its lines again. Natively it runs once, so only the sandbox shows it.
 
 expect: test FAILED
-shows: writes another log
+shows: a_handler_that_starts_again_logs_once()] line 2 is
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
