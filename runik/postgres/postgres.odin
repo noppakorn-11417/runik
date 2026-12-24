@@ -280,7 +280,9 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	if problem = dial(&store.owner, "runik owner"); problem != "" {
 		return
 	}
-	store.lines_each = share_lines(store)
+	if store.lines_each, problem = share_lines(store); problem != "" {
+		return
+	}
 
 	caller := context.allocator
 	scratch: runtime.Arena
@@ -300,19 +302,27 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 // share_lines says how many connections a thread of the server may have. All threads together have at most as
 // many as DATABASE_CONNECTIONS says, and without it half of what the server allows: so the next version of the
 // app can start before this one stops. A thread needs two, one of them for changes, and connects when it needs
-// one.
+// one. So with fewer than two for each processor, fewer threads answer requests.
 @(private = "file")
-share_lines :: proc(store: ^Store) -> int {
+share_lines :: proc(store: ^Store) -> (each: int, problem: string) {
 	allowed := 0
 	if rows, err := sql(&store.owner, "show max_connections"); err.message == "" {
 		allowed = strconv.parse_int(rows[0][0]) or_else 0
 	}
 	together := strconv.parse_int(os.get_env("DATABASE_CONNECTIONS", context.temp_allocator)) or_else allowed / 2
-	threads := os.get_processor_core_count()
-	if !store.tries && 2 * threads > allowed {
-		fmt.eprintfln("runik: the database allows %d connections, and %d threads may need %d: raise max_connections, or some requests get a 503 when many come at once", allowed, threads, 2 * threads)
+	if together < 2 {
+		return 0, fmt.aprintf("the app may have %d connections to the database, and needs 2 at least: set DATABASE_CONNECTIONS, or raise max_connections (%d)", together, allowed)
 	}
-	return clamp(together / threads, 2, MOST_LINES)
+	processors := os.get_processor_core_count()
+	threads := min(processors, together / 2)
+	if !store.tries && threads < processors {
+		store.app.threads = threads
+		fmt.eprintfln("runik: %d connections to the database are enough for %d threads, and there are %d processors: set DATABASE_CONNECTIONS to %d, or raise max_connections, to use all of them", together, threads, processors, 2 * processors)
+	}
+	if !store.tries && together > allowed {
+		fmt.eprintfln("runik: the app may have %d connections, and the database allows %d: lower DATABASE_CONNECTIONS, or some requests get a 503 when many come at once", together, allowed)
+	}
+	return clamp(together / threads, 2, MOST_LINES), ""
 }
 
 @(private = "file")

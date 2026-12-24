@@ -977,3 +977,25 @@ unique_indexes_of_somebody_else :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.show(suite.ask(&app, "POST /one")), `409 {"error":"taken","message":"this name is taken"}`)
 	testing.expect_value(t, tell(t, &admin, "select string_agg(indexname, ' ' order by indexname) from pg_indexes where schemaname = 'test_their_unique' and tablename = 'rows'"), "rows_pkey their_lower their_name")
 }
+
+// ---- how many connections
+
+// DATABASE_CONNECTIONS is the most that an app has while it answers requests: with fewer connections than
+// two for each processor, fewer threads answer.
+@(test)
+connections_have_a_ceiling :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "ceiling", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	// Other tests read this too while it is set: 6 lets each of them open.
+	os.set_env("DATABASE_CONNECTIONS", "6")
+	app: runik.App
+	problem := runik.open(&app, rows_contract, url)
+	os.unset_env("DATABASE_CONNECTIONS")
+	defer runik.close(&app)
+	testing.expect_value(t, problem, "")
+	threads := app.threads if app.threads > 0 else os.get_processor_core_count()
+	testing.expect(t, threads * (^Store)(app.held).lines_each <= 6, fmt.tprintf("%d threads of %d connections", threads, (^Store)(app.held).lines_each))
+}

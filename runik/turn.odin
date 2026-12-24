@@ -18,6 +18,7 @@ App :: struct {
 	queries:     map[u64]^Query, // the SQL of the app, by the hash of its text
 	pages:       []runtime.Load_Directory_File,
 	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
+	threads:     int, // that answer requests at most. 0 is one for each processor, and an adapter may make it fewer
 	problem:     string, // the first thing that is wrong with the contract
 	fingerprint: u64, // of the contract, to compare with the one in the sandbox
 	sandbox:     Sandbox,

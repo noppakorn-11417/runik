@@ -24,7 +24,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		address      = address,
 		port         = port,
 		// A record has its lines in the order in which things happened, so one thread brings them.
-		thread_count = 1 if app.tries else 0,
+		thread_count = 1 if app.tries else app.threads,
 		handlers     = {http.body_parser, http.handler(&front, answer)},
 	})
 	if err := http.listen(&server); err != nil {
