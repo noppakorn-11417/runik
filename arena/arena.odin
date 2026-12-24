@@ -16,7 +16,29 @@ arena_fortunes :: proc(caps: ^Arena_Fortunes_Caps) -> Fortune_Page {
 	return {fortunes[:]}
 }
 
-arena_delay :: proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> Delayed {
+arena_sum :: proc(caps: ^Arena_Sum_Caps, input: Arena_Sum_Request) -> i64 {
+	return input.a + input.b
+}
+
+arena_add :: proc(caps: ^Arena_Add_Caps, input: Arena_Add_Request) -> i64 {
+	return input.a + input.b + input.number
+}
+
+arena_delay :: proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> i32 {
 	runik.wait(&caps.wait, runik.Time(input.ms) * runik.MILLISECOND)
-	return {input.ms}
+	return input.ms
+}
+
+arena_prices :: proc(caps: ^Arena_Prices_Caps, input: Arena_Prices_Request) -> Prices {
+	offers := runik.find(&caps.dataset, limit = int(input.count))
+	items := make([]Priced, len(offers))
+	for o, i in offers {
+		total := i64(o.price) * i64(o.quantity) * input.m
+		items[i] = {o.id, o.name, o.category, o.price, o.quantity, o.active, o.tags, o.rating, total}
+	}
+	return {items, i32(len(items))}
+}
+
+arena_echo :: proc(caps: ^Arena_Echo_Caps, input: Arena_Echo_Request) -> runik.Bytes {
+	return input.data
 }

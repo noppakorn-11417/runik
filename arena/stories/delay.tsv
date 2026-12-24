@@ -1,3 +1,3 @@
 # A story does not wait: the time of a request is the one in its line, also after a minute.
-2026-12-24T09:00:00Z	-	GET /delay/:ms	{"ms":0}	200	{"ms":0}	-
-2026-12-24T09:00:01Z	-	GET /delay/:ms	{"ms":60000}	200	{"ms":60000}	-
+2026-12-24T09:00:00Z	-	GET /delay/:ms	{"ms":0}	200	0	-
+2026-12-24T09:00:01Z	-	GET /delay/:ms	{"ms":60000}	200	60000	-

@@ -1,0 +1,4 @@
+# The first items of data/dataset.json. The total is the price, times how many there are, times m.
+2026-12-24T09:00:00Z	-	GET /json/:count	{"count":2,"m":3}	200	{"items":[{"id":1,"name":"Alpha Widget","category":"electronics","price":328,"quantity":15,"active":true,"tags":["sale","heavy-duty","popular"],"rating":{"score":48,"count":53},"total":14760},{"id":2,"name":"Pro Valve","category":"tools","price":347,"quantity":95,"active":true,"tags":["fast","heavy-duty","new","wireless"],"rating":{"score":15,"count":259},"total":98895}],"count":2}	-
+2026-12-24T09:00:01Z	-	GET /json/:count	{"count":1,"m":1}	200	{"items":[{"id":1,"name":"Alpha Widget","category":"electronics","price":328,"quantity":15,"active":true,"tags":["sale","heavy-duty","popular"],"rating":{"score":48,"count":53},"total":4920}],"count":1}	-
+2026-12-24T09:00:02Z	-	GET /json/:count	{"count":0,"m":7}	200	{"items":[],"count":0}	-

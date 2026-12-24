@@ -5,6 +5,7 @@ import "../runik"
 
 Item_Id :: distinct runik.Id
 Fortune_Id :: distinct runik.Id
+Offer_Id :: distinct runik.Id
 
 Item :: struct {
 	id:           Item_Id,
@@ -49,8 +50,57 @@ Fortune_Page :: struct {
 	fortunes: []Fortune,
 }
 
-Delayed :: struct {
-	ms: i32,
+// Fifty items that come with the app, in data/dataset.json.
+Offer :: struct {
+	id:       Offer_Id,
+	name:     string,
+	category: string,
+	price:    i32,
+	quantity: i32,
+	active:   bool,
+	tags:     []string,
+	rating:   Rating,
+}
+
+Priced :: struct {
+	id:       Offer_Id,
+	name:     string,
+	category: string,
+	price:    i32,
+	quantity: i32,
+	active:   bool,
+	tags:     []string,
+	rating:   Rating,
+	// Its price, times how many there are, times m.
+	total:    i64,
+}
+
+Prices :: struct {
+	items: []Priced,
+	count: i32,
+}
+
+// GET /baseline11
+// The sum of two numbers.
+Arena_Sum :: #type proc(caps: ^Arena_Sum_Caps, input: Arena_Sum_Request) -> i64
+Arena_Sum_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Sum_Request :: struct {
+	a: i64,
+	b: i64,
+}
+
+// POST /baseline11
+// The sum of two numbers and the one in the body.
+Arena_Add :: #type proc(caps: ^Arena_Add_Caps, input: Arena_Add_Request) -> i64
+Arena_Add_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Add_Request :: struct {
+	a:      i64 `from:"query"`,
+	b:      i64 `from:"query"`,
+	number: i64 `from:"body"`,
 }
 
 // GET /async-db
@@ -78,13 +128,25 @@ Arena_Fortunes_Caps :: struct {
 
 // GET /delay/:ms
 // Answers with ms after that many milliseconds. Nobody waits on a thread meanwhile.
-Arena_Delay :: #type proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> Delayed
+Arena_Delay :: #type proc(caps: ^Arena_Delay_Caps, input: Arena_Delay_Request) -> i32
 Arena_Delay_Caps :: struct {
 	now:  runik.Time,
 	wait: runik.Wait,
 }
 Arena_Delay_Request :: struct {
 	ms: i32 `rule:"min=0 max=60000"`,
+}
+
+// GET /json/:count
+// The first items of those that come with the app, and what they cost.
+Arena_Prices :: #type proc(caps: ^Arena_Prices_Caps, input: Arena_Prices_Request) -> Prices
+Arena_Prices_Caps :: struct {
+	now:     runik.Time,
+	dataset: runik.Cap(Offer, Offer_Id, {.Read}, runik.No_Failure),
+}
+Arena_Prices_Request :: struct {
+	count: i32 `rule:"min=0 max=50"`,
+	m:     i64,
 }
 
 // POST /json
@@ -99,15 +161,33 @@ Arena_Reorder_Request :: struct {
 	document: runik.Json `from:"body"`,
 }
 
+// POST /echo
+// Sends back what came.
+Arena_Echo :: #type proc(caps: ^Arena_Echo_Caps, input: Arena_Echo_Request) -> runik.Bytes
+Arena_Echo_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Echo_Request :: struct {
+	data: runik.Bytes `from:"body"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "items", Item)
 	runik.table(app, "fortune", Fortune)
+	runik.data(app, "dataset", Offer)
+	runik.route(app, "GET /baseline11", Arena_Sum, arena_sum)
+	runik.route(app, "POST /baseline11", Arena_Add, arena_add)
 	runik.route(app, "GET /async-db", Arena_Items, arena_items)
 	runik.route(app, "GET /fortunes", Arena_Fortunes, arena_fortunes, page = "pages/fortunes.html")
 	runik.route(app, "GET /delay/:ms", Arena_Delay, arena_delay)
+	runik.route(app, "GET /json/:count", Arena_Prices, arena_prices)
 	runik.route(app, "POST /json", Arena_Reorder, arena_reorder)
+	runik.route(app, "POST /echo", Arena_Echo, arena_echo)
 	runik.queries(app, #load_directory("queries"))
+	when ODIN_OS != .Freestanding {
+		runik.data_rows(app, Offer, #load("data/dataset.json", string))
+	}
 }
 
 main :: proc() {

@@ -57,6 +57,41 @@ model FortunePage {
   fortunes: Fortune[];
 }
 
+/** Fifty items that come with the app, in data/dataset.json. */
+@data("dataset")
+model Offer {
+  id: Id;
+  name: string;
+  category: string;
+  price: int32;
+  quantity: int32;
+  active: boolean;
+  tags: string[];
+  rating: Rating;
+}
+
+model Priced {
+  ...Offer;
+
+  /** Its price, times how many there are, times m. */
+  total: int64;
+}
+
+model Prices {
+  items: Priced[];
+  count: int32;
+}
+
+/** The sum of two numbers. */
+@get
+@route("/baseline11")
+op sum(@query a: int64, @query b: int64): int64;
+
+/** The sum of two numbers and the one in the body. */
+@post
+@route("/baseline11")
+op add(@query a: int64, @query b: int64, @body number: int64): int64;
+
 /** Items with a price from min to max. There are never more than 50, and never less than 1 is asked for. */
 @get
 @route("/async-db")
@@ -70,15 +105,17 @@ op items(@query min?: int32 = 10, @query max?: int32 = 50, @query limit?: int32 
 @page("pages/fortunes.html")
 op fortunes(): FortunePage;
 
-model Delayed {
-  ms: int32;
-}
-
 /** Answers with ms after that many milliseconds. Nobody waits on a thread meanwhile. */
 @get
 @route("/delay/{ms}")
 @waits
-op delay(@path @minValue(0) @maxValue(60000) ms: int32): Delayed;
+op delay(@path @minValue(0) @maxValue(60000) ms: int32): int32;
+
+/** The first items of those that come with the app, and what they cost. */
+@get
+@route("/json/{count}")
+@reads(Offer)
+op prices(@path @minValue(0) @maxValue(50) count: int32, @query m: int64): Prices;
 
 /**
  * Any JSON, with every list in it turned around, and then its last k elements moved to the front: k = 1 makes
@@ -87,3 +124,8 @@ op delay(@path @minValue(0) @maxValue(60000) ms: int32): Delayed;
 @post
 @route("/json")
 op reorder(@query @minValue(0) k: int64, @body document: unknown): unknown;
+
+/** Sends back what came. */
+@post
+@route("/echo")
+op echo(@body data: bytes): bytes;
