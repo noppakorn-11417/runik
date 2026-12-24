@@ -1,0 +1,9 @@
+# What a human accepted, by the git hash of each file. ./accept writes this.
+ad1d5d3273e577cf751a90da217502076ee71e8f shop/contract.tsp
+ad5559a2996c64b2b7082254ba0aef5b9ca96491 shop/contract.gen.odin
+fd9f5d3305d64d856e95940e9e352246c4f7efed shop/queries.txt
+01b6867fbc66d82caa21399ed6816b7eb60b7d4a shop/uncaught.txt
+69744bb2dd1d2a09e5c34718b29e8eccf7a0ae87 shop/stories/gaps.tsv
+e90e3701d345aa37a47741bc06cd387949d82a60 shop/stories/many.tsv
+bf0eaae7b99e8da762da03bdf2e5235667c2fddf shop/stories/shop.tsv
+381940ff7985fa10b741ba8b1bcc2b9bee448e82 shop/stories/twice.tsv

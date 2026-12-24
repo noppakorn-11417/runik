@@ -1,0 +1,8 @@
+# What a human accepted, by the git hash of each file. ./accept writes this.
+9d2ebed728105c8585338da6c3670a9974a3f79f arena/contract.tsp
+2555f90ee6014947820c9c2b5eeff9ffee0d12d3 arena/contract.gen.odin
+10b8ce86617915bf7b8e142844c970a695d206f3 arena/queries.txt
+fd98ddceae8f08525ae9102ac4f48badf02c2d3a arena/uncaught.txt
+1d53334879a0362c54b0ea63057ac3d084b0d0e7 arena/stories/fortunes.tsv
+ba18be76940ee41c04db445566e7ab3a0f645e1e arena/stories/items.tsv
+0573047516ce9c718ceb56fb50282c8b22f7d79e arena/stories/many_items.tsv

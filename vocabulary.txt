@@ -4,7 +4,11 @@ runik.Id
 runik.Time
 runik.create
 runik.drop
+runik.execute
+runik.exists
 runik.find
+runik.query
+runik.query_one
 runik.read
 runik.update
 core:fmt.aprintf
