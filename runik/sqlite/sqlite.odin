@@ -413,18 +413,13 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 	}
 	// SQLite makes an index for a primary key, unless that key is the number of the row: only `integer primary
 	// key` is, and not `desc`, `int`, or a key over more columns.
-	if is_there {
-		keys: [][]string
-		if keys, problem = rows(conn, "select 1 from pragma_index_list(?1) where origin = 'pk'", name); problem != "" {
-			return
-		}
-		if len(keys) > 0 {
-			return fmt.aprintf(`table %s has a primary key that SQLite does not take for the number of the row, so it gives a new row no id: make the table again with "id" integer primary key autoincrement, and copy the rows over`, table.name)
-		}
+	keys: [][]string
+	if keys, problem = rows(conn, "select 1 from pragma_index_list(?1) where origin = 'pk'", name); problem != "" {
+		return
 	}
 	// name, type, notnull, dflt_value, pk, hidden: a column that is generated is hidden.
 	existing: [][]string
-	existing, problem = rows(conn, `select name, type, "notnull", dflt_value is not null, pk, hidden, (select count(*) from pragma_table_xinfo(?1) where pk > 0) from pragma_table_xinfo(?1)`, name)
+	existing, problem = rows(conn, `select name, type, "notnull", dflt_value is not null, pk, hidden from pragma_table_xinfo(?1)`, name)
 	if problem != "" {
 		return
 	}
@@ -459,8 +454,8 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 				continue next_column
 			}
 		}
-		// Only `integer primary key` is the number of the row, which SQLite gives a new row itself.
-		is_rowid := column[4] == "1" && column[6] == "1" && strings.to_upper(column[1]) == "INTEGER"
+		// The number of the row is what SQLite gives a new row itself.
+		is_rowid := column[4] == "1" && len(keys) == 0 && strings.to_upper(column[1]) == "INTEGER"
 		may_be_null := column[2] == "0" && !is_rowid
 		has_default := column[3] == "1" || is_rowid || column[5] != "0"
 		if at < 0 {
@@ -486,7 +481,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		}
 		switch {
 		case is_id && !is_rowid && .Create in rights:
-			wrong(&problems, "table %s, column id: it is no `integer primary key`, so SQLite gives a new row no id, and operations create rows", table.name)
+			wrong(&problems, `table %s, column id: SQLite does not take it for the number of the row, so a new row gets no id, and operations create rows: make the table again with "id" integer primary key autoincrement, and copy the rows over`, table.name)
 		case is_id && .Create in rights && .Delete in rights && !counts_on(conn, name):
 			wrong(&problems, `table %s gives the id of a row that is gone to the next new row, because its id is not autoincrement, and operations create and delete its rows: make it again with "id" integer primary key autoincrement, and copy the rows over`, table.name)
 		case may_be_null && !runik.is_maybe(type):

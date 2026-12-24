@@ -185,7 +185,7 @@ tables_of_somebody_else :: proc(t: ^testing.T) {
 		runik.table(app, "other", Note)
 		runik.route(app, "POST /notes", type_of(create_note), create_note)
 	}
-	testing.expect_value(t, opens(path, other), "table other, column id: it is no `integer primary key`, so SQLite gives a new row no id, and operations create rows\ntable other, column at: the contract does not name it, it may not be null and has no default, and operations write this table")
+	testing.expect_value(t, opens(path, other), "table other, column id: SQLite does not take it for the number of the row, so a new row gets no id, and operations create rows: make the table again with \"id\" integer primary key autoincrement, and copy the rows over\ntable other, column at: the contract does not name it, it may not be null and has no default, and operations write this table")
 }
 
 @(private = "file")
@@ -539,9 +539,22 @@ keys_that_are_no_number_of_the_row :: proc(t: ^testing.T) {
 	for key, i in keys {
 		path := file_for(fmt.tprintf("keys_%d", i))
 		look(t, path, key)
-		testing.expect_value(t, opens(path, rows_contract), `table rows has a primary key that SQLite does not take for the number of the row, so it gives a new row no id: make the table again with "id" integer primary key autoincrement, and copy the rows over`)
+		testing.expect_value(t, opens(path, rows_contract), `table rows, column id: SQLite does not take it for the number of the row, so a new row gets no id, and operations create rows: make the table again with "id" integer primary key autoincrement, and copy the rows over`)
 		remove_files(path)
 	}
+
+	// Where no operation creates a row, any key will do.
+	path := file_for("keys_read")
+	defer remove_files(path)
+	look(t, path, "create table rows (id bigint not null primary key, name text not null); insert into rows values (7, 'x')")
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /rows", type_of(list_rows), list_rows)
+	}, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":7,"name":"x"}]`)
 }
 
 // A table that somebody made is found whatever its capitals, and one `without rowid` keeps the app from opening.
