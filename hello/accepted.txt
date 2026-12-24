@@ -1,5 +1,6 @@
 # What a human accepted, by the git hash of each file. ./accept writes this.
-d116826f82edff3e4f4be551efad12b0320f4024 hello/contract.tsp
-ec888682d26f56c4a94e7e63d5b662b108bbffc5 hello/contract.gen.odin
-4cfade1bfea00a4177f5fc626f1d375bf153d650 hello/memory.txt
+bcf936170e1d5444c02eb807f3c41400764533da hello/contract.tsp
+376ceb8ca78edd3d9eaa89f3dda439bfa8af7700 hello/contract.gen.odin
+ee401c5fc4aec51873900f738d024db56a9bc8b9 hello/memory.txt
 4c5a20d3a8f8219ce337aea18443cd60576cd312 hello/stories/hello.tsv
+14f5ad2f793ff803d8bb45381b2538fedaa42050 hello/stories/languages.tsv

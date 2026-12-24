@@ -1,6 +1,12 @@
 # Every outside name a handler may use. ./check builds this from runik/words.odin
 # and tools/lint/lint.odin. A change needs ./accept.
+runik.Bytes
 runik.Id
+runik.Json
+runik.Json_Member
+runik.MILLISECOND
+runik.MINUTE
+runik.SECOND
 runik.Time
 runik.create
 runik.drop
@@ -11,6 +17,7 @@ runik.query
 runik.query_one
 runik.read
 runik.update
+runik.wait
 core:fmt.aprintf
 core:fmt.tprintf
 core:log.debugf
