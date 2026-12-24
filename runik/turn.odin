@@ -654,7 +654,11 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 			query = t.attempt.query
 		}
 	}
-	sync.atomic_add(&query.asked, 1)
+	// Stories and caught count how often a query is asked. A live app only needs to know whether it was, and a
+	// count would be a line of the processor that every thread writes for every request.
+	if t.app.tries || sync.atomic_load_explicit(&query.asked, .Relaxed) == 0 {
+		sync.atomic_add(&query.asked, 1)
+	}
 	if answer, goes_on = ask_adapter(t, {verb = .Query, query = query, values = values, counts = wants == .Count, row = row}); !goes_on {
 		return
 	}

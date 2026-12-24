@@ -266,8 +266,8 @@ winner := rand.choice(names)
 The terminal gets a line for each request, and the lines that its handler wrote come first, with the same id:
 
 ```
-2026-12-24T09:00:02.000Z 4k2-3 POST /items/:id/done 200 info todo/todo.odin:12: item 1 is done
-2026-12-24T09:00:02.000Z 4k2-3 POST /items/:id/done 200 1.4ms
+2026-12-24T09:00:02.000Z 4k2-a3 POST /items/:id/done 200 info todo/todo.odin:12: item 1 is done
+2026-12-24T09:00:02.000Z 4k2-a3 POST /items/:id/done 200 1.4ms
 ```
 
 `serve --quiet` leaves out the line for each request, and keeps the rest. An answer of 500 has the id in the header `X-Request-Id`, so that whoever sees it can tell you which request it was.

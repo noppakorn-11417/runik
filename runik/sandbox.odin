@@ -69,8 +69,20 @@ Sandbox :: struct {
 	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
 	fixed:   [2]int, // the pages between these addresses hold only constants, see fixed_pages. Empty when none do
 	heap_at: int, // where the memory that a turn is given begins
-	idle:    [64]^Room, // a place for every thread
+	idle:    [64]Idle, // a place for every thread
 }
+
+// Idle is where a thread leaves its room between turns. It has a line of the processor's cache to itself, because
+// every turn exchanges there twice, and with eight places on a line each thread would take the line from the others.
+@(private)
+Idle :: struct #align(CACHE_LINE) {
+	room: ^Room,
+}
+
+// What the processor moves between its cores at once: 128 bytes on Apple's, 64 on the others.
+@(private = "file")
+CACHE_LINE :: 128 when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 else 64
+#assert(size_of(Idle) == CACHE_LINE)
 
 // Room is one instance of the module. To make one takes longer than most turns, so it is used again once
 // its memory is as it was. A room where something went wrong is thrown away.
@@ -385,8 +397,8 @@ take_faults :: proc() {
 
 @(private)
 close_sandbox :: proc(s: ^Sandbox) {
-	for room in s.idle {
-		close_room(room)
+	for place in s.idle {
+		close_room(place.room)
 	}
 	if s.ready != nil {
 		wasmtime.instance_pre_delete(s.ready)
@@ -477,7 +489,7 @@ enter :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 		my_place = 1 + sync.atomic_add(&places, 1) % len(s.idle)
 	}
 	for i in 0 ..< len(s.idle) { // its own, or else one that another thread has left behind
-		if room = sync.atomic_exchange(&s.idle[(my_place - 1 + i) % len(s.idle)], nil); room != nil {
+		if room = sync.atomic_exchange(&s.idle[(my_place - 1 + i) % len(s.idle)].room, nil); room != nil {
 			return
 		}
 	}
@@ -495,7 +507,7 @@ leave :: proc(s: ^Sandbox, room: ^Room) {
 		return
 	}
 	put_back(s, room)
-	close_room(sync.atomic_exchange(&s.idle[max(my_place, 1) - 1], room))
+	close_room(sync.atomic_exchange(&s.idle[max(my_place, 1) - 1].room, room))
 }
 
 // put_back makes the memory what it was before the turn.

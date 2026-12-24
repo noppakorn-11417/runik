@@ -1320,8 +1320,10 @@ a_failure_names_its_request :: proc(t: ^testing.T) {
 
 	_, _, id := strings.partition(failed, "X-Request-Id: ")
 	id, _, _ = strings.partition(id, "\r\n")
-	name, _, number := strings.partition(id, "-")
-	testing.expectf(t, strings.has_prefix(failed, "HTTP/1.1 500") && len(name) == 3 && number != "" && strings.trim_left(number, "0123456789") == "", "%s", failed)
+	name, _, thread_and_number := strings.partition(id, "-")
+	number := strings.trim_left(thread_and_number, "abcdefghijklmnopqrstuvwxyz")
+	is_shaped := len(name) == 3 && len(number) < len(thread_and_number) && number != "" && strings.trim_left(number, "0123456789") == ""
+	testing.expectf(t, strings.has_prefix(failed, "HTTP/1.1 500") && is_shaped, "%s", failed)
 	testing.expectf(t, strings.has_prefix(fine, "HTTP/1.1 200") && !strings.contains(fine, "X-Request-Id"), "%s", fine)
 }
 

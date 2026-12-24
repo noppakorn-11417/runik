@@ -17,8 +17,8 @@ import "core:time"
 // Whoever runs the app gets them on stderr, a line each, with the time of the turn, the id of the request,
 // its operation and its status. serve then writes a line for the request itself:
 //
-//	2026-12-23T09:00:01.512Z 4k2-17 PATCH /notes/:id 409 warn notes/notes.odin:40: note 1 has this title
-//	2026-12-23T09:00:01.512Z 4k2-17 PATCH /notes/:id 409 1.4ms
+//	2026-12-23T09:00:01.512Z 4k2-a17 PATCH /notes/:id 409 warn notes/notes.odin:40: note 1 has this title
+//	2026-12-23T09:00:01.512Z 4k2-a17 PATCH /notes/:id 409 1.4ms
 //
 // A story or a record shows them under a line that does not answer what it should, and has no id.
 
@@ -169,15 +169,26 @@ request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int,
 	write_out(b.buf[:])
 }
 
-// Every live request has an id: three letters and digits that name this run of the program, and a number
-// that counts its requests, as in 4k2-17.
+// Every live request has an id: three letters and digits that name this run of the program, letters for the
+// thread that took it, and a number that counts the requests of that thread, as in 4k2-a17. Each thread counts
+// its own, so that no line of the processor is written by all of them for every request.
 @(private)
 next_request :: proc() -> u64 {
-	return u64(sync.atomic_add(&requests, 1) + 1)
+	if mine.thread == 0 {
+		mine.thread = u64(sync.atomic_add(&threads, 1) + 1)
+	}
+	mine.requests += 1
+	return mine.thread << 40 | mine.requests
+}
+
+@(private = "file", thread_local)
+mine: struct {
+	thread:   u64, // counting from 1
+	requests: u64,
 }
 
 @(private = "file")
-requests: int
+threads: int // that took a request
 
 @(private = "file")
 run_name: [3]byte
@@ -207,7 +218,15 @@ write_id :: proc(b: ^strings.Builder, number: u64) {
 	}
 	strings.write_bytes(b, run_name[:])
 	strings.write_byte(b, '-')
-	strings.write_u64(b, number)
+	// The thread in letters, a to z and then two of them, so that the number after it stands apart.
+	letters: [4]byte
+	at := len(letters)
+	for thread := number >> 40; thread > 0; thread = (thread - 1) / 26 {
+		at -= 1
+		letters[at] = 'a' + byte((thread - 1) % 26)
+	}
+	strings.write_bytes(b, letters[at:])
+	strings.write_u64(b, number & (1 << 40 - 1))
 }
 
 // What a thread of serve writes goes out together, when its event loop has done a round or when there is much

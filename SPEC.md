@@ -143,8 +143,8 @@ A handler uses `core:log` (`debugf`, `infof`, `warnf`, `errorf`) and `core:math/
 **The log.** The lines of a turn stay with it until it is over. Then they come out on stderr together with its result, also when it got a 500 or crashed. When a handler starts again, because it waits for an answer or lost to another turn, the lines of the run that did not end are thrown away, and the next run writes them again. So each line comes out once. It says the time of the turn, the id of the request, the operation and the status:
 
 ```
-2026-12-25T09:00:00.123Z 4k2-17 PATCH /notes/:id 409 warn notes/notes.odin:40: note 1 has this title
-2026-12-25T09:00:00.123Z 4k2-17 PATCH /notes/:id 409 1.4ms
+2026-12-25T09:00:00.123Z 4k2-a17 PATCH /notes/:id 409 warn notes/notes.odin:40: note 1 has this title
+2026-12-25T09:00:00.123Z 4k2-a17 PATCH /notes/:id 409 1.4ms
 ```
 
 - The text stays on one line, and a line break in it becomes `\n`. So what a client sends cannot look like the line of another request.
@@ -154,7 +154,7 @@ A handler uses `core:log` (`debugf`, `infof`, `warnf`, `errorf`) and `core:math/
 
 **A line for each request.** `serve` writes one as soon as the answer is known: the time, the id, the operation (and not the path, which may have an id or a name in it that somebody typed), the status, how long it took, and "started 3 times" when the whole turn started more than once. The input is not in it. A request that fits no operation has `-` instead of the pattern.
 
-- The id is three characters for this run of the program and a number that counts the requests, such as `4k2-17`. An answer of 500 or 503 has it in the header `X-Request-Id` too, so whoever sees the error can say which request it was.
+- The id is three characters for this run of the program, letters for the thread that took the request (a to z, then two), and a number that counts the requests of that thread, such as `4k2-a17`. An answer of 500 or 503 has it in the header `X-Request-Id` too, so whoever sees the error can say which request it was.
 - Each thread collects its lines, and writes them when a round of its event loop ends, or when there are more than 64 KB of them. So a busy server does not have to call the system for every request.
 - `serve --quiet` leaves these lines out. What handlers log, and what went wrong, still comes out.
 - Stories, `replay` and `caught` have neither these lines nor ids.
