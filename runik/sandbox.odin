@@ -753,6 +753,9 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 // size_behind is the room for everything a value points at.
 @(private = "file")
 size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
+	if type.id == Json {
+		return json_size_behind((^Json)(value))
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		return len((^string)(value)^)
@@ -770,6 +773,27 @@ size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
 		for i in 0 ..< t.field_count {
 			size += size_behind(rawptr(uintptr(value) + t.offsets[i]), t.types[i])
 		}
+	}
+	return
+}
+
+// json_size_behind is size_behind for a Json. It does not ask the type of every element of a document.
+@(private = "file")
+json_size_behind :: proc(value: ^Json) -> (size: int) {
+	switch v in value^ {
+	case string:
+		return len(v)
+	case []Json:
+		size = len(v) * size_of(Json) + align_of(Json)
+		for &element in v {
+			size += json_size_behind(&element)
+		}
+	case []Json_Member:
+		size = len(v) * size_of(Json_Member) + align_of(Json_Member)
+		for &member in v {
+			size += len(member.name) + json_size_behind(&member.value)
+		}
+	case bool, i64, f64:
 	}
 	return
 }
@@ -798,6 +822,10 @@ write_answer :: proc(memory: []byte, to: int, answer: Answer) {
 // the pointers of this side, and gets the new ones.
 @(private = "file")
 copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_Info) {
+	if type.id == Json {
+		copy_json_in(memory, free, (^Json)(value))
+		return
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		text := (^string)(value)^
@@ -833,6 +861,54 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 	}
 }
 
+// copy_json_in is copy_in for a Json.
+@(private = "file")
+copy_json_in :: proc(memory: []byte, free: ^int, value: ^Json) {
+	switch v in value^ {
+	case string:
+		(^Slice_Inside)(value)^ = {
+			address = u32(free^),
+			len     = len(v),
+		}
+		free^ += copy(memory[free^:], v)
+	case []Json:
+		at := mem.align_forward_int(free^, align_of(Json))
+		(^Slice_Inside)(value)^ = {
+			address = u32(at),
+			len     = len(v),
+		}
+		free^ = at + len(v) * size_of(Json)
+		if len(v) > 0 {
+			elements := ([^]Json)(&memory[at])[:len(v)]
+			copy(elements, v)
+			for &element in elements {
+				copy_json_in(memory, free, &element)
+			}
+		}
+	case []Json_Member:
+		at := mem.align_forward_int(free^, align_of(Json_Member))
+		(^Slice_Inside)(value)^ = {
+			address = u32(at),
+			len     = len(v),
+		}
+		free^ = at + len(v) * size_of(Json_Member)
+		if len(v) > 0 {
+			members := ([^]Json_Member)(&memory[at])[:len(v)]
+			copy(members, v)
+			for &member in members {
+				name := member.name
+				(^Slice_Inside)(&member.name)^ = {
+					address = u32(free^),
+					len     = len(name),
+				}
+				free^ += copy(memory[free^:], name)
+				copy_json_in(memory, free, &member.value)
+			}
+		}
+	case bool, i64, f64:
+	}
+}
+
 // copy_out copies a value out of the memory of the module, with everything it points at. `frames` is an
 // address just above the stack frames of a handler that has returned: nothing in them is worth copying.
 @(private = "file")
@@ -846,6 +922,9 @@ copy_out :: proc(v: ^Visit, memory: []byte, address: u64, type: ^runtime.Type_In
 // lists and objects are around, and ends at JSON_DEPTH. Every element it reaches counts to what came out.
 @(private = "file")
 copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out: rawptr, frames: u64, depth: int) -> bool {
+	if type.id == Json {
+		return copy_json_out(v, memory, (^Json)(out), frames, depth)
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		text := (^Slice_Inside)(out)^
@@ -864,25 +943,63 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames, depth) or_return
 		}
 	case ^runtime.Type_Info_Union:
-		tag := reflect.get_union_variant_raw_tag({out, type.id})
-		if tag < 0 || tag > i64(len(t.variants)) {
-			return stop(v, "it has a value that is neither there nor missing" if len(t.variants) == 1 else "it has a runik.Json that is none of its kinds")
+		switch reflect.get_union_variant_raw_tag({out, type.id}) {
+		case 0:
+		case 1:
+			return copy_out_behind(v, memory, t.variants[0], out, frames, depth)
+		case:
+			return stop(v, "it has a value that is neither there nor missing")
 		}
-		if tag == 0 {
-			break
-		}
-		variant := t.variants[tag - 1]
-		if _, is_list := variant.variant.(^runtime.Type_Info_Slice); is_list && type.id == Json {
-			if depth == JSON_DEPTH {
-				return stop(v, "it has a runik.Json " + TOO_DEEP)
-			}
-			return copy_out_behind(v, memory, variant, out, frames, depth + 1)
-		}
-		return copy_out_behind(v, memory, variant, out, frames, depth)
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
 			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames, depth) or_return
 		}
+	}
+	return true
+}
+
+// The tag of a Json is the byte after the largest of its kinds. It counts them from 1, in the order of the union.
+@(private)
+JSON_TAG_AT :: 16
+
+// copy_json_out is copy_out_behind for a Json.
+@(private = "file")
+copy_json_out :: proc(v: ^Visit, memory: []byte, value: ^Json, frames: u64, depth: int) -> bool {
+	STRING, LIST, OBJECT :: 4, 5, 6
+	tag := (^u8)(uintptr(value) + JSON_TAG_AT)^
+	switch {
+	case tag > OBJECT:
+		return stop(v, "it has a runik.Json that is none of its kinds")
+	case tag < STRING:
+		return true
+	case tag == STRING:
+		text := (^Slice_Inside)(value)^
+		bytes := reach(v, memory, u64(text.address), text.len, 1) or_return
+		(^string)(value)^ = strings.clone(string(bytes))
+		return true
+	case depth == JSON_DEPTH:
+		return stop(v, "it has a runik.Json " + TOO_DEEP)
+	}
+	list := (^Slice_Inside)(value)^
+	size := size_of(Json) if tag == LIST else size_of(Json_Member)
+	bytes := reach(v, memory, u64(list.address), list.len, size) or_return
+	if list.len > 0 && frames - u64(list.address) < FRAMES {
+		return stop(v, DANGLING)
+	}
+	data, _ := mem.alloc(len(bytes), align_of(Json))
+	mem.copy(data, raw_data(bytes), len(bytes))
+	(^runtime.Raw_Slice)(value)^ = {data, list.len}
+	if tag == LIST {
+		for &element in ([^]Json)(data)[:list.len] {
+			copy_json_out(v, memory, &element, frames, depth + 1) or_return
+		}
+		return true
+	}
+	for &member in ([^]Json_Member)(data)[:list.len] {
+		name := (^Slice_Inside)(&member.name)^
+		text := reach(v, memory, u64(name.address), name.len, 1) or_return
+		member.name = strings.clone(string(text))
+		copy_json_out(v, memory, &member.value, frames, depth + 1) or_return
 	}
 	return true
 }

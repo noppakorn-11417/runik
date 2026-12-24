@@ -1,6 +1,7 @@
 #+build !freestanding
 package runik
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:encoding/base64"
 import "core:encoding/json"
@@ -10,6 +11,7 @@ import "core:mem"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:unicode"
 import "core:unicode/utf8"
 
@@ -291,28 +293,29 @@ read_word :: proc(r: ^Reader, word: string) -> bool {
 }
 
 // read_text reads a string. is_whole says that every \ud83e in it has the \udd5a that completes the character.
+// It goes through the text once, eight plain bytes at a time, and looks at every character that is not ASCII.
 @(private)
 read_text :: proc(r: ^Reader) -> (text: string, is_whole, ok: bool) {
 	if !next(r, '"') {
 		return "", false, wrong(r, NOT_JSON)
 	}
 	start := r.at
-	is_escaped, is_ascii := false, true
-	for r.at < len(r.text) {
-		c := r.text[r.at]
-		switch {
+	is_escaped := false
+	for {
+		for r.at + 8 <= len(r.text) && !may_end_a_run(intrinsics.unaligned_load((^u64)(&raw_data(r.text)[r.at])), 0x80) {
+			r.at += 8
+		}
+		if r.at >= len(r.text) {
+			return "", false, wrong(r, NOT_JSON)
+		}
+		switch c := r.text[r.at]; {
 		case c == '"':
 			text = r.text[start:r.at]
 			r.at += 1
-			if !is_ascii && !utf8.valid_string(text) {
-				return "", false, wrong(r, NOT_JSON)
-			}
 			if !is_escaped {
 				return text, true, true
 			}
-			quoted := r.text[start - 1:r.at]
-			is_whole = !has_half_a_pair(quoted)
-			text, _ = json.unquote_string({kind = .String, text = quoted}, .JSON)
+			text, is_whole = unescape(text)
 			return text, is_whole, true
 		case c < ' ':
 			return "", false, wrong(r, NOT_JSON)
@@ -329,12 +332,85 @@ read_text :: proc(r: ^Reader) -> (text: string, is_whole, ok: bool) {
 			case:
 				return "", false, wrong(r, NOT_JSON)
 			}
+		case c >= 0x80:
+			if _, width := utf8.decode_rune_in_string(r.text[r.at:]); width > 1 {
+				r.at += width
+			} else {
+				return "", false, wrong(r, NOT_JSON)
+			}
 		case:
-			is_ascii &&= c < 0x80
 			r.at += 1
 		}
 	}
-	return "", false, wrong(r, NOT_JSON)
+}
+
+// may_end_a_run says whether one of eight bytes may end a run of bytes that a text keeps as they are: a quote, a
+// backslash, a control character, or one from `high` on.
+@(private)
+may_end_a_run :: #force_inline proc "contextless" (word: u64, $high: u64) -> bool {
+	ONES :: 0x0101_0101_0101_0101
+	TOPS :: 0x8080_8080_8080_8080
+	has_zero :: #force_inline proc "contextless" (x: u64) -> u64 {return (x - ONES) & ~x & TOPS}
+	is_high := ((word & ~u64(TOPS)) + ONES * (0x80 - high) | word) & TOPS
+	return (has_zero(word ~ (ONES * '"')) | has_zero(word ~ (ONES * '\\')) | ((word - ONES * ' ') & ~word & TOPS) | is_high) != 0
+}
+
+// unescape turns the escapes of a text that was read into what they stand for. A \ud83e without its other half
+// becomes U+FFFD, and is_whole says that there was none.
+@(private = "file")
+unescape :: proc(escaped: string) -> (text: string, is_whole: bool) {
+	b := make([]byte, len(escaped)) // an escape is never shorter than what it stands for
+	at := 0
+	is_whole = true
+	for i := 0; i < len(escaped); {
+		c := escaped[i]
+		if c != '\\' {
+			b[at] = c
+			at, i = at + 1, i + 1
+			continue
+		}
+		switch escaped[i + 1] {
+		case 'u':
+			unit := hex_value(escaped[i + 2:i + 6])
+			i += 6
+			if unit >= 0xd800 && unit < 0xdc00 && i + 6 <= len(escaped) && escaped[i] == '\\' && escaped[i + 1] == 'u' {
+				if low := hex_value(escaped[i + 2:i + 6]); low >= 0xdc00 && low < 0xe000 {
+					unit = 0x10000 + (unit - 0xd800) << 10 + (low - 0xdc00)
+					i += 6
+				}
+			}
+			if unit >= 0xd800 && unit < 0xe000 {
+				unit, is_whole = utf8.RUNE_ERROR, false
+			}
+			bytes, width := utf8.encode_rune(unit)
+			copy(b[at:], bytes[:width])
+			at += width
+			continue
+		case 'b':
+			b[at] = '\b'
+		case 'f':
+			b[at] = '\f'
+		case 'n':
+			b[at] = '\n'
+		case 'r':
+			b[at] = '\r'
+		case 't':
+			b[at] = '\t'
+		case:
+			b[at] = escaped[i + 1] // " \\ /
+		}
+		at, i = at + 1, i + 2
+	}
+	return string(b[:at]), is_whole
+}
+
+@(private = "file")
+hex_value :: proc(digits: string) -> rune {
+	value: rune
+	for c in transmute([]byte)digits {
+		value = value * 16 + rune(c - '0' if c <= '9' else (c | 0x20) - 'a' + 10)
+	}
+	return value
 }
 
 @(private = "file")
@@ -415,27 +491,6 @@ whole_number :: proc(text: string) -> (whole: string, ok: bool) {
 	}
 	digits = strings.trim_left(digits, "0")
 	return fmt.aprintf("-%s", digits) if before[0] == '-' else digits, true
-}
-
-// has_half_a_pair finds a \ud83e without the \udd5a that completes the character. core puts U+FFFD there.
-@(private = "file")
-has_half_a_pair :: proc(quoted: string) -> bool {
-	is_open := false
-	for i := 0; i < len(quoted); i += 1 {
-		unit: u64
-		if quoted[i] == '\\' {
-			i += 1
-			if quoted[i] == 'u' {
-				unit, _ = strconv.parse_u64_of_base(quoted[i + 1:i + 5], 16)
-				i += 4
-			}
-		}
-		if closes := unit >= 0xdc00 && unit < 0xe000; closes != is_open {
-			return true
-		}
-		is_open = unit >= 0xd800 && unit < 0xdc00
-	}
-	return false
 }
 
 @(private)
@@ -792,9 +847,10 @@ write_float :: proc(b: ^strings.Builder, number: f64, bit_size: int) -> bool {
 		return false
 	}
 	size := abs(number)
-	text := strconv.write_float(room(b, 32)[:32], number, 'e' if size != 0 && (size < 1e-6 || size >= 1e21) else 'f', -1, bit_size, flags = {})
+	format: byte = 'e' if size != 0 && (size < 1e-6 || size >= 1e21) else 'f'
+	text := strconv.write_float(room(b, 32)[:32], number, format, -1, bit_size, flags = {})
 	took(b, len(text))
-	if strings.index_any(text, ".e") < 0 {
+	if format == 'f' && strings.index_byte(text, '.') < 0 {
 		put(b, ".0")
 	}
 	return true
@@ -830,21 +886,23 @@ write_text :: proc(b: ^strings.Builder, text: string, may_hold_zero := false) ->
 	took(b, 1)
 	start := 0
 	for i := 0; i < len(text); {
+		if i + 8 <= len(text) && !may_end_a_run(intrinsics.unaligned_load((^u64)(&raw_data(text)[i])), 0x7f) {
+			i += 8
+			continue
+		}
 		c := text[i]
 		if c >= ' ' && c < 0x7f && c != '"' && c != '\\' {
 			i += 1
 			continue
 		}
 		r, width := utf8.decode_rune_in_string(text[i:])
-		// The Thai block has no invisible characters, so it can skip the table lookups.
-		is_thai := r >= 0x0e01 && r <= 0x0e5b && !(r > 0x0e3a && r < 0x0e3f)
-		if c >= 0x80 && width > 1 && (is_thai || unicode.is_print(r) || unicode.is_nonspacing_mark(r) || unicode.is_spacing_mark(r)) {
+		if c >= 0x80 && width > 1 && is_visible(r) {
 			i += width
 			continue
 		}
 		is_exact &&= (c != 0 || may_hold_zero) && (r != utf8.RUNE_ERROR || width > 1)
 		put(b, text[start:i])
-		json.write_json_escaped_rune(strings.to_writer(b), r)
+		write_escaped(b, r)
 		i += width
 		start = i
 	}
@@ -852,6 +910,73 @@ write_text :: proc(b: ^strings.Builder, text: string, may_hold_zero := false) ->
 	room(b, 1)[0] = '"'
 	took(b, 1)
 	return
+}
+
+// write_escaped writes a character that write_text does not leave as it is. Where a text is not UTF-8, the
+// character that says so stands.
+@(private = "file")
+write_escaped :: proc(b: ^strings.Builder, r: rune) {
+	to := room(b, 12)
+	size := 2
+	to[0] = '\\'
+	switch r {
+	case '"', '\\':
+		to[1] = byte(r)
+	case '\b':
+		to[1] = 'b'
+	case '\f':
+		to[1] = 'f'
+	case '\n':
+		to[1] = 'n'
+	case '\r':
+		to[1] = 'r'
+	case '\t':
+		to[1] = 't'
+	case utf8.RUNE_ERROR:
+		bytes, width := utf8.encode_rune(r)
+		size = copy(to[:width], bytes[:width])
+	case:
+		units, count := [2]rune{r, 0}, 1
+		if r > 0xffff {
+			units, count = {0xd800 + (r - 0x10000) >> 10, 0xdc00 + (r - 0x10000) & 0x3ff}, 2
+		}
+		size = 0
+		for unit in units[:count] {
+			to[size], to[size + 1] = '\\', 'u'
+			for shift, k in ([4]uint{12, 8, 4, 0}) {
+				to[size + 2 + k] = strconv.digits[unit >> shift & 0xf]
+			}
+			size += 6
+		}
+	}
+	took(b, size)
+}
+
+// is_visible says whether a character stays itself in what write_text writes. For the first two planes of
+// Unicode the answers are in a table, made when the first answer needs one: looking each character up in
+// core:unicode took a quarter of the time of a JSON answer with text in many scripts.
+@(private = "file")
+is_visible :: proc(r: rune) -> bool {
+	@(static) table: [0x20000 / 64]u64
+	@(static) once: sync.Once
+	if int(r) >= len(table) * 64 {
+		return shows(r)
+	}
+	sync.once_do(&once, proc() {
+		for c in 0x80 ..< len(table) * 64 {
+			if shows(rune(c)) {
+				table[c / 64] |= 1 << uint(c % 64)
+			}
+		}
+	})
+	return table[r / 64] & (1 << uint(r % 64)) != 0
+}
+
+@(private = "file")
+shows :: proc(r: rune) -> bool {
+	// Every character of the Thai block is visible.
+	is_thai := r >= 0x0e01 && r <= 0x0e5b && !(r > 0x0e3a && r < 0x0e3f)
+	return is_thai || unicode.is_print(r) || unicode.is_nonspacing_mark(r) || unicode.is_spacing_mark(r)
 }
 
 // A Maybe(T) is a union with one variant, and its T starts where the Maybe does. The only other union in

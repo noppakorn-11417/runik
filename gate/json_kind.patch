@@ -1,0 +1,16 @@
+A Json that a module hands out is taken for one of its kinds, whatever its tag says.
+
+expect: test FAILED
+shows: a_module_is_not_trusted
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -953,7 +953,7 @@
+ 	STRING, LIST, OBJECT :: 4, 5, 6
+ 	tag := (^u8)(uintptr(value) + JSON_TAG_AT)^
+ 	switch {
+-	case tag > OBJECT:
++	case tag > 255:
+ 		return stop(v, "it has a runik.Json that is none of its kinds")
+ 	case tag < STRING:
+ 		return true

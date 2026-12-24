@@ -8,6 +8,7 @@ import http "core:http/server"
 import "core:math/rand"
 import "core:net"
 import "core:os"
+import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -586,6 +587,10 @@ json_is_what_was_sent :: proc(t: ^testing.T) {
 	testing.expect(t, ok)
 	testing.expect_value(t, text, SAME)
 	kinds := (^One(Json))(value).v.([]Json_Member)[0].value.([]Json)
+	// The sandbox finds the kind of a Json in one byte.
+	for &kind in slice.concatenate([][]Json{kinds, (^One(Json))(value).v.([]Json_Member)[1].value.([]Json)}) {
+		testing.expect_value(t, (^u8)(uintptr(&kind) + JSON_TAG_AT)^, u8(reflect.get_union_variant_raw_tag(kind)))
+	}
 	one, is_integer := kinds[0].(i64)
 	two, is_fraction := kinds[7].(f64)
 	testing.expectf(t, is_integer && one == 1 && is_fraction && two == 2, "%v", kinds)
