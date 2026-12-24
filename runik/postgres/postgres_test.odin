@@ -999,3 +999,32 @@ connections_have_a_ceiling :: proc(t: ^testing.T) {
 	threads := app.threads if app.threads > 0 else os.get_processor_core_count()
 	testing.expect(t, threads * (^Store)(app.held).lines_each <= 6, fmt.tprintf("%d threads of %d connections", threads, (^Store)(app.held).lines_each))
 }
+
+// The way to a database far away is not the time of its statements: a statement that is short there still
+// counts as short, and takes a connection that others share.
+@(test)
+a_database_far_away :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "far", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	far, far_url := far_away(url, time.Millisecond)
+	defer stop_far(far)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, limits_contract, far_url), "")
+	defer runik.close(&app)
+	// As a turn of the sandbox, which asks one statement alone when it can.
+	for _ in 0 ..< 5 {
+		turn := runik.Turn {
+			app    = &app,
+			route  = &app.routes[1],
+			now    = 1,
+			memory = context.allocator,
+		}
+		runik.play(&turn)
+		testing.expect_value(t, turn.out.status, 200)
+	}
+	testing.expect(t, !takes_long((^Store)(app.held).words[0].find[0].key), "a page of no rows counts as long")
+}

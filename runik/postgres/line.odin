@@ -71,6 +71,7 @@ Line :: struct {
 	is_held:    bool,
 	is_single:  bool, // held for one question
 	heard_at:   time.Tick,
+	trip:       time.Duration, // to the server and back, with nothing to do there
 	done:       queue.Queue(^Held), // turns that have all their answers, to go on with
 	problem:    string, // why it is down
 	late:       map[u64]bool, // the statements of Store.late that this connection has prepared
@@ -262,6 +263,7 @@ Opening :: struct {
 	loop:       ^nbio.Event_Loop,
 	connection: int,
 	conn:       rawptr,
+	trip:       time.Duration,
 	problem:    string,
 }
 
@@ -289,6 +291,14 @@ connect :: proc(o: ^Opening) {
 		url = store.url,
 	}
 	if o.problem = dial(&db, "runik"); o.problem == "" {
+		// The shortest of three statements that ask nothing is the way there and back. A statement that is short
+		// for the server stays short, however far away it is.
+		o.trip = max(time.Duration)
+		for _ in 0 ..< 3 {
+			start := time.tick_now()
+			pq.clear(pq.exec(db.conn, ""))
+			o.trip = min(o.trip, time.tick_since(start))
+		}
 		if _, err := sql(&db, store.session); err.message != "" {
 			o.problem = err.message
 		}
@@ -332,7 +342,7 @@ opened :: proc(_: ^nbio.Operation, o: ^Opening) {
 		down(line, o.problem)
 		return
 	}
-	line.conn = o.conn
+	line.conn, line.trip = o.conn, o.trip
 	line.socket = net.TCP_Socket(pq.socket(o.conn))
 	nbio.associate_socket(line.socket) // libpq made it, and its number may have been somebody else's before
 	line.state = .Ready
@@ -664,9 +674,14 @@ hear :: proc(_: ^nbio.Operation, line: ^Line, connection: int) {
 			if status != TUPLES_CHUNK && status != SINGLE_TUPLE {
 				queue.pop_front(&line.expects)
 				if h.line == nil {
+					// A statement that followed another one closely took from the answer before; one that was alone
+					// on its connection took the way there and back as well, which is not the time of the statement.
 					now := time.tick_now()
-					from := line.heard_at if time.tick_diff(h.sent, line.heard_at) > 0 else h.sent
-					note_pace(h.key, time.tick_diff(from, now))
+					took := time.tick_diff(h.sent, now) - line.trip
+					if time.tick_diff(h.sent, line.heard_at) > 0 {
+						took = time.tick_diff(line.heard_at, now)
+					}
+					note_pace(h.key, max(took, 0))
 					line.heard_at = now
 				}
 			}
