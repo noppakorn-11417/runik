@@ -48,6 +48,16 @@ Turn :: struct {
 	looked_at: int, // how many rows a find went through
 	failure:   typeid, // what the handler failed with, nil when it succeeded
 	out:       Outcome,
+	attempt:   Attempt,
+}
+
+// Attempt is a turn of a handler that may be wrong. Only caught.odin looks at it.
+@(private)
+Attempt :: struct {
+	mistake: int, // the one that is switched on, or 0
+	limit:   int, // of work, 0 for the usual one
+	work:    int, // that it took
+	passed:  ^Passed, // where to put the ones it came by, or nil
 }
 
 // open reads the contract, then loads the state from `store`: a postgres:// URL or the path of a journal
@@ -80,10 +90,8 @@ open :: proc(app: ^App, contract: proc(app: ^App), store := "", module: []byte =
 
 close :: proc(app: ^App) {
 	context.allocator = app.memory
+	empty(app)
 	for rows in app.tables {
-		for entry in rows.list {
-			free_row(rows, entry.row)
-		}
 		delete(rows.list)
 		free(rows)
 	}

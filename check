@@ -21,7 +21,7 @@ fi
 # points into them.
 export ODIN_CLANG_PATH="$PWD/.odin/clang" ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0
 
-for tool in lint check; do
+for tool in lint mistakes check; do
 	[ "build/$tool" -nt "tools/$tool/$tool.odin" ] ||
 		.odin/odin build "tools/$tool" -vet -strict-style -warnings-as-errors -out:"build/$tool" || exit 1
 done

@@ -89,6 +89,9 @@ perform :: proc(r: ^Route, now: Time) {
 	if r.input != nil {
 		input = answer(byte, {verb = .Input})
 	}
+	when MISTAKES {
+		switched_on = answer(int, {verb = .Mistake})^
+	}
 	t := Turn{r}
 	r.call(&t, raw_data(caps), input)
 }
@@ -107,7 +110,28 @@ finish :: proc(t: ^Turn, results: ..any) {
 			done.message = (^string)(result.data)^
 		}
 	}
+	when MISTAKES {
+		ask_host(&Question{verb = .Passed, value = address_of(&passed)})
+	}
 	ask_host(&Question{verb = .Finish, value = address_of(&done)})
+}
+
+// tools/mistakes writes calls of these two into a copy of the handlers. A real handler cannot use them,
+// because they are not in vocabulary.txt and only there with MISTAKES.
+when MISTAKES {
+	mistake :: #force_inline proc "contextless" (number: int) -> bool {
+		passed[number / 64] |= 1 << uint(number % 64)
+		return number == switched_on
+	}
+
+	forget :: proc "contextless" (is_forgotten: bool, value: Maybe($T)) -> Maybe(T) {
+		return nil if is_forgotten else value
+	}
+
+	@(private)
+	switched_on: int // the number of a mistake, or 0
+	@(private)
+	passed: Passed
 }
 
 // ask is how a word reaches the store from in here. store.odin has the other one.

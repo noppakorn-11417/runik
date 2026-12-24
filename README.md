@@ -46,7 +46,7 @@ The whole example app is in [`notes/`](notes).
 - **One request is one transaction.** When it fails, everything it wrote is undone. Requests that arrive while others are being saved are saved together, so many clients can write at once. Reading does not wait for any of that.
 - **Handlers run in a sandbox.** One that crashes, never ends or takes too much memory only fails its own request. It can reach the tables its contract names, and nothing else: no files, no network, no clock.
 - **Data in Postgres**, with a journal of every request that could change something. Old requests can be replayed against today's code.
-- **One command, `./check`,** tests everything, including under AddressSanitizer. It names the file and line of each problem, and points out what still needs review.
+- **One command, `./check`,** tests everything, including under AddressSanitizer. It also makes your handlers wrong, in one place at a time, and names every mistake that no story would notice. It gives the file and line of each problem, and points out what still needs review.
 
 ## What does not work yet
 

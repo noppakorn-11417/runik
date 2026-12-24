@@ -96,6 +96,8 @@ time  caller  operation  input  status  response  writes
 - Story เริ่มจากที่เก็บว่าง ใส่ `?` ในช่อง `writes` ได้ถ้าไม่ต้องการระบุ และมีบรรทัดว่างกับบรรทัดที่ขึ้นต้นด้วย `#` ได้
 - JSON ใน story จะมีช่องว่างหรือเรียง field แบบไหนก็ได้
 
+ขั้น `caught` ของ `./check` ดูว่า story จับ handler ที่ผิดได้ไหม: เขียนสำเนาของ handler ที่มีความผิดเล็กๆ ทุกแบบที่ทำได้ในที่เดียว เปิดทีละข้อ แล้วรัน story ข้อที่ไม่มี story ไหนจับได้ต้องมี story เพิ่ม หรือมีเหตุผลอยู่ใน `<app>/uncaught.txt` ซึ่งคนต้องยอมรับด้วย `./accept` สำเนานี้ไม่อยู่ในโปรแกรมที่ `./release` สร้าง ([ADR 4](docs/adr/0004-stories-are-tried-on-wrong-handlers.md))
+
 เอาออกจาก Postgres มา replay:
 
 ```
@@ -110,12 +112,12 @@ build/notes replay old.tsv
 ./serve [port]                   เปิด Postgres กับแอปที่ 127.0.0.1 (default 8080)
 ./release [app]                  build โปรแกรมสำหรับ production ที่รัน handler ใน sandbox
 ./generate                       แปลง contract.tsp (ต้องมี Node)
-./check [--json]                 ตรวจทั้งหมด 6 ขั้น
+./check [--json]                 ตรวจทั้งหมด 7 ขั้น
 ./accept                         คนยอมรับ contract กับ story ที่ check รออยู่
 build/notes_release serve [port] เปิดแอปอย่างเดียว ใช้ DATABASE_URL หรือ journal.tsv
 build/notes replay <file>        รัน handler ปัจจุบันกับ journal หรือ story แล้วบอกจุดที่ต่าง
 build/notes stories <dir>        รันทุก story และบอกว่าทางไหนยังไม่มี story
-./gate/run                       ทำแอปให้พัง 14 แบบ แล้วดูว่า check จับได้ถูกขั้น
+./gate/run                       ทำแอปให้พัง 16 แบบ แล้วดูว่า check จับได้ถูกขั้น
 ./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปใน sandbox แล้ว replay แบบไม่มี sandbox (ต้องมี uv)
 ```
 

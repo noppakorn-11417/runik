@@ -268,6 +268,19 @@ apply :: proc(app: ^App, effects: []Effect) {
 	}
 }
 
+// empty takes every row away, as if the app had just been made.
+@(private)
+empty :: proc(app: ^App) {
+	context.allocator = app.memory
+	for rows in app.tables {
+		for entry in rows.list {
+			free_row(rows, entry.row)
+		}
+		clear(&rows.list)
+		rows.next = 1
+	}
+}
+
 // copy_of copies a value and everything it points at to context.allocator.
 @(private)
 copy_of :: proc(value: rawptr, type: ^runtime.Type_Info) -> rawptr {

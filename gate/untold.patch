@@ -1,0 +1,13 @@
+The last line of a story is taken away. The handler did not change, but now nobody would notice that a page has
+more notes than its limit.
+
+expect: caught FAILED, accepted WAITS
+shows: notes/notes.odin:15: no story notices when `len(found) < limit` is left out
+
+--- a/notes/stories/full_page.tsv
++++ b/notes/stories/full_page.tsv
+@@ -3,4 +3,3 @@
+ 2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?
+ 2026-12-23T09:00:02Z	-	POST /notes	{"title":"goat milk"}	200	{"id":3,"title":"goat milk","body":""}	?
+ 2026-12-23T09:00:03Z	-	POST /notes	{"title":"oat milk"}	200	{"id":4,"title":"oat milk","body":""}	?
+-2026-12-23T09:00:04Z	-	GET /notes	{"q":"milk","limit":2}	200	[{"id":2,"title":"milk","body":""},{"id":3,"title":"goat milk","body":""}]	-

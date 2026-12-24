@@ -1,0 +1,6 @@
+# Mistakes that no request can show, and why. ./check compares this with what it finds, and ./accept asks a
+# human about it.
+
+notes_list: `len(found) < limit` is `len(found) <= limit`, the first of 2
+notes_list: `limit = limit` is left out
+    More notes are read than the page needs, and none of them is used. The answer is the same.

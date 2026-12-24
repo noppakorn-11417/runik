@@ -1,0 +1,150 @@
+package all_of_odin
+
+import "../../../hetianxia"
+import "core:fmt"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+MOST :: 3
+TOP :: 100.0
+STEP :: 3
+HOUR :: 60 * 60 * 1_000_000
+DAY :: 24 * HOUR
+
+Word :: struct {
+	text:  string,
+	count: int,
+}
+
+is_late :: proc(caps: ^Items_Caps, item: Item) -> bool {
+	until, given := item.until.?
+	return given && caps.now - until > DAY && item.kind != .bread
+}
+
+items :: proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error) {
+	kind := input.kind.? or_else .tea
+	limit := int(input.limit.? or_else MOST)
+	open := input.open.? or_else true
+
+	item, found := hetianxia.read(&caps.items, input.id)
+	if !found {
+		if input.id != 0 {
+			return {}, Not_Found{fmt.aprintf("no item %d", i64(input.id))}
+		}
+		item = hetianxia.create(&caps.items, Item{kind = kind, name = "new " + "item", price = 1.5, until = caps.now, open = true})
+	} else if !item.open || (item.kind == .milk && !open) {
+		return {}, Closed{"it is closed"}
+	}
+
+	words: [dynamic]Word
+	names: for name in input.names {
+		for &word in words {
+			if word.text == name {
+				word.count += 1
+				continue names
+			}
+		}
+		if len(name) > 2 && !strings.has_prefix(name, "x") {
+			append(&words, Word{name, 1})
+		}
+	}
+	slice.sort_by(words[:], proc(a, b: Word) -> bool {
+		if a.count != b.count {
+			return a.count > b.count
+		}
+		return a.text < b.text
+	})
+	texts := make([dynamic]string)
+	for i := 0; i < len(words) && i < limit; i += 1 {
+		append(&texts, words[i].text)
+	}
+	rest := texts[1:] if len(texts) > 1 else texts[:]
+
+	switch kind {
+	case .tea:
+		item.name = strings.join(rest, ", ")
+	case .milk, .bread:
+		item.count += i32(len(rest)) * 2
+	}
+	switch {
+	case is_late(caps, item):
+		item.open = false
+		fallthrough
+	case item.count >= 4:
+		item.price = item.price / 2 - 0.25
+	}
+	hetianxia.update(&caps.items, item)
+
+	if after, given := input.after.?; given && after <= item.id {
+		for old in hetianxia.find(&caps.items, "open", false, after = after, limit = limit, newest = true) {
+			hetianxia.drop(&caps.items, old.id)
+		}
+	}
+	return hetianxia.find(&caps.items, limit = limit), nil
+}
+
+number_in :: proc(text: string) -> (value: int, ok: bool) {
+	first := strings.trim_space(text)
+	value = strconv.parse_int(first) or_return
+	return value * 10, value > -5
+}
+
+numbers :: proc(caps: ^Numbers_Caps, input: Numbers_Request) -> (answer: Numbers_Answer) {
+	answer.small = input.small
+	if input.size >= 0 && 3 > input.small {
+		answer.small -= 1
+	}
+	answer.size = input.size << 2 | 1
+	EXTRA :: 0.5
+	answer.price = f64(input.size) * input.price * 3 + EXTRA
+	if answer.price > TOP || // the most there is
+	   (input.small <= 0 && // or nothing at all
+			   input.price != 2) {
+		answer.price = TOP
+	}
+
+	parsed: [dynamic]int
+	for text in input.texts {
+		append(&parsed, number_in(text) or_else 7)
+	}
+	doubled :: proc(value: int) -> int {
+		return value * 2 if value < -STEP else value
+	}
+	#reverse for text in input.texts {
+		append(&parsed, doubled(number_in(text) or_continue))
+	}
+	for text in input.texts {
+		value := number_in(text) or_break
+		append(&parsed, -value)
+	}
+	answer.parsed = parsed[:]
+
+	for row, i in input.matrix_ {
+		for j in 0 ..< len(row) {
+			answer.sum += row[j] if i == j else 0
+		}
+	}
+	for round in 1 ..= STEP {
+		answer.sum += i32(round)
+	}
+	for {
+		answer.text = strings.concatenate({answer.text, "x"})
+		if len(answer.text) == int(input.size % 3) + 1 {
+			break
+		}
+	}
+	return
+}
+
+// In a loop like this the copy with the mistakes in it takes many times the work, and more than a request may
+// do. A mistake that changes nothing must not be stopped for that.
+sum :: proc(caps: ^Sum_Caps, input: Sum_Request) -> (answer: Sum_Answer) {
+	for i := 0; i < input.count; i += 1 {
+		answer.sum = (answer.sum * 31 + i) % 1_000_003
+		if answer.sum < 0 {
+			answer.sum = 0
+		}
+	}
+	return
+}

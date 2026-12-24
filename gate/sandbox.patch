@@ -1,6 +1,6 @@
 The sandbox loses what a handler says when it fails. Natively everything is right.
 
-expect: stories FAILED
+expect: test FAILED, stories FAILED
 shows: these differences appear only in the sandbox
 
 --- a/hetianxia/guest.odin

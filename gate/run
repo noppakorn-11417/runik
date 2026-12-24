@@ -17,7 +17,7 @@ for change in gate/*.patch; do
 	mkdir -p "$copy/build"
 	cp -R hetianxia hetianxia-tsp notes tools check setup package.json compose.yaml vocabulary.txt "$copy/"
 	# With these the copy skips the tests of the framework, unless the change touches it.
-	cp -p build/lint build/check build/tests_passed "$copy/build/"
+	cp -p build/lint build/mistakes build/check build/tests_passed "$copy/build/"
 	for shared in .odin .env node_modules; do
 		[ -e "$shared" ] && ln -s "$PWD/$shared" "$copy/$shared"
 	done
@@ -26,7 +26,7 @@ for change in gate/*.patch; do
 	(
 		cd "$copy" || exit 1
 		build/lint words >vocabulary.txt
-		for file in notes/contract.tsp notes/contract.gen.odin notes/stories/*; do
+		for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt 2>/dev/null) notes/stories/*; do
 			echo "$(git hash-object "$file") $file"
 		done >notes/accepted.txt
 	)

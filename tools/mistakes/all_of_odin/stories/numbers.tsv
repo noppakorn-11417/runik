@@ -1,0 +1,9 @@
+# The text has one x more than what is left when the size is divided by three.
+2026-12-23T09:00:00Z	-	POST /numbers	{"small":2,"size":4,"price":1.5,"texts":["1"," 2 ","no","-1"],"matrix":[[1,2],[3,4]]}	200	{"small":1,"size":17,"price":18.5,"parsed":[10,20,7,-10,-20,20,10,-10,-20],"sum":11,"text":"xx"}	?
+2026-12-23T09:00:01Z	-	POST /numbers	{"small":3,"size":5,"price":2,"texts":["0","4","-4","-5"],"matrix":[[5],[6,7],[8,9]]}	200	{"small":3,"size":21,"price":30.5,"parsed":[0,40,-40,7,-80,40,0,0,-40,40],"sum":18,"text":"xxx"}	?
+# At most 100, and always 100 when the small number is not above zero, unless the price is 2.
+2026-12-23T09:00:02Z	-	POST /numbers	{"small":0,"size":6,"price":1,"texts":[],"matrix":[]}	200	{"small":-1,"size":25,"price":100.0,"parsed":[],"sum":6,"text":"x"}	?
+2026-12-23T09:00:03Z	-	POST /numbers	{"small":0,"size":6,"price":2,"texts":[],"matrix":[]}	200	{"small":-1,"size":25,"price":36.5,"parsed":[],"sum":6,"text":"x"}	?
+2026-12-23T09:00:04Z	-	POST /numbers	{"small":1,"size":1,"price":1,"texts":[],"matrix":[]}	200	{"small":0,"size":5,"price":3.5,"parsed":[],"sum":6,"text":"xx"}	?
+2026-12-23T09:00:05Z	-	POST /numbers	{"small":9,"size":100,"price":0.334,"texts":[],"matrix":[]}	200	{"small":9,"size":401,"price":100.0,"parsed":[],"sum":6,"text":"xx"}	?
+2026-12-23T09:00:06Z	-	POST /numbers	{"small":2,"size":0,"price":0,"texts":[],"matrix":[]}	200	{"small":1,"size":1,"price":0.5,"parsed":[],"sum":6,"text":"x"}	?

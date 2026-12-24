@@ -22,7 +22,7 @@ case $? in
 	;;
 esac
 
-files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/stories/*)"
+files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/uncaught.txt 2>/dev/null) $(ls "$app"/stories/*)"
 for file in $files; do
 	before=$(sed -n "s|^\([0-9a-f]*\) $file\$|\1|p" "$app/accepted.txt" 2>/dev/null)
 	[ "$before" = "$(git hash-object "$file")" ] && continue

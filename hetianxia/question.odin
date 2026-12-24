@@ -30,10 +30,25 @@ Verb :: enum {
 	Finish,
 	Crash,
 	Describe,
+	// Only a copy of the handlers with mistakes in it asks these.
+	Mistake,
+	Passed,
 }
 
 @(private)
 EVERY_ROW :: -1
+
+// MISTAKES is for ./check, which tries the stories on handlers that are wrong: see caught.odin. The program
+// that ./release builds has nothing of it inside.
+@(private)
+MISTAKES :: #config(HETIANXIA_MISTAKES, false)
+
+@(private)
+MOST_MISTAKES :: 65536
+
+// Passed has a bit for every mistake that a turn came by, whether it was switched on or not.
+@(private)
+Passed :: [MOST_MISTAKES / 64]u64
 
 // Start is the answer to the first question of a turn in the sandbox.
 @(private)

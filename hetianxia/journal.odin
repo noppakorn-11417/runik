@@ -205,6 +205,63 @@ restore :: proc(app: ^App, path: string) -> (problem: string) {
 	return ""
 }
 
+// Told is a line of a story or a journal: a request, and what has to come back.
+@(private)
+Told :: struct {
+	line:     Line,
+	route:    ^Route,
+	wrote:    []Effect, // nil when the line leaves that to the handler, with a "?"
+	expected: string, // in the words of retell
+}
+
+@(private)
+read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
+	line: Line
+	if line, problem = read_line(text); problem != "" {
+		return
+	}
+	told.line = line
+	if line.writes != "?" {
+		if told.wrote, problem = read_effects(app, line.writes); problem != "" {
+			return
+		}
+	}
+	for &route in app.routes {
+		if route.pattern == line.route {
+			told.route = &route
+		}
+	}
+	if told.route == nil {
+		return told, fmt.aprintf("no operation is called %s", line.route)
+	}
+	type := told.route.data if strings.has_prefix(line.status, "2") else typeid_of(Error_Body)
+	told.expected = in_one_line(line.status, same_json(line.response, type), write_effects(told.wrote), line.writes == "?")
+	return
+}
+
+// retell has the handler of a turn answer the request of a line again.
+@(private)
+retell :: proc(t: ^Turn, told: Told) -> (got: string) {
+	input, problem := from_request_json(t.route, told.line.input)
+	if problem == "" {
+		perform(t, input)
+	} else {
+		t.out = refuse(400, "invalid", problem)
+	}
+	if t.out.fault != "" {
+		return t.out.fault
+	}
+	return in_one_line(fmt.aprint(t.out.status), t.out.response, t.out.writes, told.line.writes == "?")
+}
+
+@(private = "file")
+in_one_line :: proc(status, response, writes: string, any_writes: bool) -> string {
+	something :: proc(text: string) -> string {
+		return text if text != "" else NOTHING
+	}
+	return strings.join({status, something(response), "" if any_writes else something(writes)}, " ")
+}
+
 // Turns is how often a replay saw an operation succeed, or fail in one way: "GET /notes/:id not_found".
 @(private)
 Turns :: map[string]int
@@ -238,63 +295,35 @@ replay :: proc(contract: proc(app: ^App), name, text: string, module: []byte = n
 		defer free_memory(&scratch)
 
 		at := fmt.aprintf("%s:%d", name, number)
-		line, problem := read_line(row)
-		recorded: []Effect
-		if problem == "" && line.writes != "?" {
-			recorded, problem = read_effects(&app, line.writes)
-		}
-		r: ^Route
-		for &candidate in app.routes {
-			if candidate.pattern == line.route {
-				r = &candidate
-			}
-		}
-		if problem == "" && r == nil {
-			problem = fmt.aprintf("no operation is called %s", line.route)
-		}
+		told, problem := read_told(&app, row)
 		if problem != "" {
 			fmt.eprintfln("%s: %s", at, problem)
 			return differences + 1
 		}
 
+		r := told.route
 		t := Turn {
 			app   = &app,
 			route = r,
-			now   = line.now,
+			now   = told.line.now,
 			at    = at,
-			input = line.input,
+			input = told.line.input,
 		}
-		input: rawptr
-		if input, problem = from_request_json(r, line.input); problem == "" {
-			watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, line.input))
-			perform(&t, input)
-			watch("")
-			if seen != nil && t.out.fault == "" {
-				key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
-				seen[strings.clone(key, caller)] += 1
-			}
-		} else {
-			t.out = refuse(400, "invalid", problem)
+		watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, told.line.input))
+		got := retell(&t, told)
+		watch("")
+		if seen != nil && t.out.fault == "" && (t.failure != nil || t.out.status < 300) {
+			key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
+			seen[strings.clone(key, caller)] += 1
 		}
-
-		expected := fmt.aprintf("%s %s", line.status, same_json(line.response, r.data if strings.has_prefix(line.status, "2") else typeid_of(Error_Body)))
-		got := fmt.aprintf("%d %s", t.out.status, t.out.response if t.out.response != "" else NOTHING)
-		if line.writes != "?" {
-			wrote := write_effects(recorded)
-			expected = fmt.aprintf("%s %s", expected, wrote if wrote != "" else NOTHING)
-			got = fmt.aprintf("%s %s", got, t.out.writes if t.out.writes != "" else NOTHING)
-		}
-		if t.out.fault != "" {
-			got = t.out.fault
-		}
-		if got != expected {
+		if got != told.expected {
 			differences += 1
-			fmt.eprintfln("%s: %s %s\n  expected  %s\n  got       %s", at, line.route, line.input, expected, got)
+			fmt.eprintfln("%s: %s %s\n  expected  %s\n  got       %s", at, r.pattern, told.line.input, told.expected, got)
 		}
 		if journal != nil {
 			fmt.sbprintln(journal, line_of(&t))
 		}
-		apply(&app, recorded if line.writes != "?" else t.effects[:])
+		apply(&app, told.wrote if told.line.writes != "?" else t.effects[:])
 	}
 	return
 }

@@ -1,0 +1,29 @@
+# Mistakes that no request can show, and why. This app only exists for a test: ./check makes every mistake in it
+# and has to find exactly these.
+
+is_late: `given` is left out
+    An item always has a time.
+items: `1` is `2`, the first of 5
+items: `1` is `2`, the second of 5
+    Counts are only compared with each other.
+items: `a.count != b.count` is always true
+items: `a.count > b.count` is `a.count >= b.count`
+items: `a.text < b.text` is `a.text <= b.text`
+    No two words are the same, and the order of those that are used equally often comes out the same.
+items: `4` is `3`
+    The count goes up in steps of two.
+numbers: `input.size >= 0` is left out
+    A size is never below zero.
+numbers: `answer.price > TOP` is `answer.price >= TOP`
+    When it is exactly the top, the answer is the top either way.
+numbers: `value < -STEP` is `value <= -STEP`
+numbers: `STEP` is `STEP + 1`
+    The values here are tens.
+sum: `0` is `1`, the first of 2
+    The first round adds nothing.
+sum: `answer.sum < 0` is always false
+sum: `answer.sum < 0` is `answer.sum <= 0`
+sum: `0` is `-1`
+sum: `answer.sum = 0` is left out
+sum: `0` is `1`, the second of 2
+    The sum is never below zero.

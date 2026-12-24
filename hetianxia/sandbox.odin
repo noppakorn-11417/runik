@@ -26,7 +26,7 @@ MODULE :: #config(HETIANXIA_MODULE, "")
 // WORK_LIMIT is what one turn may do, in instructions of the module, more or less. A loop that does not end
 // is stopped after a tenth of a second. A handler that only looks through what it read runs out of memory
 // before it runs out of this.
-@(private = "file")
+@(private)
 WORK_LIMIT :: 200_000_000
 
 // When an instance is thrown away, the pool wipes this much of it itself. It has the kernel replace the
@@ -313,7 +313,13 @@ close_room :: proc(room: ^Room) {
 @(private = "file")
 run_module :: proc(room: ^Room) -> (problem: string) {
 	v := &room.visit
-	wasmtime.context_set_fuel(room.inside, WORK_LIMIT)
+	limit := WORK_LIMIT
+	when MISTAKES {
+		if v.turn != nil && v.turn.attempt.limit > 0 {
+			limit = v.turn.attempt.limit
+		}
+	}
+	wasmtime.context_set_fuel(room.inside, u64(limit))
 	trap: ^wasmtime.Trap
 	error: ^wasmtime.Error
 	if v.turn == nil {
@@ -325,8 +331,14 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 	}
 	work_left: u64
 	wasmtime.context_get_fuel(room.inside, &work_left)
+	work := limit - int(work_left)
+	when MISTAKES {
+		if v.turn != nil {
+			v.turn.attempt.work = work
+		}
+	}
 	memory_used := max(v.used, v.given, v.taken)
-	v.strain = max((WORK_LIMIT - int(work_left)) * 100 / WORK_LIMIT, memory_used * 100 / MEMORY_LIMIT)
+	v.strain = max(work * 100 / limit, memory_used * 100 / MEMORY_LIMIT)
 	problem = what_stopped(v, error, trap)
 	if problem == "" && !v.is_done {
 		problem = "it ended without an answer"
@@ -493,6 +505,18 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	if t == nil || v.is_done {
 		return stop(v, "it asks for something outside its turn")
 	}
+	when MISTAKES {
+		#partial switch q.verb {
+		case .Mistake:
+			return prepare(v, {type = type_info_of(int), values = one_value(&t.attempt.mistake)})
+		case .Passed:
+			bytes := reach(v, memory, q.value, 1, size_of(Passed)) or_return
+			if t.attempt.passed != nil {
+				mem.copy(t.attempt.passed, raw_data(bytes), len(bytes))
+			}
+			return true
+		}
+	}
 
 	#partial switch q.verb {
 	case .Input:
@@ -536,6 +560,8 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Finish   = {},
 		.Crash    = {},
 		.Describe = {},
+		.Mistake  = {},
+		.Passed   = {},
 	}
 	rows: ^Rows
 	for grant in t.route.grants {

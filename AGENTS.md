@@ -16,9 +16,10 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `compile` | every operation has a handler that fits the contract |
 | `test` | the framework itself, nothing of yours. It may say that Postgres is not running |
 | `stories` | every story gets its answers, natively and in the sandbox, and nothing reads or writes outside its memory |
+| `caught` | the stories would notice a mistake: it makes your handlers wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers and stories. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `hetianxia/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `hetianxia/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -88,6 +89,13 @@ time	caller	operation	input	status	response	writes
 
 Write down what the feature should answer before you run it. Together the stories have to show every operation succeed and every failure in its `_Error`; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
 
+`caught` names every mistake that no story notices, such as "no story notices when `len(found) < limit` is `len(found) <= limit`". Think of a request that gets another answer with that mistake, and add it to a story. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
+
+```
+notes_list: `limit = limit` is left out
+    More notes are read than the page needs, and none of them is used. The answer is the same.
+```
+
 When a story disagrees with your handler, find out which of them is wrong. Do not change a story that was there before to make it agree.
 
 ## What the lint allows
@@ -98,4 +106,4 @@ Not available: other pointers, global variables (constants are fine), `map`, `co
 
 # Working on the framework
 
-`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in fourteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.
+`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in sixteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.

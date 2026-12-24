@@ -10,4 +10,8 @@ app=$1
 out=$2
 shift 2
 [ -f .odin/wasmtime/version ] || { echo "run ./setup first" >&2; exit 1; }
-exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory -o:speed -extra-linker-flags:"-z stack-size=65536" -out:"$out" "$@"
+speed=-o:speed
+for flag; do
+	case $flag in -o:*) speed= ;; esac # Odin takes only one of them
+done
+exec .odin/odin build "$app" -target:freestanding_wasm64p32 -target-features:bulk-memory $speed -extra-linker-flags:"-z stack-size=65536" -out:"$out" "$@"

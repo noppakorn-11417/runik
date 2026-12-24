@@ -1,0 +1,6 @@
+# A page never has more than its limit, also when the last look at the table finds more than fits.
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
+2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?
+2026-12-23T09:00:02Z	-	POST /notes	{"title":"goat milk"}	200	{"id":3,"title":"goat milk","body":""}	?
+2026-12-23T09:00:03Z	-	POST /notes	{"title":"oat milk"}	200	{"id":4,"title":"oat milk","body":""}	?
+2026-12-23T09:00:04Z	-	GET /notes	{"q":"milk","limit":2}	200	[{"id":2,"title":"milk","body":""},{"id":3,"title":"goat milk","body":""}]	-

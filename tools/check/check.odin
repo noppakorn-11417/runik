@@ -6,6 +6,7 @@
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
 //	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
 //	          the sandbox. Together the stories show every way an operation can end
+//	caught    with a mistake anywhere in a handler, some story gets another answer
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
 //	./check [--json] [app]     default notes
@@ -78,7 +79,8 @@ main :: proc() {
 	add(&steps, as_json, contract())
 	compiled := add(&steps, as_json, compile())
 	add(&steps, as_json, test())
-	add(&steps, as_json, stories() if compiled == .ok else Step{name = "stories", status = .skipped, note = "it does not compile"})
+	told := add(&steps, as_json, stories() if compiled == .ok else Step{name = "stories", status = .skipped, note = "it does not compile"})
+	add(&steps, as_json, caught() if told == .ok else Step{name = "caught", status = .skipped, note = "the stories have to pass first"})
 	add(&steps, as_json, accepted())
 
 	result := Status.ok
@@ -208,7 +210,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -239,6 +241,11 @@ test :: proc() -> Step {
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
+	WRONG :: "tools/mistakes/all_of_odin"
+	if expect(&problems, module_of(WRONG)) && expect(&problems, program_of(WRONG)) {
+		found, _ := uncaught(WRONG)
+		append(&problems, ..found)
+	}
 	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
 	expect(&problems, module_of("hetianxia-tsp/test/everything"))
 	if has_node {
@@ -254,15 +261,194 @@ test :: proc() -> Step {
 
 stories :: proc() -> Step {
 	NAME :: "stories"
-	program := fmt.aprintf("build/%s_asan", app)
-	if output, exit_code := run(odin({ODIN, "build", app, with_module(app)}, STRICT, ASAN, {fmt.aprintf("-out:%s", program)})); exit_code != 0 {
+	if output, exit_code := run(program_of(app)); exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output)}
 	}
-	output, exit_code := run({program, "stories", in_app("stories")})
+	output, exit_code := run({program_path(app), "stories", in_app("stories")})
 	if exit_code == 0 {
 		return passed(NAME)
 	}
 	return {name = NAME, status = .failed, problems = problems_in(output)}
+}
+
+caught :: proc() -> Step {
+	NAME :: "caught"
+	STAMP :: "build/caught_passed"
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt hetianxia/*.odin hetianxia/wasmtime/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
+	fingerprint := hash_of(covered)
+	last, _ := os.read_entire_file(STAMP, context.allocator)
+	if known, _, note := strings.partition(string(last), " "); known == fingerprint {
+		return passed(NAME, note)
+	}
+	problems, note := uncaught(app)
+	if len(problems) > 0 {
+		os.remove(STAMP)
+		return {name = NAME, status = .failed, note = note, problems = problems}
+	}
+	_ = os.write_entire_file(STAMP, fmt.aprintf("%s %s", fingerprint, note))
+	return passed(NAME, note)
+}
+
+// Mistake is a line that tools/mistakes prints.
+Mistake :: struct {
+	file:       string,
+	line:       int,
+	handler:    string,
+	what:       string,
+	is_noticed: bool,
+	is_reached: bool, // by a story
+}
+
+// uncaught makes the handlers of an app wrong in one place at a time, runs the stories on each, and names
+// the mistakes that no story notices. uncaught.txt has the ones that no request can show, and why:
+//
+//	notes_list: `limit = limit` is left out
+//	    More notes are read than the page needs, and none of them is used.
+uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
+	// The copy lies as deep as the app, so what it imports is in the same direction.
+	copy, module := fmt.aprintf("build/wrong/%s", dir), fmt.aprintf("build/%s_wrong.wasm", name_of(dir))
+	run({"sh", "-c", `rm -rf "$0" && mkdir -p "$0" && ln -sfn "$PWD/hetianxia" build/wrong/hetianxia`, copy})
+	mistakes: []Mistake
+	refused: [dynamic]string // by the compiler
+	for {
+		output, exit_code := run(slice.concatenate([][]string{{"build/mistakes", dir, copy}, refused[:]}))
+		if exit_code != 0 {
+			return problems_in(output), ""
+		}
+		if mistakes = read_mistakes(output); len(mistakes) == 0 {
+			return
+		}
+		output, exit_code = run({"tools/module", copy, module, "-o:minimal", "-define:HETIANXIA_MISTAKES=true"})
+		if exit_code == 0 {
+			break
+		}
+		// A mistake can be one that nobody could make, such as -1 where the type has no such number.
+		before, rest := len(refused), output
+		for line in strings.split_lines_iterator(&rest) {
+			if number := mistake_at(line); number != "" && !slice.contains(refused[:], number) {
+				append(&refused, number)
+			}
+		}
+		if len(refused) == before {
+			return problems_in(output), ""
+		}
+	}
+	if len(refused) > 0 {
+		note = fmt.aprintf("without %d of %d mistakes, which the compiler refuses", len(refused), len(mistakes))
+	}
+
+	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir)})
+	if exit_code != 0 {
+		return problems_in(output), note
+	}
+	for &m, i in mistakes {
+		number := fmt.tprint(i + 1)
+		m.is_reached = !slice.contains(refused[:], number)
+		m.is_noticed = m.is_reached
+	}
+	for line in strings.split_lines_iterator(&output) {
+		number, _, how := strings.partition(line, " ")
+		if i, ok := strconv.parse_int(number); ok && !slice.contains(refused[:], number) {
+			mistakes[i - 1].is_noticed = false
+			mistakes[i - 1].is_reached = how != "unreached"
+		}
+	}
+	return compare_with_reasons(mistakes, refused[:], fmt.aprintf("%s/uncaught.txt", dir)), note
+}
+
+// mistake_at gives the number of the mistake that the compiler complains about in a line such as
+// "build/wrong/notes/notes.odin(12:80) Error: ...". In the copy its number stands before what is wrong, or
+// right there when the wrong and the right one do not fit together.
+mistake_at :: proc(complaint: string) -> (number: string) {
+	file, _, rest := strings.partition(complaint, "(")
+	place, _, what := strings.partition(rest, ")")
+	line_text, _, column_text := strings.partition(place, ":")
+	line, column := strconv.parse_int(line_text) or_else 0, strconv.parse_int(column_text) or_else 0
+	if !strings.has_prefix(what, " Error") || line == 0 || column == 0 {
+		return ""
+	}
+	text, _ := os.read_entire_file(file, context.allocator)
+	lines := strings.split_lines(string(text))
+	if line > len(lines) {
+		return ""
+	}
+	CALL :: "hetianxia_mistakes.mistake("
+	here := min(column - 1, len(lines[line - 1]))
+	before, after := lines[line - 1][:here], strings.trim_left(lines[line - 1][here:], "(!")
+	after = strings.trim_prefix(after, "hetianxia_mistakes.forget(")
+	if strings.has_prefix(after, CALL) {
+		number, _, _ = strings.partition(after[len(CALL):], ")")
+	} else if at := strings.last_index(before, CALL); at >= 0 {
+		number, _, _ = strings.partition(before[at + len(CALL):], ")")
+	}
+	return
+}
+
+read_mistakes :: proc(output: string) -> []Mistake {
+	mistakes: [dynamic]Mistake
+	rest := output
+	for line in strings.split_lines_iterator(&rest) {
+		if columns := strings.split(line, "\t"); len(columns) == 4 {
+			number, _ := strconv.parse_int(columns[1])
+			append(&mistakes, Mistake{file = columns[0], line = number, handler = columns[2], what = columns[3]})
+		}
+	}
+	return mistakes[:]
+}
+
+compare_with_reasons :: proc(mistakes: []Mistake, refused: []string, path: string) -> []Problem {
+	Known :: struct {
+		line:       int, // of the file
+		handler:    string,
+		what:       string,
+		has_reason: bool,
+	}
+	known: [dynamic]Known
+	text, _ := os.read_entire_file(path, context.allocator)
+	rest := string(text)
+	waiting := 0 // the first one without a reason
+	for number := 1; rest != ""; number += 1 {
+		line, _ := strings.split_lines_iterator(&rest)
+		switch {
+		case strings.trim_space(line) == "" || strings.has_prefix(line, "#"):
+		case line[0] == ' ' || line[0] == '\t':
+			for &k in known[waiting:] {
+				k.has_reason = true
+			}
+			waiting = len(known)
+		case:
+			handler, _, what := strings.partition(line, ": ")
+			append(&known, Known{number, handler, what, false})
+		}
+	}
+
+	problems: [dynamic]Problem
+	for m, i in mistakes {
+		if m.is_noticed || slice.contains(refused, fmt.tprint(i + 1)) {
+			continue
+		}
+		is_known := false
+		for k in known {
+			is_known ||= k.handler == m.handler && k.what == m.what
+		}
+		if !is_known && m.is_reached {
+			append(&problems, Problem{m.file, m.line, fmt.aprintf("no story notices when %s", m.what)})
+		} else if !is_known && (len(problems) == 0 || problems[len(problems) - 1].line != m.line) {
+			append(&problems, Problem{m.file, m.line, fmt.aprintf("no story gets here, so none notices when %s", m.what)})
+		}
+	}
+	for k in known {
+		problem := fmt.aprintf("%s has no such mistake: take this line away, or write what ./check says", k.handler)
+		for m in mistakes {
+			if k.handler == m.handler && k.what == m.what {
+				problem = "a story notices this one: take this line away" if m.is_noticed else "" if k.has_reason else "say below it why no request can show this"
+			}
+		}
+		if problem != "" {
+			append(&problems, Problem{path, k.line, problem})
+		}
+	}
+	return problems[:]
 }
 
 // module_of builds the handlers of an app for the sandbox, and with_module puts them inside the program.
@@ -275,7 +461,21 @@ with_module :: proc(dir: string) -> string {
 }
 
 module_path :: proc(dir: string) -> string {
-	return fmt.aprintf("build/%s.wasm", dir[strings.last_index_byte(dir, '/') + 1:])
+	return fmt.aprintf("build/%s.wasm", name_of(dir))
+}
+
+// program_of builds an app with its module inside, under AddressSanitizer. It runs stories, and it can try
+// them on handlers that are wrong.
+program_of :: proc(dir: string) -> []string {
+	return odin({ODIN, "build", dir, with_module(dir), "-define:HETIANXIA_MISTAKES=true"}, STRICT, ASAN, {fmt.aprintf("-out:%s", program_path(dir))})
+}
+
+program_path :: proc(dir: string) -> string {
+	return fmt.aprintf("build/%s_asan", name_of(dir))
+}
+
+name_of :: proc(dir: string) -> string {
+	return dir[strings.last_index_byte(dir, '/') + 1:]
 }
 
 // accepted.txt has the git hash of every file that a human has to agree with. The contract is one, a story
@@ -289,6 +489,9 @@ accepted :: proc() -> Step {
 
 	files: [dynamic]string
 	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
+	if os.exists(in_app("uncaught.txt")) {
+		append(&files, in_app("uncaught.txt"))
+	}
 	infos, _ := os.read_all_directory_by_path(in_app("stories"), context.allocator)
 	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
 	for info in infos {
@@ -353,7 +556,7 @@ problems_in :: proc(output: string, only_places := false) -> []Problem {
 
 split_place :: proc(line: string) -> (file: string, number: int, message: string, ok: bool) {
 	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
-	for suffix in ([]string{".odin", ".tsp", ".tsv", ".js"}) {
+	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js"}) {
 		at := strings.index(line, suffix)
 		if at < 0 || strings.contains_any(line[:at], " \t") {
 			continue

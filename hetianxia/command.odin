@@ -43,6 +43,11 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	name := args[0] if len(args) > 0 else ""
 	argument := args[1] if len(args) > 1 else ""
 
+	when MISTAKES {
+		if name == "caught" && len(args) == 4 {
+			return caught(contract, args[1], args[2], args[3])
+		}
+	}
 	problem := USAGE
 	switch {
 	case name == "serve":
