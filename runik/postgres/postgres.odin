@@ -281,6 +281,11 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	if problem = dial(&store.owner, "runik owner"); problem != "" {
 		return
 	}
+	if rows, err := sql(&store.owner, "show server_version_num"); err.message != "" {
+		return err.message
+	} else if problem = fits_version((strconv.parse_int(rows[0][0]) or_else 0) / 10000, len(app.queries) > 0); problem != "" {
+		return
+	}
 	if store.lines_each, problem = share_lines(store); problem != "" {
 		return
 	}
@@ -298,6 +303,24 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 		store.owner.conn = nil
 	}
 	return ""
+}
+
+// The versions of Postgres on which all attacks and tests pass. The check of queries reads their inner form, and
+// another version may write it otherwise and let something through without a word.
+CHECKED_VERSIONS :: [?]int{17, 18}
+
+// fits_version says why an app does not open on this version of Postgres. One without queries opens on every
+// version.
+fits_version :: proc(major: int, has_queries: bool) -> string {
+	versions := CHECKED_VERSIONS
+	if !has_queries || slice.contains(versions[:], major) {
+		return ""
+	}
+	list := strings.builder_make()
+	for version, i in versions {
+		fmt.sbprintf(&list, "%s%d", "" if i == 0 else " and " if i == len(versions) - 1 else ", ", version)
+	}
+	return fmt.aprintf("this app has queries, and their check is tried on Postgres %s only: this server is Postgres %d", strings.to_string(list), major)
 }
 
 // share_lines says how many connections a thread of the server may have. All threads together have at most as

@@ -1336,3 +1336,16 @@ reading_a_query_is_quick :: proc(t: ^testing.T) {
 	took := time.tick_since(start)
 	testing.expectf(t, took < 3 * time.Second, "ten queries took %v to read", took)
 }
+
+// The check of queries reads their inner form, which another version of Postgres may write otherwise: on 16
+// `where id = id` reads as a filter, and a change of every row would go through without a word. An app with
+// queries opens only on the versions on which all attacks and tests pass. One without opens on every version.
+@(test)
+the_version_of_the_server :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	testing.expect_value(t, fits_version(16, true), "this app has queries, and their check is tried on Postgres 17 and 18 only: this server is Postgres 16")
+	testing.expect_value(t, fits_version(19, true), "this app has queries, and their check is tried on Postgres 17 and 18 only: this server is Postgres 19")
+	testing.expect_value(t, fits_version(16, false), "")
+	testing.expect_value(t, fits_version(17, true), "")
+	testing.expect_value(t, fits_version(18, true), "")
+}
