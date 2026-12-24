@@ -161,6 +161,7 @@ Route :: struct {
 	sql:      Rights, // of its SQL, empty when it has none
 	waits:    bool, // its handler may let time pass
 	strained: bool, // somebody was told that it comes close to a limit
+	deep:     bool, // its handler needed more stack than a turn starts with, see SMALL_STACK
 	loc:      runtime.Source_Code_Location,
 }
 

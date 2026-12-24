@@ -39,6 +39,7 @@ Way :: enum {
 	much,
 	litter,
 	look,
+	deep,
 }
 
 Refused :: distinct runik.Failure(409)
@@ -241,8 +242,23 @@ go_wrong :: proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> (answer: []Th
 			found += int(c)
 		}
 		things[0].size = f64(found)
+	case .deep:
+		// So deep that it needs more stack than a turn starts with, and down there it asks a question.
+		log.infof("goes %d deep", input.number)
+		things[0] = thing
+		things[0].size = f64(dig_and_ask(caps, input.number))
 	}
 	return things, nil
+}
+
+@(private)
+dig_and_ask :: proc(caps: ^Go_Wrong_Caps, depth: int) -> int {
+	hole: [8]int
+	hole[depth % 8] = depth
+	if depth == 0 {
+		return len(runik.find(&caps.things, "name", "nobody has this name"))
+	}
+	return dig_and_ask(caps, depth - 1) + hole[(depth + 3) % 8] + 1
 }
 
 @(private)

@@ -40,6 +40,11 @@ ALL_STARTS :: 5
 @(private = "file")
 POOL_WIPES :: 320 * mem.Kilobyte
 
+// A turn starts with this much of the stack, and only that is wiped after it. A handler that needs more runs
+// again with all of it, and so does every later turn of its operation.
+@(private = "file")
+SMALL_STACK :: 16 * mem.Kilobyte
+
 // An instance that handed out more memory than this in a turn is thrown away.
 @(private = "file")
 MOST_KEPT :: 1 * mem.Megabyte
@@ -70,7 +75,7 @@ Room :: struct {
 	turn:   wasmtime.Func,
 	base:   [^]byte, // of its memory, which never moves
 	stack:  wasmtime.Global, // how far its stack goes down
-	empty:  wasmtime.Kind_And_Value, // what that is between turns
+	top:    int, // where its stack began in the last run: SMALL_STACK, or all of it
 }
 
 // Visit is one turn in a room, from its first question to its last.
@@ -89,6 +94,7 @@ Visit :: struct {
 	strain:  int, // the largest part of a limit that it used, in percent
 	is_late: bool, // the starts before this one have left it less than one may do
 	is_done: bool,
+	is_deep: bool, // it trapped where it ran out of its stack, or out of its memory in another way
 	problem: string, // why this side stopped the handler
 	sees:    u64, // the fingerprint of the contract in the module
 	heap_at: int, // as the module describes it
@@ -207,18 +213,31 @@ close_sandbox :: proc(s: ^Sandbox) {
 @(private)
 perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
 	s := &t.app.sandbox
+	all_of_it := sync.atomic_load_explicit(&t.route.deep, .Relaxed) || s.data_at <= SMALL_STACK
 	room, problem := enter(s)
 	strain: int
 	if problem == "" {
-		v := &room.visit
-		v.start, v.turn, v.input, v.outside = {t.route.number, t.now}, t, input, context
-		problem = run_module(room)
-		strain = v.strain
+		work := t.work
+		problem = run_turn(s, room, t, input, all_of_it)
+		strain = room.visit.strain
+		if room.visit.is_deep && !all_of_it {
+			// It may have run out of the small stack. A handler that traps has kept nothing, so it runs again
+			// with all of it and with the answers it has heard, as if the first time had not been. If it does
+			// not trap that way again, every later turn of the operation starts with all of it.
+			close_room(room)
+			t.work = work
+			forget_run(t)
+			if room, problem = enter(s); problem == "" {
+				problem = run_turn(s, room, t, input, all_of_it = true)
+				strain = room.visit.strain
+				if !room.visit.is_deep {
+					sync.atomic_store_explicit(&t.route.deep, true, .Relaxed)
+				}
+			}
+		}
 	}
 	if t.stop != .No {
-		// It was stopped at a question, and starts again when the answer is there. Nobody has gone back
-		// through the procedures it was in, so the pointer of its stack is still down there.
-		wasmtime.global_set(room.inside, &room.stack, &room.empty)
+		// It was stopped at a question, and starts again when the answer is there.
 		leave(s, room)
 		return
 	}
@@ -237,6 +256,25 @@ perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
 my_place: int // in Sandbox.idle, counting from 1
 @(private = "file")
 places: int
+
+// run_turn lets the handler of a turn run once in a room, to its end or to a question that has to wait. Its stack
+// begins at SMALL_STACK or, with all_of_it, at the data of the module.
+@(private = "file")
+run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, input: rawptr, all_of_it: bool) -> (problem: string) {
+	v := &room.visit
+	v.start, v.turn, v.input, v.outside = {t.route.number, t.now}, t, input, context
+	// A run that was stopped at a question has left the pointer down there, because nobody went back through
+	// the procedures it was in.
+	room.top = s.data_at if all_of_it else SMALL_STACK
+	top := wasmtime.Kind_And_Value {
+		kind = .I32,
+	}
+	top.of.i32 = i32(room.top)
+	if error := wasmtime.global_set(room.inside, &room.stack, &top); error != nil {
+		return text_of(error)
+	}
+	return run_module(room)
+}
 
 // enter finds a room that is as good as new.
 @(private = "file")
@@ -270,12 +308,14 @@ leave :: proc(s: ^Sandbox, room: ^Room) {
 put_back :: proc(s: ^Sandbox, room: ^Room) {
 	v := &room.visit
 	end := s.data_at + len(s.data)
-	mem.zero(room.base, s.data_at)
+	// Above where its stack began, the last run cannot have written: the stack grows down.
+	mem.zero(room.base, min(room.top, s.data_at))
 	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), len(s.data))
 	mem.zero(&room.base[end], max(v.used - end, 0))
 	when SANITIZED {
-		// The module says itself how much it used. ./check does not take its word for it.
-		assert(mem.check_zero(memory_of(v, room.inside)[end:]), "a turn left something in its memory for the next one")
+		// The module says itself how much it used, and where its stack is. ./check does not take its word for it.
+		memory := memory_of(v, room.inside)
+		assert(mem.check_zero(memory[:s.data_at]) && mem.check_zero(memory[end:]), "a turn left something in its memory for the next one")
 	}
 	empty_memory(&v.scratch)
 	v^ = {
@@ -314,7 +354,7 @@ make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 		return room, "the module does not export the pointer of its stack"
 	}
 	v.memory, room.turn, room.stack = memory.of.memory, turn.of.func, stack.of.global
-	wasmtime.global_get(room.inside, &room.stack, &room.empty)
+	room.top = max(int) // it got ready with the stack that it set itself, and may have written below the data anywhere
 	room.base = wasmtime.memory_data(room.inside, &v.memory)
 	return room, run_module(room)
 }
@@ -404,6 +444,7 @@ why :: proc(v: ^Visit, trap: ^wasmtime.Trap) -> string {
 	case .Stack_Overflow, .Memory_Out_Of_Bounds:
 		// Its stack is at the start of the memory, so running out of that leaves the memory.
 		what = "it calls itself too many times"
+		v.is_deep = code == .Memory_Out_Of_Bounds
 	case .Integer_Division_By_Zero, .Unreachable_Code_Reached:
 		// Odin checks for the zero itself. Its other checks say more, and come as a Crash.
 		what = "it divides by zero"

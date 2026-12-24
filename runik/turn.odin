@@ -427,10 +427,7 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 // run_handler lets the handler run once, to its end or to a question that has to wait.
 @(private)
 run_handler :: proc(t: ^Turn) {
-	t.asked, t.stop = 0, .No
-	t.failure, t.out = nil, {}
-	clear(&t.logged.buf)
-	t.chance = nil
+	forget_run(t)
 	if t.heard.allocator.procedure == nil {
 		t.heard.allocator = t.memory
 	}
@@ -442,6 +439,16 @@ run_handler :: proc(t: ^Turn) {
 	case .No, .Over:
 		ended(t)
 	}
+}
+
+// forget_run forgets what the last run of the handler did, besides the answers it heard: it starts again from
+// its first line.
+@(private)
+forget_run :: proc(t: ^Turn) {
+	t.asked, t.stop = 0, .No
+	t.failure, t.out = nil, {}
+	clear(&t.logged.buf)
+	t.chance = nil
 }
 
 // again starts a turn from nothing. Its adapter has let go of what it held for it.

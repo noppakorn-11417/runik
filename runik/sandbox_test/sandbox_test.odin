@@ -674,3 +674,60 @@ sql_from_a_module_is_not_trusted :: proc(t: ^testing.T) {
 		runik.close(&app)
 	}
 }
+
+// A handler that needs more stack than a turn starts with runs again with all of it, and its operation keeps all
+// of it. Nobody can tell: it wrote one row and one line of log, it did the work of one run, and a recursion that
+// never ends fails as it always did.
+@(test)
+a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	DEEP :: 300 // more than the small stack, less than all of it
+	deep_turn :: proc(app: ^runik.App) -> runik.Turn {
+		nbio.ensure_thread_event_loop()
+		turn := runik.Turn {
+			app    = app,
+			route  = &app.routes[1],
+			now    = runik.Time(1),
+			input  = &Go_Wrong_Request{.deep, DEEP},
+			memory = context.allocator,
+		}
+		runik.play(&turn)
+		return turn
+	}
+
+	app: runik.App
+	expect_open(t, &app)
+	defer runik.close(&app)
+	wrong := &app.routes[1]
+	testing.expect_value(t, wrong.pattern, "POST /wrong")
+	shallow := ask(&app, .deep, 20)
+	testing.expectf(t, shallow.status == 200 && !wrong.deep, "%d %s", shallow.status, shallow.fault)
+	first := deep_turn(&app)
+	testing.expectf(t, first.out.status == 200 && wrong.deep, "%d %s", first.out.status, first.out.fault)
+	testing.expect_value(t, strings.count(first.out.log, "\n"), 1)
+	testing.expect_value(t, rows(&app), 2)
+	again := deep_turn(&app)
+	testing.expect_value(t, again.out.status, 200)
+	testing.expect_value(t, again.work, first.work)
+	testing.expectf(t, strings.contains(first.out.response, `"size":300.0`), "%s", first.out.response)
+
+	failed := 0
+	for _ in 0 ..< 1000 {
+		if ask(&app, .deep, DEEP).status != 200 {
+			failed += 1
+		}
+	}
+	testing.expect_value(t, failed, 0)
+	testing.expect_value(t, ask(&app, .deep, 20).status, 200)
+	testing.expect_value(t, rows(&app), 1004)
+
+	endless: runik.App
+	expect_open(t, &endless)
+	defer runik.close(&endless)
+	for _ in 0 ..< 3 {
+		out := ask(&endless, .recurse)
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, "go_wrong: it calls itself too many times"), "%d %s", out.status, out.fault)
+		testing.expect(t, !endless.routes[1].deep)
+	}
+	testing.expect_value(t, ask(&endless, .deep, 20).status, 200)
+}
