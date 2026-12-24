@@ -112,14 +112,14 @@ build/notes replay old.tsv
 ./generate                       แปลง contract.tsp (ต้องมี Node)
 ./check [--json]                 ตรวจทั้งหมด 6 ขั้น
 ./accept                         คนยอมรับ contract กับ story ที่ check รออยู่
-build/notes serve [port]         เปิดแอปอย่างเดียว ใช้ DATABASE_URL หรือ journal.tsv
+build/notes_release serve [port] เปิดแอปอย่างเดียว ใช้ DATABASE_URL หรือ journal.tsv
 build/notes replay <file>        รัน handler ปัจจุบันกับ journal หรือ story แล้วบอกจุดที่ต่าง
 build/notes stories <dir>        รันทุก story และบอกว่าทางไหนยังไม่มี story
 ./gate/run                       ทำแอปให้พัง 14 แบบ แล้วดูว่า check จับได้ถูกขั้น
 ./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปใน sandbox แล้ว replay แบบไม่มี sandbox (ต้องมี uv)
 ```
 
-`build/notes` ที่ `./check` สร้างไว้ไม่มี sandbox ส่วน `build/notes_release` ที่ `./release` สร้างมี ทั้งคู่รับคำสั่งเดียวกัน
+`build/notes` ที่ `./check` สร้างไว้ไม่มี sandbox จึงไม่ยอม `serve` นอกจากจะสั่งตรงๆ ว่า `serve --native` ซึ่งมีไว้วัดความเร็วหรือ debug ส่วน `build/notes_release` ที่ `./release` สร้างมี sandbox คำสั่งอื่นใช้ได้เหมือนกันทั้งคู่
 
 ## สิ่งที่ยังไม่รับประกัน
 

@@ -865,3 +865,12 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_suffix(problem, c.problem), "expected %q, got %q", c.problem, problem)
 	}
 }
+
+@(test)
+serve_needs_the_sandbox_or_an_explicit_no :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	// The tests have no module inside. With a port that is none, a mistake here cannot serve for ever.
+	nothing :: proc(app: ^App) {}
+	testing.expect(t, strings.has_prefix(serve_command(nothing, {"none"}), "this program has no sandbox"))
+	testing.expect_value(t, serve_command(nothing, {"--native", "none"}), `"none" is not a port`)
+}
