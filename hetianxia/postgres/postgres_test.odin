@@ -195,7 +195,10 @@ two_users_on_one_server :: proc(t: ^testing.T) {
 	if schema_for(t, "users", &admin) == "" {return}
 	defer pq.finish(admin.conn)
 	password := tell(t, &admin, "select gen_random_uuid()")
-	for user in ([]string{"hetianxia_test_a", "hetianxia_test_b"}) {
+	// Somebody else may run this test on another database of the same server.
+	here := tell(t, &admin, "select oid from pg_database where datname = current_database()")
+	for letter in ([]string{"a", "b"}) {
+		user := fmt.aprintf("hetianxia_test_%s_%s", here, letter)
 		tell(t, &admin, fmt.aprintf(`do $$ begin if not exists (select from pg_roles where rolname = '%s') then create role %s; end if; end $$;
 			alter role %s login createrole password '%s';
 			drop schema if exists of_%s cascade; create schema of_%s authorization %s`, user, user, user, password, user, user, user))

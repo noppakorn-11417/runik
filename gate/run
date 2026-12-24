@@ -6,30 +6,31 @@ cd "$(dirname "$0")/.." || exit 1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
-
 [ -d node_modules ] || { echo "run ./generate first: some of the changes only show with the emitter"; exit 1; }
-./check >/dev/null
-[ $? = 1 ] && { echo "./check has to pass before anything is broken on purpose"; exit 1; }
+HETIANXIA_TEST_DATABASE=$(tools/test_database)
+export HETIANXIA_TEST_DATABASE
+
+# The gate judges ./check and not the change it runs on. So it starts with a copy where everything is accepted, also
+# when a story of this change still waits for ./accept. What passed there does not run again for each change.
+whole="$work/whole" copy="$work/project"
+mkdir -p "$whole/build"
+cp -R hetianxia hetianxia-tsp hello notes tools check setup package.json compose.yaml "$whole/"
+for shared in .odin node_modules; do
+	ln -s "$PWD/$shared" "$whole/$shared"
+done
+(
+	cd "$whole" || exit 1
+	.odin/odin build tools/lint -out:build/lint || exit 1
+	build/lint words >vocabulary.txt
+	for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt 2>/dev/null) notes/stories/*; do
+		echo "$(git hash-object "$file") $file"
+	done >notes/accepted.txt
+)
+"$whole/check" >"$work/out" 2>&1 || { cat "$work/out"; echo "./check has to pass before anything is broken on purpose"; exit 1; }
 
 for change in gate/*.patch; do
-	copy="$work/project"
 	rm -rf "$copy"
-	mkdir -p "$copy/build"
-	cp -R hetianxia hetianxia-tsp hello notes tools check setup package.json compose.yaml vocabulary.txt "$copy/"
-	# With these the copy skips the tests of the framework, unless the change touches it.
-	cp -p build/lint build/mistakes build/check build/tests_passed "$copy/build/"
-	for shared in .odin .env node_modules; do
-		[ -e "$shared" ] && ln -s "$PWD/$shared" "$copy/$shared"
-	done
-	# The gate judges ./check and not the change it runs on. So the copy starts with everything accepted, also
-	# when a story of this change still waits for ./accept.
-	(
-		cd "$copy" || exit 1
-		build/lint words >vocabulary.txt
-		for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt 2>/dev/null) notes/stories/*; do
-			echo "$(git hash-object "$file") $file"
-		done >notes/accepted.txt
-	)
+	cp -Rp "$whole" "$copy"
 	if ! patch -s -p1 -d "$copy" <"$change"; then
 		echo "FAILED $change does not apply"
 		failed=1
