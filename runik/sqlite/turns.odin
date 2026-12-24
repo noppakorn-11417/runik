@@ -788,6 +788,9 @@ refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
 				q.taken = index
 			}
 		}
+		if q.taken == nil {
+			q.taken = taken_by_contract(conn, q)
+		}
 		return .Taken
 	case .INTERRUPT:
 		if conn.stopped {
@@ -805,6 +808,35 @@ refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
 		return .Lost
 	}
 	return .Refused
+}
+
+// taken_by_contract finds an index of the contract that refuses the row of a word as well. SQLite names one
+// index that refused it, the one made last, and that may be one that the contract does not know.
+taken_by_contract :: proc(conn: ^Conn, q: ^runik.Ask) -> ^runik.Index {
+	if q.verb != .Create && q.verb != .Update {
+		return nil
+	}
+	fields := runik.fields_of(q.table)
+	for &index in q.table.indexes {
+		if !index.unique {
+			continue
+		}
+		b := strings.builder_make()
+		values := make([dynamic]any)
+		fmt.sbprintf(&b, `select 1 from "%s" where `, q.table.name)
+		for field, i in index.fields {
+			fmt.sbprintf(&b, `%s"%s" = ?%d`, " and " if i > 0 else "", runik.json_name(fields, field), i + 1)
+			append(&values, any{rawptr(uintptr(q.value) + fields.offsets[field]), fields.types[field].id})
+		}
+		if q.verb == .Update {
+			fmt.sbprintf(&b, ` and "id" <> ?%d`, len(values) + 1)
+			append(&values, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
+		}
+		if found, problem := rows(conn, strings.to_string(b), ..values[:]); problem == "" && len(found) > 0 {
+			return &index
+		}
+	}
+	return nil
 }
 
 // note_change is what SQLite calls before it changes a row, in a store to try things in.

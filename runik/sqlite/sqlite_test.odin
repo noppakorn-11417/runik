@@ -257,6 +257,65 @@ the_tables_follow_the_contract :: proc(t: ^testing.T) {
 	testing.expect_value(t, look(t, path, "select group_concat(id || ' ' || name || ' ' || count, ', ') from thing"), "7 old 1")
 }
 
+// ---- unique indexes that were there before
+
+@(private = "file")
+Taken :: distinct runik.Failure(409)
+@(private = "file")
+Add_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Create}, Add_Error),
+}
+@(private = "file")
+Add_Error :: union {
+	Taken,
+}
+@(private = "file")
+add_one :: proc(caps: ^Add_Caps) {
+	runik.create(&caps.rows, Row{name = "one"})
+}
+@(private = "file")
+unique_names :: proc(app: ^runik.App) {
+	runik.table(app, "rows", Row)
+	runik.unique(app, Row, "name", Taken)
+	runik.route(app, "POST /one", type_of(add_one), add_one, taken = {Taken})
+}
+@(private = "file")
+any_names :: proc(app: ^runik.App) {
+	runik.table(app, "rows", Row)
+	runik.route(app, "POST /one", type_of(add_one), add_one)
+}
+
+// A unique index that the app made for a contract that has no @unique any more refuses values that the
+// contract allows. The app does not open, and says how to go on.
+@(test)
+a_unique_index_that_was_dropped :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("dropped_unique")
+	defer remove_files(path)
+	testing.expect_value(t, opens(path, unique_names), "")
+	testing.expect_value(t, opens(path, any_names), `table rows has the unique index "rows_name_key" on name, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "rows_name_key"`)
+	testing.expect_value(t, look(t, path, "select count(*) from sqlite_schema where name = 'rows_name_key'"), "1")
+}
+
+// A unique index that somebody else made is left alone. One that means what a @unique means answers with its
+// failure, and the app makes no second one.
+@(test)
+unique_indexes_of_somebody_else :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("their_unique")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key, name text not null); create unique index their_name on rows (name); create unique index their_lower on rows (lower(name))")
+	testing.expect_value(t, opens(path, any_names), "")
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, unique_names, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /one").status, 204)
+	testing.expect_value(t, suite.show(suite.ask(&app, "POST /one")), `409 {"error":"taken","message":"this name is taken"}`)
+	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from (select name from sqlite_schema where type = 'index' and tbl_name = 'rows' order by name)"), "their_lower their_name")
+}
+
 // An app opens only on a file of SQLite, and says what to do when it is not one.
 @(test)
 what_does_not_open :: proc(t: ^testing.T) {

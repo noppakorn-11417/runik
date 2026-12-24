@@ -479,8 +479,60 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		return
 	}
 
+	// The unique indexes that are there already, besides the primary key: their names, whether a constraint
+	// owns them, whether they cover every row, their plain columns in order, and how many of their parts are
+	// expressions.
+	there: [][]string
+	there, problem = rows(conn, `select l.name, l.origin, l.partial,
+			coalesce((select group_concat(x.name, ',' order by x.seqno) from pragma_index_xinfo(l.name) x where x.key = 1), ''),
+			(select count(*) from pragma_index_xinfo(l.name) x where x.key = 1 and x.cid = -2)
+		from pragma_index_list(?1) l where l."unique" = 1 and l.origin <> 'pk' order by l.name`, table.name)
+	if problem != "" {
+		return
+	}
+	// One that holds all columns of a @unique means the same: a value that it refuses gives the failure of the
+	// contract. When it is exactly that, the app makes no second one.
+	made := make([]bool, len(table.indexes))
+	for row in there {
+		columns := strings.split(row[3], ",") if row[3] != "" else nil
+		is_plain := row[2] == "0" && row[4] == "0"
+		explained := false
+		for &index, n in table.indexes {
+			if !index.unique || len(index.fields) > len(columns) {
+				continue
+			}
+			holds := true
+			for field in index.fields {
+				holds &&= slice.contains(columns, runik.json_name(fields, field))
+			}
+			if !holds {
+				continue
+			}
+			explained = true
+			// SQLite names the columns of the index that refused a value: rows.a, rows.b
+			named := strings.builder_make()
+			for column, i in columns {
+				fmt.sbprintf(&named, "%s%s.%s", ", " if i > 0 else "", table.name, column)
+			}
+			store.taken[strings.clone(strings.to_string(named), store.app.memory)] = &index
+			made[n] ||= is_plain && len(columns) == len(index.fields)
+		}
+		if explained || rights & {.Create, .Update} == {} {
+			continue
+		}
+		if row[0] == fmt.tprintf("%s_%s_key", table.name, strings.join(columns, "_")) && is_plain && row[1] == "c" {
+			// The framework made it for a @unique that is gone. It refuses what the contract now allows.
+			return fmt.aprintf(`table %s has the unique index "%s" on %s, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "%s"`, table.name, row[0], row[3], row[0])
+		}
+		// Somebody else made it, maybe for a reason that a contract cannot say, such as lower(email).
+		fmt.eprintfln(`runik: table %s has the unique index "%s", which the contract does not name: a value that it refuses gives a 500`, table.name, row[0])
+	}
+
 	// What the contract says about the fields: rows are found by them, or their value is in one row only.
-	for &index in table.indexes {
+	for &index, n in table.indexes {
+		if made[n] {
+			continue
+		}
 		columns, label, named := strings.builder_make(), strings.builder_make(), strings.builder_make()
 		strings.write_string(&label, table.name)
 		for field, i in index.fields {
