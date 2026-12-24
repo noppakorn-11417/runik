@@ -27,7 +27,6 @@ It is young. There is no release yet, nobody runs it in production, and things s
 * **Tests that anybody can read**: a story is a list of requests and answers. One command runs them all. It also makes your code wrong on purpose, in one place at a time, and names the mistakes that your stories would miss.
 * **Your own SQL**: all of Postgres, each query in a file. The database lets an operation do what its contract says, and no more.
 * **A crash stays small**: handlers run in a WebAssembly sandbox. One that crashes or never ends fails its own request, and the others go on.
-* **Quick enough** for most things. [Below](#performance) are numbers, also those where others are faster.
 
 ## Requirements
 
@@ -252,32 +251,6 @@ Every value is escaped. Where that would not be enough, such as in a script, the
 | [`shop/`](shop) | Ten harder queries: joins, sums, a tree of comments, taking from a stock |
 | [`arena/`](arena) | Pages, and tables that somebody else made |
 | [`hello/`](hello) | An app without a database |
-
-## Performance
-
-[HttpArena](https://github.com/MDA2AV/HttpArena) is a public benchmark for web frameworks. These are its two tasks with a database, run with its own tools next to five of the frameworks on its board. Requests per second, the middle one of five rounds, more is better:
-
-| | 5 to 50 rows of Postgres, as JSON | A page of HTML with 201 rows |
-|---|---|---|
-| Runik | 67,500 | 40,700 |
-| Actix (Rust) | 67,000 | 32,900 |
-| Elysia (TypeScript) | 56,100 | 12,300 |
-| ASP.NET (C#) | 51,700 | 20,100 |
-| Fastify (JavaScript) | 29,400 | |
-| Gin (Go) | 26,700 | |
-
-Fastify and Gin do not take part in the second task. In the first one, Runik and Actix are equal: the difference is smaller than the one between two rounds.
-
-It is not ahead everywhere. This is the app in [`notes/`](notes), next to the same app in two other frameworks:
-
-| | Runik | Axum (Rust) | Gin (Go) |
-|---|---|---|---|
-| Reading a row, 64 clients | 165,800 | 136,000 | 108,600 |
-| Adding a row, 64 clients | 29,700 | 32,500 | 29,600 |
-| Reading a row, 1 client | 12,600 | 14,400 | 12,600 |
-| Adding a row, 1 client | 6,200 | 6,900 | 6,900 |
-
-All of this ran on a laptop, an Apple M5, with two processors for each server. A real server is another matter, and Runik is not on the board of HttpArena yet. So please measure with your own app before you believe any of it.
 
 ## What it cannot do yet
 
