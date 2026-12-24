@@ -435,11 +435,17 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 	}
 
 	present := make([]bool, fields.field_count)
-	for column in existing {
+	next_column: for column in existing {
 		at := -1
 		for i in 0 ..< int(fields.field_count) {
-			if strings.equal_fold(runik.json_name(fields, i), column[0]) {
+			named := runik.json_name(fields, i)
+			if named == column[0] {
 				at = i
+			} else if strings.equal_fold(named, column[0]) {
+				// SQLite takes it for the same column, and gives it back as the file spells it. Nobody else would.
+				wrong(&problems, `table %s, column %s: the contract calls it %s. Rename it with: alter table "%s" rename column "%s" to "%s"`, table.name, column[0], named, name, column[0], named)
+				present[i] = true
+				continue next_column
 			}
 		}
 		// Only `integer primary key` is the number of the row, which SQLite gives a new row itself.

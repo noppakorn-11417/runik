@@ -492,6 +492,24 @@ a_table_that_is_only_read_is_not_changed :: proc(t: ^testing.T) {
 	testing.expect_value(t, look(t, path, SCHEMA), before)
 }
 
+// A column has to be spelled as in the contract: SQLite would give it back with the capitals of the file, and
+// nobody else knows it by them. The app does not open, and says how to rename it.
+@(test)
+columns_in_other_capitals :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("column_capitals")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key autoincrement, Name text not null); insert into rows values (1, 'x')")
+	testing.expect_value(t, opens(path, rows_contract), `table rows, column Name: the contract calls it name. Rename it with: alter table "rows" rename column "Name" to "name"`)
+	// A @unique on it does not make it something else.
+	testing.expect_value(t, opens(path, unique_names), `table rows, column Name: the contract calls it name. Rename it with: alter table "rows" rename column "Name" to "name"`)
+	other := file_for("id_capitals")
+	defer remove_files(other)
+	look(t, other, "create table Rows (ID integer primary key autoincrement, name text not null)")
+	testing.expect_value(t, opens(other, rows_contract), `table rows, column ID: the contract calls it id. Rename it with: alter table "Rows" rename column "ID" to "id"`)
+	testing.expect_value(t, look(t, other, "select group_concat(name, ' ') from pragma_table_info('Rows')"), "ID name")
+}
+
 // A table that somebody made is found whatever its capitals, and one `without rowid` keeps the app from opening.
 @(test)
 tables_by_another_spelling :: proc(t: ^testing.T) {
