@@ -187,6 +187,17 @@ tables_of_somebody_else :: proc(t: ^testing.T) {
 	testing.expect_value(t, opens(path, other), "table other, column id: it is no `integer primary key`, so SQLite gives a new row no id, and operations create rows\ntable other, column at: the contract does not name it, it may not be null and has no default, and operations write this table")
 }
 
+@(private = "file")
+Adds :: struct($Row: typeid) {
+	now:  runik.Time,
+	rows: runik.Cap(Row, runik.Id, {.Create}, runik.No_Failure),
+}
+
+@(private = "file")
+add_one_of :: proc(caps: ^Adds($Row), input: Row) -> Row {
+	return runik.create(&caps.rows, input)
+}
+
 // A new field that may be empty becomes a column, and so does one that may not, while the table has no rows.
 // What could lose data is left for a human, who reads why.
 @(test)
@@ -194,9 +205,12 @@ the_tables_follow_the_contract :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("follow")
 	defer remove_files(path)
+	// An operation writes the table: one that only reads it does not change it.
 	things :: proc($Thing: typeid) -> proc(app: ^runik.App) {
 		return proc(app: ^runik.App) {
+			add: proc(caps: ^Adds(Thing), input: Thing) -> Thing = add_one_of
 			runik.table(app, "thing", Thing)
+			runik.route(app, "POST /thing", type_of(add), add)
 		}
 	}
 	{
@@ -231,11 +245,11 @@ the_tables_follow_the_contract :: proc(t: ^testing.T) {
 		Thing :: struct {
 			id:    runik.Id,
 			name:  Maybe(int),
-			count: f64,
+			count: i32,
 			tags:  Maybe([]string),
 			at:    Maybe(runik.Time),
 		}
-		testing.expect_value(t, opens(path, things(Thing)), "table thing, column name: it is TEXT, and Thing.name is a Maybe(int), which cannot hold every value of it")
+		testing.expect_value(t, opens(path, things(Thing)), "table thing, column name: it is TEXT, and Thing.name is a Maybe(int), which cannot hold every value of it\ntable thing, column name: it may not be null, and operations write Thing.name, which may be empty")
 	}
 	{
 		Thing :: struct {
@@ -295,8 +309,8 @@ a_unique_index_that_was_dropped :: proc(t: ^testing.T) {
 	path := file_for("dropped_unique")
 	defer remove_files(path)
 	testing.expect_value(t, opens(path, unique_names), "")
-	testing.expect_value(t, opens(path, any_names), `table rows has the unique index "runik_rows_name_key" on name, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "runik_rows_name_key"`)
-	testing.expect_value(t, look(t, path, "select count(*) from sqlite_schema where name = 'runik_rows_name_key'"), "1")
+	testing.expect_value(t, opens(path, any_names), `table rows has the unique index "runik_rows.name_key" on name, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "runik_rows.name_key"`)
+	testing.expect_value(t, look(t, path, "select count(*) from sqlite_schema where name = 'runik_rows.name_key'"), "1")
 }
 
 // An index that has the name which the app gives its own, and is not unique on exactly those columns for every
@@ -306,10 +320,10 @@ an_index_in_the_way :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("in_the_way")
 	defer remove_files(path)
-	look(t, path, "create table rows (id integer primary key, name text not null); create unique index runik_rows_name_key on rows (name) where id > 100")
-	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows_name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows_name_key"`)
-	look(t, path, "drop index runik_rows_name_key; create index runik_rows_name_key on rows (name)")
-	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows_name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows_name_key"`)
+	look(t, path, "create table rows (id integer primary key, name text not null); create unique index \"runik_rows.name_key\" on rows (name) where id > 100")
+	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows.name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows.name_key"`)
+	look(t, path, "drop index \"runik_rows.name_key\"; create index \"runik_rows.name_key\" on rows (name)")
+	testing.expect_value(t, opens(path, unique_names), `table rows, column name: the contract says that it is unique, and the index "runik_rows.name_key" is in the way, which is not unique on exactly name for every row: drop it with: drop index "runik_rows.name_key"`)
 }
 
 // An index of somebody else that is not unique, or has the name that an earlier version gave its own, keeps
@@ -328,7 +342,7 @@ indexes_with_old_names :: proc(t: ^testing.T) {
 		testing.expect_value(t, suite.show(suite.ask(&app, "POST /one")), `409 {"error":"taken","message":"this name is taken"}`)
 		runik.close(&app)
 	}
-	look(t, path, "drop index runik_rows_name_key; drop index rows_name_key; create unique index rows_name_key on rows (name)")
+	look(t, path, "drop index \"runik_rows.name_key\"; drop index rows_name_key; create unique index rows_name_key on rows (name)")
 	testing.expect_value(t, opens(path, any_names), "")
 }
 
@@ -368,7 +382,11 @@ two_programs_open_together :: proc(t: ^testing.T) {
 		name: string,
 		note: Maybe(string),
 	}
-	contracts := [?]proc(app: ^runik.App){suite.contract, proc(app: ^runik.App) {runik.table(app, "things", More)}}
+	contracts := [?]proc(app: ^runik.App){suite.contract, proc(app: ^runik.App) {
+		add: proc(caps: ^Adds(More), input: More) -> More = add_one_of
+		runik.table(app, "things", More)
+		runik.route(app, "POST /things", type_of(add), add)
+	}}
 	for contract, n in contracts {
 		for round in 0 ..< 10 {
 			shared = {
@@ -402,6 +420,139 @@ two_programs_open_together :: proc(t: ^testing.T) {
 			remove_files(shared.path)
 		}
 	}
+}
+
+@(private = "file")
+Drop_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Read, .Create, .Delete}, runik.No_Failure),
+}
+@(private = "file")
+add_and_drop :: proc(app: ^runik.App) {
+	add :: proc(caps: ^Drop_Caps, input: Row) -> Row {
+		return runik.create(&caps.rows, input)
+	}
+	remove :: proc(caps: ^Drop_Caps, input: Row) {
+		runik.drop(&caps.rows, input.id)
+	}
+	runik.table(app, "rows", Row)
+	runik.route(app, "POST /rows", type_of(add), add)
+	runik.route(app, "DELETE /rows", type_of(remove), remove)
+}
+
+// A table that somebody made without `autoincrement` gives the id of the last row again once it is gone. When
+// operations create and delete its rows, the app does not open, and says how to change the table.
+@(test)
+ids_that_come_again :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("ids_again")
+	defer remove_files(path)
+	look(t, path, "create table rows (id integer primary key, name text not null); insert into rows values (7, 'there')")
+	testing.expect_value(t, opens(path, add_and_drop), `table rows gives the id of a row that is gone to the next new row, because its id is not autoincrement, and operations create and delete its rows: make it again with "id" integer primary key autoincrement, and copy the rows over`)
+	testing.expect_value(t, opens(path, proc(app: ^runik.App) {
+		runik.table(app, "rows", Row)
+		runik.route(app, "POST /pair", type_of(add_pair), add_pair)
+	}), "")
+	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from sqlite_schema"), "rows")
+}
+
+// A table that no operation writes is never changed. A field that has no column there keeps the app from
+// opening, and an index that the contract asks for and the table does not have is only told.
+@(test)
+a_table_that_is_only_read_is_not_changed :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("only_read")
+	defer remove_files(path)
+	More :: struct {
+		id:   Row_Id,
+		name: string,
+		note: Maybe(string),
+	}
+	More_Caps :: struct {
+		now:  runik.Time,
+		rows: runik.Cap(More, Row_Id, {.Read}, runik.No_Failure),
+	}
+	look(t, path, "create table rows (id integer primary key, name text not null)")
+	SCHEMA :: "select group_concat(sql, ' ; ') from sqlite_schema"
+	before := look(t, path, SCHEMA)
+	testing.expect_value(t, opens(path, proc(app: ^runik.App) {
+		list :: proc(caps: ^More_Caps) -> []More {
+			return runik.find(&caps.rows, "name", "x")
+		}
+		runik.table(app, "rows", More)
+		runik.route(app, "GET /rows", type_of(list), list)
+	}), "table rows has no column note for More.note, and no operation writes the table, so the app does not change it: add the column, or leave out the field")
+	testing.expect_value(t, opens(path, proc(app: ^runik.App) {
+		runik.table(app, "rows", Row)
+		runik.index(app, Row, "name")
+		runik.unique(app, Row, "name")
+		runik.route(app, "GET /rows", type_of(list_rows), list_rows)
+	}), "")
+	testing.expect_value(t, look(t, path, SCHEMA), before)
+}
+
+// A table that somebody made is found whatever its capitals, and one `without rowid` keeps the app from opening.
+@(test)
+tables_by_another_spelling :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("spelling")
+	defer remove_files(path)
+	look(t, path, "create table Rows (id integer primary key autoincrement, name text not null); insert into Rows values (1, 'x')")
+	nbio.ensure_thread_event_loop()
+	{
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+		testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+		testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":1,"name":"x"},{"id":2,"name":"one"}]`)
+		runik.close(&app)
+	}
+	other := file_for("spelling_other")
+	defer remove_files(other)
+	look(t, other, "create table rows (id integer primary key, name text not null) without rowid")
+	testing.expect_value(t, opens(other, rows_contract), "table rows was made `without rowid`, so SQLite gives a new row no id, and the framework cannot tell which rows a request changed: make it again without those words, and copy the rows over")
+}
+
+// Two promises of the contract never have one name, though the name of a table and a field may run into each
+// other: order and item_name, order_item and name. A plain index that is there already with exactly those
+// columns is enough.
+@(test)
+names_of_indexes :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("index_names")
+	defer remove_files(path)
+	Order :: struct {
+		id:        Row_Id,
+		item_name: string,
+		at:        i64,
+	}
+	Item_Id :: distinct runik.Id
+	Item :: struct {
+		id:   Item_Id,
+		name: string,
+	}
+	Caps :: struct {
+		now:    runik.Time,
+		orders: runik.Cap(Order, Row_Id, {.Create}, runik.No_Failure),
+		items:  runik.Cap(Item, Item_Id, {.Create}, runik.No_Failure),
+	}
+	look(t, path, "create table \"order\" (id integer primary key autoincrement, item_name text not null, at integer not null); create index their_at on \"order\" (at)")
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		put :: proc(caps: ^Caps) -> Item_Id {
+			return runik.create(&caps.items, Item{name = "same"}).id
+		}
+		runik.table(app, "order", Order)
+		runik.unique(app, Order, "item_name")
+		runik.index(app, Order, "at")
+		runik.table(app, "order_item", Item)
+		runik.unique(app, Item, "name")
+		runik.route(app, "POST /put", type_of(put), put)
+	}, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /put").status, 200)
+	testing.expect_value(t, suite.ask(&app, "POST /put").status, 500)
+	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from (select name from sqlite_schema where type = 'index' order by name)"), "runik_order.item_name_key runik_order_item.name_key their_at")
 }
 
 // An app opens only on a file of SQLite, and says what to do when it is not one.
