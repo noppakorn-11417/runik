@@ -10,6 +10,10 @@ Id :: distinct i64
 // Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
 Time :: distinct i64
 
+// Bytes are bytes that mean nothing to the framework, such as a file. In JSON they are base64. A list of small
+// numbers is []u8, and this is not one.
+Bytes :: distinct []byte
+
 // read copies one row into the memory of the turn. It takes the failure for a row that is not there, and
 // `or_return` answers with it. Without one, the second result says whether the row is there.
 read :: proc {

@@ -73,6 +73,10 @@ everything_add_three :: proc(caps: ^Everything_Add_Three_Caps, input: Everything
 	return Money(input.a + input.b) + input.number
 }
 
+everything_echo :: proc(caps: ^Everything_Echo_Caps, input: Everything_Echo_Request) -> runik.Bytes {
+	return input.data
+}
+
 everything_count_lines :: proc(caps: ^Everything_Count_Lines_Caps, input: Everything_Count_Lines_Request) -> Sum {
 	return {f64(len(input.lines))}
 }

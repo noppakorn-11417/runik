@@ -2,6 +2,7 @@
 package runik
 
 import "base:runtime"
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -131,6 +132,18 @@ more :: proc(r: ^Reader, is_first: ^bool, end: byte) -> (is_there, ok: bool) {
 
 @(private)
 read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
+	if type.id == Bytes {
+		if peek(r) != '"' {
+			return wrong(r, "wrong type")
+		}
+		text, _ := read_text(r) or_return
+		data, err := base64.decode(text, options = {.Strict})
+		if err != nil {
+			return wrong(r, "not base64")
+		}
+		(^Bytes)(out)^ = Bytes(data)
+		return true
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Union:
 		read_value(r, t.variants[0], out) or_return
@@ -550,6 +563,15 @@ put :: proc(b: ^strings.Builder, text: string) {
 
 @(private)
 write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) -> bool {
+	if type.id == Bytes {
+		bytes := (^Bytes)(data)^
+		size := base64.encoded_len(([]byte)(bytes))
+		at := room(b, size + 2)
+		at[0], at[size + 1] = '"', '"'
+		base64.encode_into_buf(at[1:size + 1], ([]byte)(bytes))
+		took(b, size + 2)
+		return true
+	}
 	if type.id == Time {
 		text := time_text((^Time)(data)^) or_return
 		fmt.sbprintf(b, `"%s"`, text)

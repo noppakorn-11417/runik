@@ -817,8 +817,8 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		return
 	}
 	t.out.status = 200
-	is_text := body_kind(type_info_of(t.route.data)) == .Text
-	if (t.route.page == nil && !is_text) || t.app.tries {
+	kind := body_kind(type_info_of(t.route.data))
+	if (t.route.page == nil && kind == .Json) || t.app.tries {
 		ok: bool
 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
@@ -832,13 +832,15 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 			return
 		}
 		t.out.page, t.out.content = strings.to_string(b), "text/html; charset=utf-8"
-	} else if is_text {
+	} else if kind == .Text {
 		ok: bool
 		if t.out.page, ok = as_text({data, t.route.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
 		t.out.content = "text/plain; charset=utf-8"
+	} else if kind == .Bytes {
+		t.out.page, t.out.content = string((^Bytes)(data)^), "application/octet-stream"
 	}
 }
 

@@ -219,7 +219,8 @@ ask :: proc(app: ^runik.App, pattern: string, input: any = nil, keep := true) ->
 	}
 	fmt.assertf(t.route != nil, "no route %s", pattern)
 	runik.play(t)
-	return {t.out.status, t.out.response, t.out.writes, t.out.fault}
+	// An answer of one value is text, and outside a store to try things in it has no JSON.
+	return {t.out.status, t.out.page if t.out.content != "" else t.out.response, t.out.writes, t.out.fault}
 }
 
 show :: proc(a: Answer) -> string {

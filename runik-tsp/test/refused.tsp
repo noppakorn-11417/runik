@@ -32,9 +32,9 @@ model Scalars {
   f: plainDate; //! the framework has no plainDate: use utcDateTime
   g: offsetDateTime; //! the framework has no offsetDateTime: use utcDateTime
   h: duration; //! the framework has no duration: use an int64 that counts seconds
-  i: bytes; //! the framework has no bytes: use string
-  j: url; //! the framework has no url: use string
+  i: url; //! the framework has no url: use string
 }
+scalar Blob extends bytes; //! bytes are always bytes
 scalar Nothing; //! say what Nothing is made of, as in: scalar Money extends int64
 scalar PersonId extends Id; //! every table has a type for its ids already, as in Note.id
 scalar Deadline extends utcDateTime; //! a time is always a utcDateTime
@@ -115,6 +115,15 @@ model NoId { //! the rows of no_ids need a field `id: Id`
 model MaybeId {
   id?: Id; //! the rows of maybe_ids need a field `id: Id`
 }
+@table("files")
+model StoredFile {
+  id: Id;
+  data: bytes; //! a table cannot keep bytes yet
+  parts: Attachment[]; //! a table cannot keep bytes yet
+}
+model Attachment {
+  data: bytes;
+}
 model Plain {
   x: int32;
 }
@@ -186,6 +195,10 @@ interface Inputs {
   @route("/f2")
   @post
   optional(@body count?: int32): void; //! a body is always there
+
+  @route("/f4")
+  @get
+  bytesInUrl(@query data: bytes): void; //! a part of the URL is one number, text, bool, enum or time
 
   @route("/f3")
   @post

@@ -163,6 +163,11 @@ op addNumbers(...Numbers): Sum;
 @post
 op addThree(@query a: int64, @query @minValue(0) b?: int64 = 1, @body number: Money): Money;
 
+/** Gives back what it was given. */
+@route("/echo")
+@post
+op echo(@body data: bytes): bytes;
+
 /** The body is one list of models. */
 @route("/lines")
 @put

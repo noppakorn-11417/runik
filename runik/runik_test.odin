@@ -148,6 +148,13 @@ divide :: proc(caps: ^None, input: Ratio) -> f64 {
 }
 
 @(private = "file")
+Raw :: struct {data: Bytes `from:"body"`}
+@(private = "file")
+echo :: proc(caps: ^None, input: Raw) -> Bytes {
+	return input.data
+}
+
+@(private = "file")
 Sized :: struct {name: string, size: Size `from:"query"`}
 @(private = "file")
 size_up :: proc(caps: ^None, input: Sized) -> Tag {
@@ -175,6 +182,7 @@ test_contract :: proc(app: ^App) {
 	route(app, "POST /again", type_of(say_again), say_again)
 	route(app, "GET /when", type_of(when_now), when_now)
 	route(app, "GET /divide", type_of(divide), divide)
+	route(app, "POST /echo", type_of(echo), echo)
 }
 
 @(private = "file")
@@ -315,6 +323,37 @@ an_answer_of_one_value_is_text :: proc(t: ^testing.T) {
 	text, _ := time_text(out.now)
 	testing.expect_value(t, out.page, text)
 	testing.expect_value(t, out.response, "") // only a store to try things in needs the JSON
+}
+
+@(test)
+bytes_go_as_they_are_and_are_base64_in_json :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+
+	for body in ([]string{"a\x00\xff\r\n b", "", " 20\n"}) {
+		out, _ := call(&app, "POST", "/echo", body)
+		testing.expect_value(t, out.status, 200)
+		testing.expect_value(t, out.page, body)
+		testing.expect_value(t, out.content, "application/octet-stream")
+	}
+	big := strings.repeat("ไข่\x00", 10_000)
+	out, _ := call(&app, "POST", "/echo", big)
+	testing.expect_value(t, out.page, big)
+
+	text, ok := to_json(Bytes{0, 0xff, 'a'})
+	testing.expect_value(t, ok, true)
+	testing.expect_value(t, text, `"AP9h"`)
+	value, problem := from_json(`"AP9h"`, type_info_of(Bytes))
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, string((^Bytes)(value)^), "\x00\xffa")
+	for wrong in ([]string{`"AP9"`, `"AP9h="`, `"A P9h"`, `"AP*h"`, `[0,255,97]`}) {
+		_, problem = from_json(wrong, type_info_of(Bytes))
+		testing.expect(t, problem != "", wrong)
+	}
+	text, _ = to_json(Bytes{})
+	testing.expect_value(t, text, `""`)
 }
 
 @(test)

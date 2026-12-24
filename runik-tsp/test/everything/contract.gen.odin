@@ -122,6 +122,16 @@ Everything_Add_Three_Request :: struct {
 	number: Money `from:"body"`,
 }
 
+// POST /echo
+// Gives back what it was given.
+Everything_Echo :: #type proc(caps: ^Everything_Echo_Caps, input: Everything_Echo_Request) -> runik.Bytes
+Everything_Echo_Caps :: struct {
+	now: runik.Time,
+}
+Everything_Echo_Request :: struct {
+	data: runik.Bytes `from:"body"`,
+}
+
 // PUT /lines
 // The body is one list of models.
 Everything_Count_Lines :: #type proc(caps: ^Everything_Count_Lines_Caps, input: Everything_Count_Lines_Request) -> Sum
@@ -261,6 +271,7 @@ contract :: proc(app: ^runik.App) {
 	runik.unique(app, Customer, "code")
 	runik.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
 	runik.route(app, "POST /add", Everything_Add_Three, everything_add_three)
+	runik.route(app, "POST /echo", Everything_Echo, everything_echo)
 	runik.route(app, "PUT /lines", Everything_Count_Lines, everything_count_lines)
 	runik.route(app, "GET /ping", Admin_Ping, admin_ping)
 	runik.route(app, "POST /orders", Orders_Create, orders_create)

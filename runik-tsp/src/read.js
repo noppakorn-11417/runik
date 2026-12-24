@@ -34,6 +34,7 @@ const SCALARS = {
   float32: "f32",
   float64: "f64",
   utcDateTime: "runik.Time",
+  bytes: "runik.Bytes",
 };
 
 // What to write instead of a scalar that has no exact counterpart.
@@ -49,7 +50,6 @@ const INSTEAD = {
   plainDate: "utcDateTime",
   plainTime: "an int32 that counts minutes",
   duration: "an int64 that counts seconds",
-  bytes: "string",
   url: "string",
 };
 
@@ -278,6 +278,7 @@ export function readContract(program, lib) {
     if (!base) refuse(type, `say what ${type.name} is made of, as in: scalar Money extends int64`);
     else if (isId(base)) contradict(type, "every table has a type for its ids already, as in Note.id");
     else if (base.name === "utcDateTime") refuse(type, "a time is always a utcDateTime");
+    else if (base.name === "bytes") refuse(type, "bytes are always bytes");
     else contract.scalars.push({ name, docs: docs(type), type: odinType(base, type) });
   }
 
@@ -324,6 +325,9 @@ export function readContract(program, lib) {
     if (!id || id.optional || !isId(id.type)) {
       contradict(id ?? type, `the rows of ${table} need a field \`id: Id\``);
     }
+    for (const property of type.properties.values()) {
+      if (holdsBytes(property.type)) refuse(property, "a table cannot keep bytes yet");
+    }
     tables.set(type, table);
   }
   const inOrder = [...models.keys()].filter((type) => tables.has(type));
@@ -349,6 +353,15 @@ export function readContract(program, lib) {
     contract.operations.push(operation);
   }
   return contract;
+
+  // Whether bytes are in a type, also inside a list or a model.
+  function holdsBytes(type, seen = new Set()) {
+    if (type.kind === "Scalar") return type.name === "bytes" && type.namespace?.name === "TypeSpec";
+    if (type.kind !== "Model" || seen.has(type)) return false;
+    seen.add(type);
+    if (isArrayModelType(type)) return holdsBytes(type.indexer.value, seen);
+    return [...type.properties.values()].some((property) => holdsBytes(property.type, seen));
+  }
 
   // What the contract promises about the fields of a table, in the names that the fields have in Odin.
   function readPromises(type) {
@@ -448,7 +461,9 @@ export function readContract(program, lib) {
       fields.push(field);
     };
     const needsScalar = (property) => {
-      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind)) refuse(property, "a part of the URL is one number, text, bool, enum or time");
+      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || holdsBytes(property.type)) {
+        refuse(property, "a part of the URL is one number, text, bool, enum or time");
+      }
     };
 
     for (const property of http.operation.parameters.properties.values()) {

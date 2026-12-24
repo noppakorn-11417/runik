@@ -118,10 +118,12 @@ read_whole_body :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, inpu
 	given[i] = true
 	append(&reader.path, json_name(fields, i))
 	kind := body_kind(type)
-	if body == "" && !(kind == .Text && is_text(type)) {
+	if body == "" && kind != .Bytes && !(kind == .Text && is_text(type)) {
 		return wrong(reader, "missing")
 	}
 	switch kind {
+	case .Bytes:
+		(^Bytes)(out)^ = Bytes(transmute([]byte)body)
 	case .Text:
 		read_url_text(reader, body, type, out) or_return
 	case .Json:
@@ -143,12 +145,16 @@ read_whole_body :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, inpu
 Body :: enum {
 	Json,
 	Text, // text/plain, as in a URL: 55, true, 2026-12-23T09:00:02.000Z
+	Bytes, // application/octet-stream, as they are
 }
 
 @(private)
 body_kind :: proc(type: ^runtime.Type_Info) -> Body {
-	if type.id == Time {
+	switch type.id {
+	case Time:
 		return .Text
+	case Bytes:
+		return .Bytes
 	}
 	#partial switch _ in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String, ^runtime.Type_Info_Integer, ^runtime.Type_Info_Float, ^runtime.Type_Info_Boolean:
