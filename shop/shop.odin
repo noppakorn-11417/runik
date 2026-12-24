@@ -15,15 +15,19 @@ orders_read :: proc(caps: ^Orders_Read_Caps, input: Orders_Read_Request) -> (Ord
 
 orders_create :: proc(caps: ^Orders_Create_Caps, input: Orders_Create_Request) -> (order: Order, err: Orders_Create_Error) {
 	runik.exists(&caps.customers, input.customer, Not_Found{"no such customer"}) or_return
+	lines := runik.query(&caps.sql, #load("queries/prices.sql", string), Line, input.lines)
+	if len(lines) != len(input.lines) {
+		return {}, Not_Found{"no such item"}
+	}
 	total: i64
-	for line in input.lines {
+	for line in lines {
 		total += line.count * line.price
 	}
 	order = {
 		customer = input.customer,
 		total    = total,
 		placed   = caps.now,
-		lines    = input.lines,
+		lines    = lines,
 	}
 	return runik.create(&caps.orders, order), nil
 }
@@ -44,6 +48,7 @@ orders_pay :: proc(caps: ^Orders_Pay_Caps, input: Orders_Pay_Request) -> (order:
 		return {}, Not_In_Stock{"the stock does not have every item of this order"}
 	}
 	order.state = .paid
+	order.paid = caps.now
 	runik.update(&caps.orders, order)
 	return
 }
@@ -60,6 +65,12 @@ orders_comments :: proc(caps: ^Orders_Comments_Caps, input: Orders_Comments_Requ
 
 orders_comment :: proc(caps: ^Orders_Comment_Caps, input: Orders_Comment_Request) -> (comment: Comment, err: Orders_Comment_Error) {
 	runik.exists(&caps.orders, input.id, Not_Found{"no such order"}) or_return
+	if parent, is_answer := input.parent.?; is_answer {
+		above, _ := runik.read(&caps.comments, parent) // one that is not there is on no order
+		if above.order != input.id {
+			return {}, Not_Found{"no such comment on this order"}
+		}
+	}
 	comment = {
 		order   = input.id,
 		parent  = input.parent,
@@ -90,6 +101,6 @@ customers_search :: proc(caps: ^Customers_Search_Caps, input: Customers_Search_R
 }
 
 stocks_add :: proc(caps: ^Stocks_Add_Caps, input: Stocks_Add_Request) -> (stock: Stock) {
-	stock, _ = runik.query_one(&caps.sql, #load("queries/add_to_stock.sql", string), Stock, nil, input.item, input.count)
+	stock, _ = runik.query_one(&caps.sql, #load("queries/add_to_stock.sql", string), Stock, nil, input.item, input.count, input.price)
 	return
 }

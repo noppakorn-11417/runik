@@ -20,10 +20,17 @@ Order_Sort :: enum {
 	customer,
 }
 
-Line :: struct {
+// What a client wants. What it costs is up to the shop.
+Wanted :: struct {
 	item:  string,
 	count: i64 `rule:"min=1 max=1000000"`,
-	price: i64 `rule:"min=0 max=1000000000"`,
+}
+
+// The price is what one of the item cost when the order was placed.
+Line :: struct {
+	item:  string,
+	count: i64,
+	price: i64,
 }
 
 Customer :: struct {
@@ -37,6 +44,7 @@ Order :: struct {
 	state:    Order_State,
 	total:    i64,
 	placed:   runik.Time,
+	paid:     Maybe(runik.Time),
 	lines:    []Line,
 }
 
@@ -49,9 +57,10 @@ Comment :: struct {
 }
 
 Stock :: struct {
-	id:   Stock_Id,
-	item: string,
-	left: i64,
+	id:    Stock_Id,
+	item:  string,
+	left:  i64,
+	price: i64,
 }
 
 // An order with the name of its customer.
@@ -123,16 +132,18 @@ Orders_Read_Request :: struct {
 Orders_Read_Error :: union {Not_Found}
 
 // POST /orders
+// Places an order, at the prices of this moment.
 Orders_Create :: #type proc(caps: ^Orders_Create_Caps, input: Orders_Create_Request) -> (Order, Orders_Create_Error)
 Orders_Create_Caps :: struct {
 	now:       runik.Time,
 	customers: runik.Cap(Customer, Customer_Id, {.Read}, Orders_Create_Error),
 	orders:    runik.Cap(Order, Order_Id, {.Create}, Orders_Create_Error),
+	stock:     runik.Cap(Stock, Stock_Id, {.Read}, Orders_Create_Error),
 	sql:       runik.Sql({.Read, .Create}, Orders_Create_Error),
 }
 Orders_Create_Request :: struct {
 	customer: Customer_Id,
-	lines:    []Line `rule:"min=1 max=50"`,
+	lines:    []Wanted `rule:"min=1 max=50"`,
 }
 Orders_Create_Error :: union {Not_Found}
 
@@ -171,11 +182,12 @@ Orders_Comments_Request :: struct {
 }
 
 // POST /orders/:id/comments
+// A comment on an order. With a parent it answers another comment on the same order.
 Orders_Comment :: #type proc(caps: ^Orders_Comment_Caps, input: Orders_Comment_Request) -> (Comment, Orders_Comment_Error)
 Orders_Comment_Caps :: struct {
 	now:      runik.Time,
 	orders:   runik.Cap(Order, Order_Id, {.Read}, Orders_Comment_Error),
-	comments: runik.Cap(Comment, Comment_Id, {.Create}, Orders_Comment_Error),
+	comments: runik.Cap(Comment, Comment_Id, {.Read, .Create}, Orders_Comment_Error),
 	sql:      runik.Sql({.Read, .Create}, Orders_Comment_Error),
 }
 Orders_Comment_Request :: struct {
@@ -239,8 +251,8 @@ Customers_Search_Request :: struct {
 	q: string `rule:"min=1"`,
 }
 
-// PUT /stock/:item
-// Adds to the stock of an item, also when it is new.
+// POST /stock/:item
+// Adds to the stock of an item and says what one of it costs from now on. The item may be new.
 Stocks_Add :: #type proc(caps: ^Stocks_Add_Caps, input: Stocks_Add_Request) -> Stock
 Stocks_Add_Caps :: struct {
 	now:   runik.Time,
@@ -250,6 +262,7 @@ Stocks_Add_Caps :: struct {
 Stocks_Add_Request :: struct {
 	item:  string,
 	count: i64 `rule:"min=0 max=1000000"`,
+	price: i64 `rule:"min=0 max=1000000000"`,
 }
 
 contract :: proc(app: ^runik.App) {
@@ -274,7 +287,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /customers", Customers_Create, customers_create)
 	runik.route(app, "GET /customers/:id/ledger", Customers_Ledger, customers_ledger)
 	runik.route(app, "GET /customers/search", Customers_Search, customers_search)
-	runik.route(app, "PUT /stock/:item", Stocks_Add, stocks_add)
+	runik.route(app, "POST /stock/:item", Stocks_Add, stocks_add)
 	runik.queries(app, #load_directory("queries"))
 }
 

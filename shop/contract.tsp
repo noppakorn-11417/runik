@@ -15,7 +15,11 @@ model NotInStock is Failure<409, "not_in_stock">;
 enum OrderState { open, paid, sent }
 enum OrderSort { newest, biggest, customer }
 
-model Line { item: string; @minValue(1) @maxValue(1000000) count: int64; @minValue(0) @maxValue(1000000000) price: int64; }
+/** What a client wants. What it costs is up to the shop. */
+model Wanted { item: string; @minValue(1) @maxValue(1000000) count: int64; }
+
+/** The price is what one of the item cost when the order was placed. */
+model Line { item: string; count: int64; price: int64; }
 
 @table("customers")
 model Customer { id: Id; name: string; }
@@ -23,13 +27,13 @@ model Customer { id: Id; name: string; }
 @table("orders")
 @index("customer", "placed")
 @index("state", "placed")
-model Order { id: Id; customer: Customer.id; state: OrderState; total: int64; @index placed: utcDateTime; lines: Line[]; }
+model Order { id: Id; customer: Customer.id; state: OrderState; total: int64; @index placed: utcDateTime; paid?: utcDateTime; lines: Line[]; }
 
 @table("comments")
 model Comment { id: Id; @index order: Order.id; parent?: Comment.id; text: string; written: utcDateTime; }
 
 @table("stock")
-model Stock { id: Id; @unique item: string; left: int64; }
+model Stock { id: Id; @unique item: string; left: int64; price: int64; }
 
 /** An order with the name of its customer. */
 model OrderView { id: Order.id; customer: string; state: OrderState; total: int64; placed: utcDateTime; }
@@ -47,8 +51,9 @@ interface Orders {
   @get @reads(Order, Customer)
   read(@path id: Order.id): OrderView | NotFound;
 
-  @post @reads(Customer) @creates(Order)
-  create(customer: Customer.id, @minItems(1) @maxItems(50) lines: Line[]): Order | NotFound;
+  /** Places an order, at the prices of this moment. */
+  @post @reads(Customer, Stock) @creates(Order)
+  create(customer: Customer.id, @minItems(1) @maxItems(50) lines: Wanted[]): Order | NotFound;
 
   /** Pays an open order and takes what it needs from the stock, which has to have all of it. */
   @post @route("/{id}/pay") @reads(Order, Stock) @updates(Order, Stock)
@@ -61,7 +66,8 @@ interface Orders {
   @get @route("/{id}/comments") @reads(Comment)
   comments(@path id: Order.id): Remark[];
 
-  @post @route("/{id}/comments") @reads(Order) @creates(Comment)
+  /** A comment on an order. With a parent it answers another comment on the same order. */
+  @post @route("/{id}/comments") @reads(Order, Comment) @creates(Comment)
   comment(@path id: Order.id, parent?: Comment.id, @minLength(1) text: string): Comment | NotFound;
 }
 
@@ -90,7 +96,7 @@ interface Customers {
 
 @route("/stock")
 interface Stocks {
-  /** Adds to the stock of an item, also when it is new. */
-  @put @route("/{item}") @reads(Stock) @creates(Stock) @updates(Stock)
-  add(@path item: string, @minValue(0) @maxValue(1000000) count: int64): Stock;
+  /** Adds to the stock of an item and says what one of it costs from now on. The item may be new. */
+  @post @route("/{item}") @reads(Stock) @creates(Stock) @updates(Stock)
+  add(@path item: string, @minValue(0) @maxValue(1000000) count: int64, @minValue(0) @maxValue(1000000000) price: int64): Stock;
 }

@@ -1,6 +1,6 @@
-add_to_stock.sql    PUT /stock/:item, in stocks_add
-    $1 is input.item, $2 is input.count
-    reads stock (all columns), adds to stock (item, left), changes stock (left)
+add_to_stock.sql    POST /stock/:item, in stocks_add
+    $1 is input.item, $2 is input.count, $3 is input.price
+    reads stock (all columns), adds to stock (item, left, price), changes stock (left, price)
 
 items.sql    GET /reports/items, in reports_items
     $1 is input.from
@@ -20,6 +20,10 @@ orders.sql    GET /orders, in orders_list
     reads customers (all columns), orders (customer, id, placed, state, total)
     goes through all of orders
 
+prices.sql    POST /orders, in orders_create
+    $1 is input.lines
+    reads stock (item, price)
+
 search.sql    GET /customers/search, in customers_search
     $1 is input.q
     reads customers (all columns)
@@ -27,7 +31,7 @@ search.sql    GET /customers/search, in customers_search
 
 send.sql    POST /orders/send, in orders_send
     $1 is caps.now - DAY (DAY :: 24 * 60 * 60 * 1_000_000)
-    reads orders (id, placed, state), changes orders (state)
+    reads orders (id, paid, state), changes orders (state)
 
 states.sql    GET /reports/states, in reports_states
     reads orders (state, total)

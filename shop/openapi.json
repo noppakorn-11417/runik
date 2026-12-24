@@ -92,6 +92,7 @@
       },
       "post": {
         "operationId": "Orders_create",
+        "description": "Places an order, at the prices of this moment.",
         "parameters": [],
         "responses": {
           "200": {
@@ -138,7 +139,7 @@
                   "lines": {
                     "type": "array",
                     "items": {
-                      "$ref": "#/components/schemas/Line"
+                      "$ref": "#/components/schemas/Wanted"
                     },
                     "minItems": 1,
                     "maxItems": 50
@@ -332,6 +333,7 @@
       },
       "post": {
         "operationId": "Orders_comment",
+        "description": "A comment on an order. With a parent it answers another comment on the same order.",
         "parameters": [
           {
             "name": "id",
@@ -599,9 +601,9 @@
       }
     },
     "/stock/{item}": {
-      "put": {
+      "post": {
         "operationId": "Stocks_add",
-        "description": "Adds to the stock of an item, also when it is new.",
+        "description": "Adds to the stock of an item and says what one of it costs from now on. The item may be new.",
         "parameters": [
           {
             "name": "item",
@@ -646,10 +648,17 @@
                     "format": "int64",
                     "minimum": 0,
                     "maximum": 1000000
+                  },
+                  "price": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "maximum": 1000000000
                   }
                 },
                 "required": [
-                  "count"
+                  "count",
+                  "price"
                 ],
                 "unevaluatedProperties": {
                   "not": {}
@@ -753,20 +762,17 @@
           },
           "count": {
             "type": "integer",
-            "format": "int64",
-            "minimum": 1,
-            "maximum": 1000000
+            "format": "int64"
           },
           "price": {
             "type": "integer",
-            "format": "int64",
-            "minimum": 0,
-            "maximum": 1000000000
+            "format": "int64"
           }
         },
         "unevaluatedProperties": {
           "not": {}
-        }
+        },
+        "description": "The price is what one of the item cost when the order was placed."
       },
       "Order": {
         "type": "object",
@@ -796,6 +802,10 @@
             "type": "string",
             "format": "date-time"
           },
+          "paid": {
+            "type": "string",
+            "format": "date-time"
+          },
           "lines": {
             "type": "array",
             "items": {
@@ -806,6 +816,28 @@
         "unevaluatedProperties": {
           "not": {}
         }
+      },
+      "Wanted": {
+        "type": "object",
+        "required": [
+          "item",
+          "count"
+        ],
+        "properties": {
+          "item": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 1000000
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "What a client wants. What it costs is up to the shop."
       },
       "NotOpen": {
         "type": "object",
@@ -1006,7 +1038,8 @@
         "required": [
           "id",
           "item",
-          "left"
+          "left",
+          "price"
         ],
         "properties": {
           "id": {
@@ -1016,6 +1049,10 @@
             "type": "string"
           },
           "left": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "price": {
             "type": "integer",
             "format": "int64"
           }

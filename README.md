@@ -248,7 +248,7 @@ Every value is escaped. Where that would not be enough, such as in a script, the
 | | |
 |---|---|
 | [`notes/`](notes) | A small app that uses each word of the framework |
-| [`shop/`](shop) | Ten harder queries: joins, sums, a tree of comments, taking from a stock |
+| [`shop/`](shop) | Eleven harder queries: joins, sums, a tree of comments, prices and a stock |
 | [`arena/`](arena) | Pages, and tables that somebody else made |
 | [`hello/`](hello) | An app without a database |
 
