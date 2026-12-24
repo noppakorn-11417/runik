@@ -57,10 +57,13 @@ import "core:unicode/utf8"
 // query inside another lies between the two of the outer one. `levels` counts them like brackets, so that a
 // column is matched with the order of its own query: `opener` is the piece where the query of a piece began.
 // A name in a query cannot make up one of the two words, because Postgres writes a space in a name as `\ `.
+//
+// Postgres before 18 counts a way that is turned off as very costly, so it would compile each statement of the
+// reader to machine code: seconds for each query. jit is off for that.
 @(private = "file")
 READER :: `
 create or replace function pg_temp.runik_check(as_roles name[], who text) returns table (of_role int, kind text, said text, word text)
-language plpgsql set plan_cache_mode = force_generic_plan set enable_seqscan = off set enable_hashjoin = off set enable_mergejoin = off as $reader$
+language plpgsql set plan_cache_mode = force_generic_plan set enable_seqscan = off set enable_hashjoin = off set enable_mergejoin = off set jit = off as $reader$
 #variable_conflict use_column
 declare q record; denied text[] := array_fill(null::text, array[cardinality(as_roles)]);
   tables oid[] := array[<tables>]::text[]::regclass[]::oid[]; models text[] := array[<models>]::text[];
