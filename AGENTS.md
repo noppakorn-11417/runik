@@ -128,6 +128,8 @@ order.sql: `join` is `left join`
     Every order has its customer: orders_create looks for it, and no operation deletes a customer.
 ```
 
+It also names every block that no story goes into, such as "no story goes into `case "all":`", also when nothing in it could be made wrong. Write a request that goes there.
+
 When a story disagrees with your handler, find out which of them is wrong. Do not change a story that was there before to make it agree.
 
 ## What the lint allows

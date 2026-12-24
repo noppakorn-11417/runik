@@ -275,8 +275,12 @@ statement :: proc(c: ^Copy, node: ^ast.Stmt) {
 
 	#partial switch n in node.derived {
 	case ^ast.Block_Stmt:
+		before := len(c.mistakes)
 		for inner in n.stmts {
 			statement(c, inner)
+		}
+		if len(c.mistakes) == before {
+			stop_in_block(c, n)
 		}
 	case ^ast.Expr_Stmt:
 		leave_out(c, node)
@@ -341,11 +345,49 @@ statement :: proc(c: ^Copy, node: ^ast.Stmt) {
 			statement(c, clause)
 		}
 	case ^ast.Type_Switch_Stmt:
-		statement(c, n.body)
+		for clause in n.body.derived.(^ast.Block_Stmt).stmts {
+			statement(c, clause)
+		}
 	case ^ast.Case_Clause:
+		before := len(c.mistakes)
 		for inner in n.body {
 			statement(c, inner)
 		}
+		if len(c.mistakes) == before {
+			head := strings.join(strings.fields(c.source[n.case_pos.offset:n.terminator.pos.offset + 1]), " ")
+			if call, is_wanted := add(c, node, "no story goes into `%s`", head); is_wanted {
+				append(&c.inserts, Insert{n.terminator.pos.offset + 1, 0, stop(call)})
+			}
+		}
+	}
+}
+
+// A block with nothing in it to make wrong gets a mistake that stops the program where it begins. Every story
+// that gets there notices that one, so what is left to say is that no story gets there. The copy keeps its lines.
+stop :: proc(call: string) -> string {
+	return fmt.aprintf(` if %s {{ panic("a mistake") }};`, call)
+}
+
+stop_in_block :: proc(c: ^Copy, block: ^ast.Block_Stmt) {
+	// `if x do y` has no braces, so it gets them: `if x { if mistake(n) { panic() }; if true do y }`.
+	at := block.open.offset + 1
+	if block.uses_do {
+		at = strings.last_index(c.source[:block.pos.offset], "do")
+	}
+	line_start := strings.last_index_byte(c.source[:at], '\n') + 1
+	head := strings.trim_space(c.source[line_start:at + 2 if block.uses_do else at])
+	if name, is_procedure, _ := strings.partition(head, " :: proc"); is_procedure != "" {
+		head = fmt.aprintf("%s :: proc", name) // its parameters say nothing here
+	}
+	call, is_wanted := add(c, block, "no story goes into `%s`", head)
+	if !is_wanted {
+		return
+	}
+	if block.uses_do {
+		depth := 1 + len(c.inserts)
+		append(&c.inserts, Insert{at, depth, fmt.aprintf("{{%s if true ", stop(call))}, Insert{block.end.offset, -depth, " }"})
+	} else {
+		append(&c.inserts, Insert{at, 0, stop(call)})
 	}
 }
 

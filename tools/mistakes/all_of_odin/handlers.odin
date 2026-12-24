@@ -90,6 +90,27 @@ number_in :: proc(text: string) -> (value: int, ok: bool) {
 	return value * 10, value > -5
 }
 
+// The body after `do` and the clauses of a type switch have nothing in them to make wrong. A story has to go there.
+Parsed :: union {
+	int,
+	string,
+}
+
+parsed_of :: proc(text: string) -> Parsed {
+	if value, ok := number_in(text); ok do return value
+	return text
+}
+
+value_of :: proc(parsed: Parsed, otherwise: int) -> int {
+	switch value in parsed {
+	case int:
+		return value
+	case string:
+		return otherwise
+	}
+	return otherwise
+}
+
 numbers :: proc(caps: ^Numbers_Caps, input: Numbers_Request) -> (answer: Numbers_Answer) {
 	answer.small = input.small
 	if input.size >= 0 && 3 > input.small {
@@ -106,7 +127,7 @@ numbers :: proc(caps: ^Numbers_Caps, input: Numbers_Request) -> (answer: Numbers
 
 	parsed: [dynamic]int
 	for text in input.texts {
-		append(&parsed, number_in(text) or_else 7)
+		append(&parsed, value_of(parsed_of(text), 7))
 	}
 	doubled :: proc(value: int) -> int {
 		return value * 2 if value < -STEP else value

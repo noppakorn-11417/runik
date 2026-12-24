@@ -689,6 +689,9 @@ compare_with_reasons :: proc(mistakes: []Mistake, refused: []string, path: strin
 		}
 		if !is_known && m.is_reached {
 			append(&problems, Problem{m.file, m.line, fmt.aprintf("no story notices when %s", m.what)})
+		} else if !is_known && strings.has_prefix(m.what, "no story goes into ") {
+			// The mistake stops the program there, which every story that gets there notices.
+			append(&problems, Problem{m.file, m.line, fmt.aprintf("%s: write one that does", m.what)})
 		} else if !is_known && (len(problems) == 0 || problems[len(problems) - 1].line != m.line) {
 			append(&problems, Problem{m.file, m.line, fmt.aprintf("no story gets here, so none notices when %s", m.what)})
 		}
