@@ -830,6 +830,69 @@ another_address :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, {record = "record.tsv", address = "0.0.0.0"}), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
 }
 
+// With --https the same threads answer HTTPS on a second port, with the same handlers. The certificate is made
+// here by the openssl command, and so is the client.
+@(test)
+https_next_to_http :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+		https:   Https,
+	}
+	@(static) running: Running
+	context.allocator = context.temp_allocator
+	dir, err := os.make_directory_temp("", "runik-https-*", context.allocator)
+	testing.expect_value(t, err, nil)
+	defer os.remove_all(dir)
+	running.https = {0, fmt.aprintf("%s/server.crt", dir), fmt.aprintf("%s/server.key", dir)}
+	state, _, stderr, made := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", running.https.key, "-out", running.https.certificate}}, context.allocator)
+	if !testing.expectf(t, made == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", made, stderr) {
+		return
+	}
+	expect_open(t, &running.app)
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		}, running.https)
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+
+	port := running.server.tls_endpoint.port
+	testing.expect(t, port != 0 && port != running.server.endpoint.port, "there is no second port")
+	request := `printf 'GET /search/fixed HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | openssl s_client -quiet -connect 127.0.0.1:%d 2>/dev/null`
+	_, stdout, _, _ := os.process_exec({command = {"sh", "-c", fmt.aprintf(request, port)}}, context.allocator)
+	testing.expectf(t, strings.has_prefix(string(stdout), "HTTP/1.1 200"), "over HTTPS it answers %q", stdout)
+
+	// A new pair in the files, written as a person does: the next handshakes get it, without a restart.
+	renew := fmt.aprintf(`openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=renewed -keyout %[0]s/new.key -out %[0]s/new.crt 2>/dev/null && mv %[0]s/new.crt %[0]s/server.crt && mv %[0]s/new.key %[0]s/server.key`, dir)
+	_, _, _, _ = os.process_exec({command = {"sh", "-c", renew}}, context.allocator)
+	subject := ""
+	for _ in 0 ..< 100 {
+		ask := fmt.aprintf("openssl s_client -connect 127.0.0.1:%d </dev/null 2>/dev/null | openssl x509 -noout -subject", port)
+		_, said, _, _ := os.process_exec({command = {"sh", "-c", ask}}, context.allocator)
+		if subject = strings.trim_space(string(said)); strings.contains(subject, "renewed") {
+			break
+		}
+		time.sleep(100 * time.Millisecond)
+	}
+	testing.expectf(t, strings.contains(subject, "renewed"), "the new certificate is not taken over: %q", subject)
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+
+	testing.expect_value(t, serve_command(test_contract, {https = "8443"}), "--https needs --certificate <file> and --key <file>: a certificate with its chain, and its key, both PEM files")
+	testing.expect_value(t, serve_command(test_contract, {https = "8443", certificate = "server.crt"}), "--https needs --key <file> as well: the key of the certificate, as a PEM file")
+	testing.expect_value(t, serve_command(test_contract, {https = "8443", key = "server.key"}), "--https needs --certificate <file> as well: the certificate of the key, with its chain, as a PEM file")
+	testing.expect_value(t, serve_command(test_contract, {certificate = "server.crt", key = "server.key"}), "--certificate and --key are for --https <port>, which is missing")
+	testing.expect_value(t, serve_command(test_contract, {https = "8080", certificate = "server.crt", key = "server.key"}), "HTTP and HTTPS cannot both be on port 8080")
+	testing.expect_value(t, serve_command(test_contract, {https = "four", certificate = "server.crt", key = "server.key"}), `"four" is not a port`)
+}
+
 // A file of web comes with its type and ETag, and a browser that has it hears 304. Nothing else is a file.
 @(test)
 files_of_web :: proc(t: ^testing.T) {

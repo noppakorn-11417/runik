@@ -1,0 +1,302 @@
+package https
+
+import "core:c"
+import "core:dynlib"
+import "core:fmt"
+import http "../http"
+import "core:net"
+import "core:os"
+import "core:reflect"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+
+// A server of core:http/server with plain HTTP and HTTPS, and clients of OpenSSL that are told what to offer.
+// The certificates are made for each test by the openssl command, which every machine that builds has.
+
+@(private = "file")
+Running :: struct {
+	certificate: Certificate,
+	server:      http.Server,
+	is_open:     sync.Sema,
+	dir:         string,
+}
+
+// Long enough for a handshake on a machine that is busy with other tests, or the server ends good ones too.
+@(private = "file")
+HANDSHAKE_TIMEOUT :: 2 * time.Second
+
+@(private = "file")
+hello := [?]http.Handler{proc(ctx: ^http.Ctx) {http.respond_plain(ctx, "hello")}}
+
+// start serves "hello" on an ephemeral port, and HTTPS on another, until stop.
+@(private = "file")
+start :: proc(t: ^testing.T, r: ^Running) -> bool {
+	dir, err := os.make_directory_temp("", "runik-https-*", context.allocator)
+	if !testing.expectf(t, err == nil, "no folder for the certificates: %v", err) {
+		return false
+	}
+	r.dir = dir
+	if !make_pair(t, r.dir, "first") {
+		return false
+	}
+	problem := open(&r.certificate, fmt.tprintf("%s/server.crt", r.dir), fmt.tprintf("%s/server.key", r.dir))
+	if !testing.expect_value(t, problem, "") {
+		return false
+	}
+	r.server = http.server_make({
+		port                  = http.OS_ASSIGNED_PORT,
+		tls                   = r.certificate.provider,
+		tls_port              = http.OS_ASSIGNED_PORT,
+		tls_handshake_timeout = HANDSHAKE_TIMEOUT,
+		thread_count          = 2,
+		handlers              = hello[:],
+	})
+	thread.create_and_start_with_poly_data(r, proc(r: ^Running) {
+		fmt.assertf(http.listen(&r.server) == nil, "cannot listen")
+		watch(&r.certificate)
+		sync.post(&r.is_open)
+		fmt.assertf(http.serve(&r.server) == nil, "cannot serve")
+		stop_watching(&r.certificate)
+		http.server_destroy(&r.server)
+		sync.post(&r.is_open)
+	}, self_cleanup = true)
+	sync.wait(&r.is_open)
+	return true
+}
+
+@(private = "file")
+stop :: proc(r: ^Running) {
+	http.shutdown(&r.server)
+	sync.wait(&r.is_open)
+	close(&r.certificate)
+	os.remove_all(r.dir)
+	delete(r.dir)
+}
+
+// make_pair writes a new certificate and key as server.crt and server.key, in two steps as a person does.
+@(private = "file")
+make_pair :: proc(t: ^testing.T, dir, name: string, between: proc() = nil) -> bool {
+	state, stdout, stderr, err := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", fmt.tprintf("/CN=%s", name), "-keyout", fmt.tprintf("%s/new.key", dir), "-out", fmt.tprintf("%s/new.crt", dir)}}, context.temp_allocator)
+	if !testing.expectf(t, err == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s%s", err, stdout, stderr) {
+		return false
+	}
+	os.rename(fmt.tprintf("%s/new.crt", dir), fmt.tprintf("%s/server.crt", dir))
+	if between != nil {
+		between()
+	}
+	os.rename(fmt.tprintf("%s/new.key", dir), fmt.tprintf("%s/server.key", dir))
+	return true
+}
+
+// The part of libssl that a client needs, from the library that the server loaded.
+@(private = "file")
+Client_Ssl :: struct {
+	TLS_client_method:          proc "c" () -> rawptr,
+	SSL_CTX_new:                proc "c" (method: rawptr) -> rawptr,
+	SSL_CTX_free:               proc "c" (ctx: rawptr),
+	SSL_CTX_ctrl:               proc "c" (ctx: rawptr, cmd: c.int, larg: c.long, parg: rawptr) -> c.long,
+	SSL_CTX_set_security_level: proc "c" (ctx: rawptr, level: c.int),
+	SSL_new:                    proc "c" (ctx: rawptr) -> rawptr,
+	SSL_free:                   proc "c" (s: rawptr),
+	SSL_set_fd:                 proc "c" (s: rawptr, fd: c.int) -> c.int,
+	SSL_connect:                proc "c" (s: rawptr) -> c.int,
+	SSL_read:                   proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int,
+	SSL_write:                  proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int,
+	SSL_get_version:            proc "c" (s: rawptr) -> cstring,
+	SSL_get1_peer_certificate:  proc "c" (s: rawptr) -> rawptr,
+	X509_get_subject_name:      proc "c" (x: rawptr) -> rawptr,
+	X509_NAME_oneline:          proc "c" (name: rawptr, buf: [^]u8, size: c.int) -> cstring,
+	X509_free:                  proc "c" (x: rawptr),
+}
+
+@(private = "file")
+client_ssl :: proc() -> (lib: Client_Ssl) {
+	for field in reflect.struct_fields_zipped(Client_Ssl) {
+		address, found := dynlib.symbol_address(ssl.__handle, field.name)
+		fmt.assertf(found, "libssl has no %s", field.name)
+		(^rawptr)(uintptr(&lib) + field.offset)^ = address
+	}
+	return
+}
+
+@(private = "file")
+TLS1_1_VERSION :: 0x0302
+@(private = "file")
+SSL_CTRL_SET_MAX_PROTO_VERSION :: 124
+
+@(private = "file")
+Visit :: struct {
+	shook:   bool, // the handshake succeeded
+	version: string,
+	subject: string, // of the certificate of the server
+	answer:  string,
+}
+
+// visit connects over TLS, offering versions up to `highest` (0 for all), and asks for /.
+@(private = "file")
+visit :: proc(port: int, highest: c.long = 0) -> (v: Visit) {
+	lib := client_ssl()
+	socket, err := net.dial_tcp(net.IP4_Loopback, port)
+	fmt.assertf(err == nil, "cannot connect: %v", err)
+	defer net.close(socket)
+	net.set_option(socket, .Receive_Timeout, 20 * time.Second)
+	ctx := lib.SSL_CTX_new(lib.TLS_client_method())
+	defer lib.SSL_CTX_free(ctx)
+	if highest != 0 {
+		lib.SSL_CTX_set_security_level(ctx, 0) // so that the client offers what OpenSSL no longer does by itself
+		lib.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, highest, nil)
+		lib.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MAX_PROTO_VERSION, highest, nil)
+	}
+	s := lib.SSL_new(ctx)
+	defer lib.SSL_free(s)
+	lib.SSL_set_fd(s, c.int(socket))
+	if lib.SSL_connect(s) != 1 {
+		return
+	}
+	v.shook = true
+	v.version = strings.clone_from_cstring(lib.SSL_get_version(s), context.temp_allocator)
+	if certificate := lib.SSL_get1_peer_certificate(s); certificate != nil {
+		buf: [256]u8
+		v.subject = strings.clone_from_cstring(lib.X509_NAME_oneline(lib.X509_get_subject_name(certificate), &buf[0], len(buf)), context.temp_allocator)
+		lib.X509_free(certificate)
+	}
+	request := "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	lib.SSL_write(s, raw_data(request), c.int(len(request)))
+	answer: [dynamic]u8
+	answer.allocator = context.temp_allocator
+	for {
+		buf: [1024]u8
+		n := lib.SSL_read(s, &buf[0], len(buf))
+		if n <= 0 {
+			break
+		}
+		append(&answer, ..buf[:n])
+	}
+	v.answer = string(answer[:])
+	return
+}
+
+@(test)
+a_client_of_tls_13_gets_its_answer :: proc(t: ^testing.T) {
+	r: Running
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+	v := visit(r.server.tls_endpoint.port)
+	testing.expect(t, v.shook)
+	testing.expect_value(t, v.version, "TLSv1.3")
+	testing.expect_value(t, v.subject, "/CN=first")
+	testing.expectf(t, strings.has_prefix(v.answer, "HTTP/1.1 200") && strings.has_suffix(v.answer, "hello"), "over TLS: %q", v.answer)
+
+	// The other port is plain HTTP, with the same handlers.
+	socket, err := net.dial_tcp(net.IP4_Loopback, r.server.endpoint.port)
+	testing.expect_value(t, err, nil)
+	defer net.close(socket)
+	net.set_option(socket, .Receive_Timeout, 20 * time.Second)
+	net.send_tcp(socket, transmute([]byte)string("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+	answer: [1024]byte
+	got := 0
+	for {
+		n, recv_err := net.recv_tcp(socket, answer[got:])
+		if n == 0 || recv_err != nil {
+			break
+		}
+		got += n
+	}
+	testing.expectf(t, strings.has_prefix(string(answer[:got]), "HTTP/1.1 200") && strings.has_suffix(string(answer[:got]), "hello"), "plain: %q", answer[:got])
+}
+
+// TLS 1.2 is still taken, and 1.1 no longer, even from a client that offers nothing else.
+@(test)
+tls_11_is_refused :: proc(t: ^testing.T) {
+	r: Running
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+	v := visit(r.server.tls_endpoint.port, TLS1_2_VERSION)
+	testing.expect_value(t, v.version, "TLSv1.2")
+	testing.expectf(t, strings.has_suffix(v.answer, "hello"), "over TLS 1.2: %q", v.answer)
+	v = visit(r.server.tls_endpoint.port, TLS1_1_VERSION)
+	testing.expectf(t, !v.shook, "a client of TLS 1.1 got in, with %s", v.version)
+}
+
+// A client that starts a handshake and stops holds up nobody, and is gone when the time for it is up.
+@(test)
+a_stalled_handshake_ends :: proc(t: ^testing.T) {
+	r: Running
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+	stalled, err := net.dial_tcp(net.IP4_Loopback, r.server.tls_endpoint.port)
+	testing.expect_value(t, err, nil)
+	defer net.close(stalled)
+	net.set_option(stalled, .Receive_Timeout, 20 * time.Second)
+	net.send_tcp(stalled, []byte{0x16, 0x03, 0x01, 0x02, 0x00, 0x01}) // the beginning of a ClientHello
+	since := time.tick_now()
+
+	v := visit(r.server.tls_endpoint.port)
+	testing.expectf(t, strings.has_suffix(v.answer, "hello"), "next to the stalled one: %q", v.answer)
+
+	buf: [16]byte
+	n, _ := net.recv_tcp(stalled, buf[:])
+	waited := time.tick_since(since)
+	testing.expect_value(t, n, 0)
+	testing.expectf(t, waited >= HANDSHAKE_TIMEOUT && waited < 15 * time.Second, "the stalled handshake ended after %v", waited)
+}
+
+// A new certificate and key are taken over while the server runs. Until both are there the old pair stays.
+@(test)
+a_new_certificate_is_taken_over :: proc(t: ^testing.T) {
+	@(static) r: Running
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+	testing.expect_value(t, visit(r.server.tls_endpoint.port).subject, "/CN=first")
+	make_pair(t, r.dir, "second", proc() {
+		// A certificate without its key: the server goes on with the pair it has.
+		time.sleep(2500 * time.Millisecond)
+		v := visit(r.server.tls_endpoint.port)
+		fmt.assertf(v.subject == "/CN=first" && strings.has_suffix(v.answer, "hello"), "with half a pair: %v", v)
+	})
+	subject := ""
+	for _ in 0 ..< 100 {
+		v := visit(r.server.tls_endpoint.port)
+		subject = v.subject
+		if subject == "/CN=second" {
+			testing.expectf(t, strings.has_suffix(v.answer, "hello"), "with the new pair: %q", v.answer)
+			break
+		}
+		time.sleep(100 * time.Millisecond)
+	}
+	testing.expect_value(t, subject, "/CN=second")
+}
+
+@(test)
+open_says_what_is_wrong :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "runik-https-*", context.allocator)
+	testing.expect_value(t, err, nil)
+	defer delete(dir)
+	defer os.remove_all(dir)
+	certificate: Certificate
+	defer close(&certificate)
+	problem := open(&certificate, fmt.tprintf("%s/server.crt", dir), fmt.tprintf("%s/server.key", dir))
+	testing.expectf(t, strings.has_prefix(problem, fmt.tprintf("cannot use the key %s/server.key", dir)), "%s", problem)
+	close(&certificate)
+
+	make_pair(t, dir, "first")
+	problem = open(&certificate, fmt.tprintf("%s/none.crt", dir), fmt.tprintf("%s/server.key", dir))
+	testing.expectf(t, strings.has_prefix(problem, fmt.tprintf("cannot use the certificate %s/none.crt", dir)), "%s", problem)
+	close(&certificate)
+
+	os.rename(fmt.tprintf("%s/server.key", dir), fmt.tprintf("%s/first.key", dir))
+	make_pair(t, dir, "second")
+	problem = open(&certificate, fmt.tprintf("%s/server.crt", dir), fmt.tprintf("%s/first.key", dir))
+	testing.expect_value(t, problem, fmt.tprintf("the key %s/first.key does not belong to the certificate %s/server.crt", dir, dir))
+}

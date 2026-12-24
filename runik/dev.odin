@@ -121,16 +121,20 @@ when DEV {
 
 	// dev_listen takes the socket that the program before handed over, or listens on the port.
 	@(private)
-	dev_listen :: proc(address: net.Address, port: int) -> (socket: net.TCP_Socket, problem: string) {
+	dev_listen :: proc(server: ^http.Server, address: net.Address, port: int) -> (socket: nbio.TCP_Socket, problem: string) {
 		if handed := os.get_env(HANDED, context.temp_allocator); handed != "" {
 			fd, _ := strconv.parse_int(handed)
-			socket = net.TCP_Socket(fd)
+			socket = nbio.TCP_Socket(fd)
 			os.unset_env(HANDED)
-		} else if socket, problem = listen_on(address, port); problem != "" {
-			return
+		} else {
+			err: net.Network_Error
+			if socket, err = http.listen_tcp({address if address != nil else net.IP4_Loopback, port}); err != nil {
+				return {}, fmt.aprintf("cannot listen on port %d: %v", port, err)
+			}
 		}
 		// What this program starts, such as the compiler, must not keep the port.
 		posix.fcntl(posix.FD(socket), .SETFD, c.int(posix.FD_CLOEXEC))
+		server.endpoint, _ = net.bound_endpoint(socket)
 		dev.socket = socket
 		return
 	}

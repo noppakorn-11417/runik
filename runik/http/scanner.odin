@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:bytes"
 import "core:mem"
 import "core:nbio"
+import nbio_tls "nbio_tls"
 import "core:strings"
 import "core:time"
 
@@ -216,7 +217,7 @@ _scanner_free_all :: proc(s: ^Scanner, a: ^Arena) -> (handled: bool) {
 
 	// Never free, poison, or relocate s.buf while an nbio.recv holds a pointer into it.
 	// Reclaim all other blocks in `a` and rewind the pinned block's offset to the end of s.buf.
-	if s.c.curr_recv != nil {
+	if _receiving(s.c) {
 		return _scanner_pin_buf_block(s, a)
 	}
 
@@ -506,6 +507,11 @@ _scanner_pump :: proc(s: ^Scanner) {
 	}
 
 	s.last_recv_start = _now()
+	if t := s.c._tls; t != nil {
+		t.receiving = true
+		nbio_tls.recv(&t.conn, dst, scanner_on_tls_recv, s, timeout)
+		return
+	}
 	s.c.curr_recv = nbio.recv_poly(
 		s.c.socket,
 		{dst},
@@ -516,38 +522,66 @@ _scanner_pump :: proc(s: ^Scanner) {
 	return
 
 	scanner_on_recv :: proc(op: ^nbio.Operation, s: ^Scanner) {
-		context.temp_allocator = temp_allocator(s.c)
 		s.c.curr_recv = nil
-		if op.canceled {
-			_connection_on_recv_canceled(s.c)
-			return
-		}
+		err: nbio.TCP_Recv_Error
 		if op.recv.err != nil {
-			switch op.recv.err.(nbio.TCP_Recv_Error) {
-			case .Timeout:
-				_scanner_on_timeout(s.c)
-			case .Not_Connected, .Connection_Closed:
-				_connection_abort(s.c)
-			case .Network_Unreachable, .Insufficient_Resources, .Invalid_Argument, .Would_Block, .Interrupted, .Unknown, .None:
-				fallthrough
-			case:
-				_invalid_request(s.c, .Internal_Server_Error)
-			}
-			return
+			err = op.recv.err.(nbio.TCP_Recv_Error)
 		}
-
-		if op.recv.received == 0 {
-			_connection_abort(s.c)
-			return
-		}
-
-		dur := _since(s.last_recv_start)
-		budget_update(&s.c.req.budget, op.recv.received, dur)
-
-		s.write_head += op.recv.received
-
-		_scanner_pump(s)
+		_scanner_on_received(s, op.recv.received, err, op.canceled)
 	}
+
+	scanner_on_tls_recv :: proc(_: ^nbio_tls.Connection, n: int, err: nbio_tls.Error, s: rawptr) {
+		s := (^Scanner)(s)
+		s.c._tls.receiving = false
+		rerr: nbio.TCP_Recv_Error
+		switch e in err {
+		case nbio_tls.TLS_Error:
+			#partial switch e {
+			case .None, .Close_Notify: // A close_notify ends the stream as a FIN does.
+			case .Timeout:             rerr = .Timeout
+			case .Canceled:            _scanner_on_received(s, 0, nil, canceled = true); return
+			case:                      rerr = .Connection_Closed
+			}
+		case nbio.TCP_Recv_Error:     rerr = e
+		case nbio.TCP_Send_Error:     rerr = .Connection_Closed
+		case runtime.Allocator_Error: rerr = .Insufficient_Resources
+		}
+		_scanner_on_received(s, n, rerr, canceled = false)
+	}
+}
+
+@(private="file")
+_scanner_on_received :: proc(s: ^Scanner, received: int, err: nbio.TCP_Recv_Error, canceled: bool) {
+	context.temp_allocator = temp_allocator(s.c)
+	if canceled {
+		_connection_on_recv_canceled(s.c)
+		return
+	}
+	if err != nil {
+		switch err {
+		case .Timeout:
+			_scanner_on_timeout(s.c)
+		case .Not_Connected, .Connection_Closed:
+			_connection_abort(s.c)
+		case .Network_Unreachable, .Insufficient_Resources, .Invalid_Argument, .Would_Block, .Interrupted, .Unknown, .None:
+			fallthrough
+		case:
+			_invalid_request(s.c, .Internal_Server_Error)
+		}
+		return
+	}
+
+	if received == 0 {
+		_connection_abort(s.c)
+		return
+	}
+
+	dur := _since(s.last_recv_start)
+	budget_update(&s.c.req.budget, received, dur)
+
+	s.write_head += received
+
+	_scanner_pump(s)
 }
 
 /*
@@ -699,7 +733,7 @@ body_resume :: proc(ctx: ^Ctx) {
 	if c.scanner.is_pumping {
 		return
 	}
-	if c.res._state == .Sent || c.res._state == .Error || c.scanner.scan.callback != nil || c.curr_recv != nil {
+	if c.res._state == .Sent || c.res._state == .Error || c.scanner.scan.callback != nil || _receiving(c) {
 		return
 	}
 

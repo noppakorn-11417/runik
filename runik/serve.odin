@@ -8,20 +8,35 @@ import "core:nbio"
 import "core:net"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
+import tls "https"
+
+// Https is a second port of `serve`, with the files of its certificate.
+@(private)
+Https :: struct {
+	port:             Maybe(int),
+	certificate, key: string,
+}
 
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
 // be reached. Every request is a turn on the thread that brought it, and nothing there waits for anything.
-// Without an address it answers on 127.0.0.1.
+// Without an address it answers on 127.0.0.1. With `https` the same threads answer HTTPS on another port of
+// the same address.
 @(private)
-serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server)) -> (problem: string) {
+serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}) -> (problem: string) {
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
 	}
 	defer delete(front.waiting)
+	certificate: tls.Certificate
+	defer tls.close(&certificate) // after the server is gone
+	if _, ok := https.port.?; ok {
+		if problem = tls.open(&certificate, https.certificate, https.key); problem != "" {
+			return
+		}
+	}
 	// The threads of the server start with this context, so what core:http/server warns about comes out.
 	context.logger = {log_of_server, nil, .Debug, {}}
 	server := http.server_make({
@@ -32,21 +47,27 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		handlers             = {http.body_parser, http.handler(&front, answer)},
 		thread_initializer   = gather,
 		thread_deinitializer = write_gathered,
+		tls                  = certificate.provider,
+		tls_port             = https.port,
 	})
-	socket: net.TCP_Socket
+	socket: nbio.TCP_Socket // of ./dev, which hands it over to the next program
 	when DEV {
-		socket, problem = dev_listen(address, port) // ./dev hands it over to the next program
+		if socket, problem = dev_listen(&server, address, port); problem != "" {
+			return
+		}
 	} else {
-		socket, problem = listen_on(address, port)
+		if err := http.listen(&server); err != nil {
+			if https_port, ok := https.port.?; ok {
+				return fmt.aprintf("cannot listen on port %d and %d: %v", port, https_port, err)
+			}
+			return fmt.aprintf("cannot listen on port %d: %v", port, err)
+		}
 	}
-	if problem != "" {
-		return
-	}
-	when !DEV {
-		defer net.close(socket)
-	}
-	server.endpoint, _ = net.bound_endpoint(socket)
 	defer http.server_destroy(&server)
+	if certificate.provider.vtable != nil {
+		tls.watch(&certificate)
+	}
+	defer tls.stop_watching(&certificate) // while the event loop of this thread is there
 
 	native: ^thread.Thread
 	if app.sandbox.ready == nil {
@@ -70,32 +91,6 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		return fmt.aprintf("%v", err)
 	}
 	return ""
-}
-
-// listen_on opens a port. What a server that was just stopped has left of its connections does not keep the next one
-// from its port: that is Reuse_Address. It gets a b32, because core:net of dev-2026-12a takes a byte of a pointer for
-// the value of a bool, and that is zero in one start of sixteen.
-@(private)
-listen_on :: proc(address: net.Address, port: int) -> (socket: net.TCP_Socket, problem: string) {
-	open :: proc(endpoint: net.Endpoint) -> (socket: net.TCP_Socket, err: net.Network_Error) {
-		created := net.create_socket(net.family_from_endpoint(endpoint), .TCP) or_return
-		socket = created.(net.TCP_Socket)
-		net.set_option(socket, .Reuse_Address, b32(true)) or_return
-		net.bind(socket, endpoint) or_return
-		if posix.listen(posix.FD(socket), 1000) != .OK {
-			return socket, net.Listen_Error.Unknown
-		}
-		net.set_blocking(socket, false) or_return
-		return
-	}
-	err: net.Network_Error
-	if socket, err = open({address if address != nil else net.IP4_Loopback, port}); err != nil {
-		if socket != {} {
-			net.close(socket)
-		}
-		return {}, fmt.aprintf("cannot listen on port %d: %v", port, err)
-	}
-	return
 }
 
 @(private)

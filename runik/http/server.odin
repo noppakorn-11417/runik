@@ -1,12 +1,17 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has two changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has four changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
+//   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
+//     core:nbio/tls. That package is pull request 8947 of Odin, and nbio_tls/ holds the part of it that is used.
+//     In server.odin, scanner.odin and respond.odin.
 //   - An idle keep-alive connection waits for its next request in 512 bytes of its own (`_idle_buf`), not in a
 //     4 KiB arena block: 39% less memory for each connection that is held. In server.odin and scanner.odin.
 //   - TCP_NODELAY is set once on each listener, and accepted connections inherit it, instead of once for each
 //     connection. In server.odin.
+//   - The port is opened by `listen_tcp` of server.odin, and options are b32: see there what core:net does with a
+//     bool. Without that, one start of sixteen on Linux had no TCP_NODELAY, or found its port taken.
 package http_server
 
 import "base:intrinsics"
@@ -17,12 +22,14 @@ import "core:container/queue"
 import "core:container/xar"
 import "core:log"
 import "core:nbio"
+import nbio_tls "nbio_tls"
 import "core:net"
 import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -38,6 +45,9 @@ Server :: struct {
 	opts:            Options,
 	socket:          nbio.TCP_Socket,
 	endpoint:        Endpoint,
+	// The listener of `Options.tls_port`, when there is one.
+	tls_socket:      nbio.TCP_Socket,
+	tls_endpoint:    Endpoint,
 	threads:         []Thread,
 	serve:           sync.One_Shot_Event,
 	running_threads: sync.Wait_Group,
@@ -77,6 +87,17 @@ Options :: struct {
 	response_limits: Limits,
 	// Maximum number of request headers (and chunked trailers) accepted. Zero defaults to DEFAULT_MAX_HEADERS; negative disables the limit.
 	max_headers: int,
+
+	// Serves HTTPS through this server-side provider: on `tls_port`, or without one on `port` instead of plain
+	// HTTP. Every connection accepted there does a TLS handshake before its first request. The provider must
+	// outlive `serve`.
+	tls: nbio_tls.Provider,
+	// A second port on the same address, served by the same threads and handlers, for HTTPS next to plain HTTP
+	// on `port`. nil for none; OS_ASSIGNED_PORT (0) for an ephemeral one, on `Server.tls_endpoint`.
+	tls_port: Maybe(int),
+	// How long a TLS handshake may take before the connection is closed. Zero defaults to
+	// DEFAULT_TLS_HANDSHAKE_TIMEOUT.
+	tls_handshake_timeout: time.Duration,
 }
 
 IP4_Any      :: nbio.IP4_Any
@@ -89,6 +110,7 @@ DEFAULT_ADDRESS     :: IP4_Loopback
 DEFAULT_PORT        :: 8080
 OS_ASSIGNED_PORT    :: 0
 DEFAULT_MAX_HEADERS :: 128
+DEFAULT_TLS_HANDSHAKE_TIMEOUT :: 10 * time.Second
 
 // Errors regarding general usage of the server/event loop.
 // On Linux, `.Unsupported` typically means `io_uring` was forced via `ODIN_NBIO_BACKEND=io_uring`
@@ -147,6 +169,9 @@ _options_apply_defaults :: proc(opts: ^Options) {
 	if opts.max_headers == 0 {
 		opts.max_headers = DEFAULT_MAX_HEADERS
 	}
+	if opts.tls_handshake_timeout == 0 {
+		opts.tls_handshake_timeout = DEFAULT_TLS_HANDSHAKE_TIMEOUT
+	}
 }
 
 /*
@@ -170,31 +195,68 @@ _acquire_event_loop :: proc(s: ^Server) -> General_Error {
 
 @(private="file")
 _listen :: proc(s: ^Server) -> Listen_Error {
+	s.socket, s.endpoint = _listen_on(s, s.opts.port.? or_else DEFAULT_PORT) or_return
+	s._owns_socket = true
+	if port, ok := s.opts.tls_port.?; ok {
+		assert(s.opts.tls.vtable != nil, "tls_port needs a tls provider")
+		s.tls_socket, s.tls_endpoint = _listen_on(s, port) or_return
+	}
+	return nil
+}
+
+@(private="file")
+_listen_on :: proc(s: ^Server, port: int) -> (socket: nbio.TCP_Socket, endpoint: Endpoint, err: Listen_Error) {
 	req_ep := nbio.Endpoint{
 		s.opts.address != nil ? s.opts.address : DEFAULT_ADDRESS,
-		s.opts.port.? or_else DEFAULT_PORT,
+		port,
 	}
-	socket, net_err := nbio.listen_tcp(
+	net_err: nbio.Network_Error
+	socket, net_err = listen_tcp(
 		req_ep,
 		s.opts.backlog > 0 ? s.opts.backlog : DEFAULT_BACKLOG,
 	)
-	#partial switch err in net_err {
-	case nbio.Create_Socket_Error: return err
-	case nbio.Bind_Error:          return err
-	case nbio.Listen_Error:        return err
+	#partial switch e in net_err {
+	case nbio.Create_Socket_Error: return {}, {}, e
+	case nbio.Bind_Error:          return {}, {}, e
+	case nbio.Listen_Error:        return {}, {}, e
 	case nil:
 	case:
-		panic("unexpected nbio.listen_tcp error")
+		panic("unexpected listen_tcp error")
 	}
 
-	s.socket = socket
-	s._owns_socket = true
+	endpoint = req_ep
 	if bound_ep, ep_err := nbio.bound_endpoint(socket); ep_err == nil {
-		s.endpoint = bound_ep
-	} else {
-		s.endpoint = req_ep
+		endpoint = bound_ep
 	}
-	return nil
+	return
+}
+
+/*
+Listens on `endpoint` with a socket that does not block, as `nbio.listen_tcp` does, and sets `.Reuse_Address`: what a
+server that was just stopped has left of its connections does not keep the next one from its port. It needs no event loop.
+
+An option gets a `b32` in this file. `net.set_option` of dev-2026-12a takes a byte of a pointer for the value of a `bool`:
+in its `case bool, b8:` the value is still an `any`. That byte is zero in one start of sixteen on Linux.
+*/
+@(require_results)
+listen_tcp :: proc(endpoint: Endpoint, backlog := DEFAULT_BACKLOG) -> (socket: nbio.TCP_Socket, err: nbio.Network_Error) {
+	when ODIN_OS == .Windows {
+		return nbio.listen_tcp(endpoint, backlog)
+	} else {
+		created := net.create_socket(net.family_from_endpoint(endpoint), .TCP) or_return
+		socket = created.(net.TCP_Socket)
+		defer if err != nil {
+			net.close(socket)
+			socket = {}
+		}
+		_ = net.set_option(socket, .Reuse_Address, b32(true))
+		net.bind(socket, endpoint) or_return
+		if posix.listen(posix.FD(socket), i32(backlog)) != .OK {
+			return socket, net.Listen_Error.Unknown
+		}
+		_ = net.set_blocking(socket, false)
+		return
+	}
 }
 
 @(private="file")
@@ -204,7 +266,7 @@ Thread :: struct {
 	s:           ^Server,
 	thread:      ^thread.Thread,
 	event_loop:  ^nbio.Event_Loop,
-	accepts:     [MAX_ACCEPTS]^nbio.Operation,
+	accepts:     [2][MAX_ACCEPTS]^nbio.Operation, // on `socket` and on `tls_socket`
 	curr_date:   ^nbio.Operation,
 	id:          int,
 	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
@@ -252,11 +314,27 @@ Connection :: struct {
 	curr_recv:         ^nbio.Operation,
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
+	_tls:              ^_Tls, // nil on a plain connection
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
 	// Where an idle keep-alive connection receives its next request line, so that waiting holds no arena block.
 	_idle_buf:         [_IDLE_BUF_SIZE]byte,
+}
+
+// The TLS side of a connection, which owns its socket.
+@(private)
+_Tls :: struct {
+	conn:      nbio_tls.Connection,
+	receiving: bool,          // a recv is in flight
+	on_sent:   Send_Callback, // of the send in flight
+	sending:   int,           // its bytes
+}
+
+// Whether a recv is in flight on `c`, over TLS or not.
+@(private)
+_receiving :: #force_inline proc(c: ^Connection) -> bool {
+	return c.curr_recv != nil || (c._tls != nil && c._tls.receiving)
 }
 
 _transaction_allocator_destroy :: proc(c: ^Connection) {
@@ -587,9 +665,11 @@ _connection_is_idle :: proc(c: ^Connection) -> bool {
 
 @(private="file")
 _server_thread_shutdown :: proc(thread: ^Thread) {
-	for &op in thread.accepts {
-		nbio.remove(op)
-		op = nil
+	for &ops in thread.accepts {
+		for &op in ops {
+			nbio.remove(op)
+			op = nil
+		}
 	}
 
 	nbio.remove(thread.curr_date)
@@ -619,9 +699,11 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 		if thread.active_connections > 0 {
 			iter := xar.freelist_iterator(&thread.connections)
 			for c, _ in xar.freelist_iterate_by_ptr(&iter) {
-				sock := c.socket
+				sock, t := c.socket, c._tls
 				_connection_release(c)
-				if sock != {} {
+				if t != nil {
+					_close_socket(sock, t)
+				} else if sock != {} {
 					net.close(sock)
 				}
 			}
@@ -709,15 +791,21 @@ _arm_accepts :: proc(thread: ^Thread) {
 	if thread.active_connections <= average {
 		n = min(1 + average / 8, MAX_ACCEPTS)
 	}
-	for &op, i in thread.accepts[:n] {
-		if op == nil {
-			op = nbio.accept_poly2(thread.s.socket, thread, i, _on_accept)
+	for socket, l in ([2]nbio.TCP_Socket{thread.s.socket, thread.s.tls_socket}) {
+		if socket == {} {
+			continue
+		}
+		for &op, i in thread.accepts[l][:n] {
+			if op == nil {
+				op = nbio.accept_poly3(socket, thread, l, i, _on_accept)
+			}
 		}
 	}
 }
 
-_on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, i: int) {
-	thread.accepts[i] = nil
+// `l` is the listener: 0 for `socket`, 1 for `tls_socket`.
+_on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
+	thread.accepts[l][i] = nil
 
 	if sync.atomic_load(&thread.s.shutting_down) {
 		if op.accept.err == nil && op.accept.client != {} {
@@ -737,8 +825,8 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, i: int) {
 				return // The first one, which is always armed, backs off for all.
 			}
 			log.warnf("http[t=%v]: msg=\"accept error, backing off\", err=%v, retry_in=%v", thread.id, op.accept.err, ACCEPT_RETRY_DELAY)
-			thread.accepts[0] = nbio.timeout_poly(ACCEPT_RETRY_DELAY, thread, proc(_: ^nbio.Operation, thread: ^Thread) {
-				thread.accepts[0] = nil
+			thread.accepts[l][0] = nbio.timeout_poly2(ACCEPT_RETRY_DELAY, thread, l, proc(_: ^nbio.Operation, thread: ^Thread, l: int) {
+				thread.accepts[l][0] = nil
 				if sync.atomic_load(&thread.s.shutting_down) {
 					return
 				}
@@ -768,9 +856,47 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, i: int) {
 
 	// Elsewhere the connection has it from the listener (`serve`).
 	when ODIN_OS == .Windows {
-		_ = net.set_option(c.socket, .TCP_Nodelay, true)
+		_ = net.set_option(c.socket, .TCP_Nodelay, b32(true))
+	}
+	if thread.s.opts.tls.vtable != nil && (l == 1 || thread.s.opts.tls_port == nil) {
+		_tls_accept(c)
+		return
 	}
 	_serve_connection(c)
+}
+
+@(private="file")
+_tls_accept :: proc(c: ^Connection) {
+	t, err := new(_Tls, _td.s.allocator)
+	if err != nil {
+		_connection_destroy(c)
+		return
+	}
+	if nbio_tls.connection_init(&t.conn, _td.s.opts.tls, c.socket, "", _td.s.allocator) != nil {
+		free(t, _td.s.allocator)
+		_connection_destroy(c)
+		return
+	}
+	c._tls = t
+	nbio_tls.handshake(&t.conn, proc(_: ^nbio_tls.Connection, err: nbio_tls.Error, c: rawptr) {
+		c := (^Connection)(c)
+		if err != nil {
+			_connection_destroy(c)
+			return
+		}
+		_serve_connection(c)
+	}, c, _td.s.opts.tls_handshake_timeout)
+}
+
+// Closes the socket of `c`, through TLS when it has it, after `c` was released.
+@(private="file")
+_close_socket :: proc(sock: nbio.TCP_Socket, t: ^_Tls) {
+	if t != nil {
+		nbio_tls.connection_destroy(&t.conn)
+		free(t, _td.s.allocator)
+	} else if sock != {} {
+		nbio.close(sock)
+	}
 }
 
 // How long to wait before actually closing a connection.
@@ -803,6 +929,14 @@ connection_close_connection :: proc(c: ^Connection) {
 		return
 	}
 
+	// The provider sends close_notify, and waits as long for the client as below.
+	if c._tls != nil {
+		nbio_tls.close(&c._tls.conn, proc(_: ^nbio_tls.Connection, _: nbio_tls.Error, c: rawptr) {
+			_connection_destroy((^Connection)(c))
+		}, c, CONN_CLOSE_DELAY)
+		return
+	}
+
 	nbio.shutdown(c.socket, .Send)
 
 	@(thread_local) junk: [1024]byte
@@ -831,6 +965,14 @@ connection_close_connection :: proc(c: ^Connection) {
 // teardown to the recv callback; otherwise removes any non-recv op synchronously and returns `false`.
 @(private="file")
 _cancel_curr_recv :: proc(c: ^Connection, graceful := false) -> (pending: bool) {
+	if c._tls != nil && c._tls.receiving {
+		c._graceful_close = graceful
+		c.res._state      = .Error
+		c.scanner.scan    = {}
+		// Cancels a send in flight as well: it completes with an error, after the recv.
+		nbio_tls.cancel(&c._tls.conn)
+		return true
+	}
 	if c.curr_recv != nil {
 		if c.curr_recv.type == .Recv {
 			c._graceful_close = graceful
@@ -933,11 +1075,9 @@ _connection_destroy :: proc(c: ^Connection) {
 	if _cancel_curr_recv(c) {
 		return
 	}
-	sock := c.socket
+	sock, t := c.socket, c._tls
 	_connection_release(c)
-	if sock != {} {
-		nbio.close(sock)
-	}
+	_close_socket(sock, t)
 }
 
 @(require_results)
@@ -960,6 +1100,7 @@ connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket:
 	c := _connection_of_context(ctx)
 	assert(c.res._sends == 0, "cannot detach connection while sends are in flight")
 	assert(c.curr_recv == nil || c.curr_recv.type != .Recv, "cannot detach connection while a recv is in flight")
+	assert(c._tls == nil, "cannot detach a TLS connection")
 	assert(allocator.data != &c.temp_arena && allocator.data != &c.transaction_arena, "cannot allocate detached buffer from connection's arena")
 
 	unread := c.scanner.buf[c.scanner.read_head:c.scanner.write_head]
@@ -1230,7 +1371,7 @@ _prep_shutdown_op :: proc(s: ^Server) {
 
 /*
 Acquires the calling thread's `nbio` event loop, binds and starts listening on the configured
-endpoint (populating `s.endpoint`), and prepares `shutdown_async` without spawning worker threads
+endpoint (populating `s.endpoint`, and `s.tls_endpoint` for `Options.tls_port`), and prepares `shutdown_async` without spawning worker threads
 yet.
 
 Use together with `serve` and `server_destroy` when you need to run code between binding the socket and
@@ -1287,6 +1428,7 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		}
 	}
 	assert(s.socket != {}, "server is not listening; call listen first or pass a pre-bound socket")
+	assert(s.opts.tls_port == nil || s.tls_socket != {}, "tls_port is listened on by listen")
 	_validate_handlers(s.opts.handlers, "HTTP server does not have a request handler set")
 
 	if s.allocator.procedure == nil {
@@ -1305,7 +1447,10 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 
 	// Accepted connections inherit it, which saves a system call for each one. Not on Windows.
 	when ODIN_OS != .Windows {
-		_ = net.set_option(s.socket, .TCP_Nodelay, true)
+		_ = net.set_option(s.socket, .TCP_Nodelay, b32(true))
+		if s.tls_socket != {} {
+			_ = net.set_option(s.tls_socket, .TCP_Nodelay, b32(true))
+		}
 	}
 
 	if thread_err := _setup_threads(s); thread_err != nil {
@@ -1351,6 +1496,10 @@ server_destroy :: proc(s: ^Server) {
 		s.socket = {}
 		s._owns_socket = false
 	}
+	if s.tls_socket != {} {
+		net.close(s.tls_socket)
+		s.tls_socket = {}
+	}
 
 	if s._has_event_loop {
 		nbio.release_thread_event_loop()
@@ -1370,6 +1519,7 @@ server_destroy :: proc(s: ^Server) {
 	}
 
 	s.endpoint        = {}
+	s.tls_endpoint    = {}
 	s.serve           = {}
 	s.running_threads = {}
 	s._serve_err      = nil
@@ -1529,33 +1679,53 @@ _send_error_skip_graceful_close :: proc(err: Send_Error) -> bool {
 }
 
 _on_send :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback) {
-	context.temp_allocator = temp_allocator(c)
-
-	sent:  int
-	total: int
-	err:   Send_Error
 	#partial switch op.type {
 	case .Send:
-		sent = op.send.sent
+		err: Send_Error
 		if op.send.err != nil {
 			err = op.send.err.(nbio.TCP_Send_Error)
 		}
 
 		// Make sure the buffers given to the send are still not poisoned.
 		// Hard to catch without it because there is no direct use after the `send` call.
+		total := 0
 		for buf in op.send.bufs {
 			assert(sanitizer.address_region_is_poisoned(buf) == nil)
 			total += len(buf)
 		}
+		_on_sent(c, on_sent, op.send.sent, total, err, op.send.bufs)
 
 	case .Send_File:
-		sent  = op.sendfile.sent
-		total = op.sendfile.nbytes
-		err   = op.sendfile.err
+		_on_sent(c, on_sent, op.sendfile.sent, op.sendfile.nbytes, op.sendfile.err, nil)
 
 	case:
 		unimplemented("_on_send type")
 	}
+}
+
+// A TLS send gives everything or an error.
+@(private)
+_on_tls_send :: proc(_: ^nbio_tls.Connection, n: int, err: nbio_tls.Error, c: rawptr) {
+	c := (^Connection)(c)
+	serr: Send_Error
+	switch e in err {
+	case nbio_tls.TLS_Error:
+		#partial switch e {
+		case .None:
+		case .Timeout: serr = nbio.TCP_Send_Error.Timeout
+		case:          serr = nbio.TCP_Send_Error.Connection_Closed
+		}
+	case nbio.TCP_Send_Error:     serr = e
+	case nbio.TCP_Recv_Error:     serr = nbio.TCP_Send_Error.Connection_Closed
+	case runtime.Allocator_Error: serr = nbio.TCP_Send_Error.Insufficient_Resources
+	}
+	_on_sent(c, c._tls.on_sent, n, c._tls.sending, serr, nil)
+}
+
+@(private="file")
+_on_sent :: proc(c: ^Connection, on_sent: Send_Callback, sent, total: int, err: Send_Error, bufs: [][]byte) {
+	context.temp_allocator = temp_allocator(c)
+	err := err
 
 	if sent > 0 {
 		budget_update(&c.res.budget, sent, _since(c.res._last_send))
@@ -1580,8 +1750,8 @@ _on_send :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback) {
 					return
 				}
 			}
-		} else if op.type == .Send && sent < total {
-			derr, ok := _dispatch_bufs(c, slice.advance_slices(op.send.bufs, sent), on_sent, allow_chunk = false)
+		} else if bufs != nil && sent < total {
+			derr, ok := _dispatch_bufs(c, slice.advance_slices(bufs, sent), on_sent, allow_chunk = false)
 			if ok {
 				return
 			}

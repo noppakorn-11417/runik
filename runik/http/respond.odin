@@ -1,4 +1,5 @@
 #+vet explicit-allocators
+// Altered: see the top of server.odin.
 package http_server
 
 import "base:intrinsics"
@@ -9,6 +10,7 @@ import "core:encoding/json"
 import "core:log"
 import "core:mem"
 import "core:nbio"
+import nbio_tls "nbio_tls"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -676,7 +678,51 @@ _dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback, a
 		}
 	}
 
+	if t := c._tls; t != nil {
+		t.on_sent = on_sent
+		t.sending = 0
+		for buf in send_bufs {
+			t.sending += len(buf)
+		}
+		nbio_tls.send(&t.conn, send_bufs, _on_tls_send, c, timeout)
+		return nil, true
+	}
 	nbio.send_poly2(c.socket, send_bufs, c, on_sent, _on_send, all=false, timeout=timeout)
+	return nil, true
+}
+
+// Without kernel TLS a file goes through memory: one piece is read, sent, and the next read into the same buffer.
+@(private="file")
+_TLS_FILE_PIECE :: 64 * mem.Kilobyte
+
+@(private="file")
+_Tls_File :: struct {
+	buf: []byte,
+}
+
+@(private="file")
+_tls_send_file_piece :: proc(c: ^Connection, k: _Pending_File, n: int, timeout: time.Duration) -> (err: Send_Error, ok: bool) {
+	f := context_get(&c.ctx, _Tls_File)
+	if f == nil {
+		buf, aerr := make([]byte, _TLS_FILE_PIECE, transaction_allocator(c))
+		if aerr != nil {
+			return nbio.TCP_Send_Error.Insufficient_Resources, false
+		}
+		if f, aerr = context_add(&c.ctx, _Tls_File{buf}); aerr != nil {
+			return nbio.TCP_Send_Error.Insufficient_Resources, false
+		}
+	}
+	nbio.read_poly2(k.file, k.offset, f.buf[:min(n, len(f.buf))], c, timeout, proc(op: ^nbio.Operation, c: ^Connection, timeout: time.Duration) {
+		front := queue.front_ptr(context_get(&c.ctx, _Send_Queue))
+		if op.read.err != nil || op.read.read == 0 {
+			_finish_send(c, front.on_sent, op.read.err if op.read.err != nil else nbio.FS_Error.EOF)
+			return
+		}
+		t := c._tls
+		t.on_sent = front.on_sent
+		t.sending = op.read.read
+		nbio_tls.send(&t.conn, op.read.buf[:op.read.read], _on_tls_send, c, timeout)
+	}, all = true)
 	return nil, true
 }
 
@@ -734,6 +780,9 @@ _dispatch_front :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_E
 		if max > 0 && max < k.nbytes && max <= chunk_limit {
 			chunk = max
 			c.res._state = .Error
+		}
+		if c._tls != nil {
+			return _tls_send_file_piece(c, k, chunk, timeout)
 		}
 		nbio.sendfile_poly2(c.socket, k.file, c, pending.on_sent, _on_send, offset=k.offset, nbytes=chunk, timeout=timeout)
 		return nil, true

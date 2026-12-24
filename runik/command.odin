@@ -29,6 +29,10 @@ USAGE :: `usage:
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
                         The app asks nobody who they are: whatever can reach the address can use it
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
+    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers
+    --certificate <file> the certificate of --https with its chain, and
+    --key <file>        its key, both PEM files. When they change, the next connections get the new pair,
+                         without a restart
     --record <file>     for trying things: start from the rows that the file says, in a store of its own,
                         and add every request to the file in the form of a story
     --native            run the handlers as a part of this program, to debug: a handler that crashes takes
@@ -87,6 +91,15 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 		case rest[i] == "--memory" && i + 1 < len(rest):
 			o.memory = rest[i + 1]
 			i += 1
+		case rest[i] == "--https" && i + 1 < len(rest):
+			o.https = rest[i + 1]
+			i += 1
+		case rest[i] == "--certificate" && i + 1 < len(rest):
+			o.certificate = rest[i + 1]
+			i += 1
+		case rest[i] == "--key" && i + 1 < len(rest):
+			o.key = rest[i + 1]
+			i += 1
 		case o.argument == "":
 			o.argument = rest[i]
 		}
@@ -141,6 +154,9 @@ Options :: struct {
 	data:        string,
 	record:      string,
 	memory:      string,
+	https:       string, // its port
+	certificate: string,
+	key:         string,
 	native:      bool,
 	quiet:       bool,
 	no_database: bool,
@@ -154,6 +170,32 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		if port, ok = strconv.parse_int(o.argument); !ok {
 			return fmt.aprintf("%q is not a port", o.argument)
 		}
+	}
+	https: Https
+	if o.https == "" {
+		if o.certificate != "" || o.key != "" {
+			return "--certificate and --key are for --https <port>, which is missing"
+		}
+	} else {
+		https_port, is_port := strconv.parse_int(o.https)
+		if !is_port {
+			return fmt.aprintf("%q is not a port", o.https)
+		}
+		if https_port == port && port != 0 {
+			return fmt.aprintf("HTTP and HTTPS cannot both be on port %d", port)
+		}
+		switch {
+		case o.certificate == "" && o.key == "":
+			return "--https needs --certificate <file> and --key <file>: a certificate with its chain, and its key, both PEM files"
+		case o.certificate == "":
+			return "--https needs --certificate <file> as well: the certificate of the key, with its chain, as a PEM file"
+		case o.key == "":
+			return "--https needs --key <file> as well: the key of the certificate, as a PEM file"
+		}
+		when DEV {
+			return "./dev answers plain HTTP only: leave out --https"
+		}
+		https = {https_port, o.certificate, o.key}
 	}
 	address: net.Address // nil answers on 127.0.0.1
 	if o.address != "" {
@@ -197,5 +239,8 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 			return http.shutdown_async((^http.Server)(server))
 		}, server)
 		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
-	})
+		if server.tls_socket != {} {
+			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
+		}
+	}, https)
 }

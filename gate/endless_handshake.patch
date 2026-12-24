@@ -1,0 +1,16 @@
+A client that starts a TLS handshake and stops keeps its connection for as long as it likes, so enough of them
+use up what the server has.
+
+expect: test FAILED
+shows: the stalled handshake ended after
+
+--- a/runik/https/https.odin
++++ b/runik/https/https.odin
+@@ -495,6 +495,6 @@
+ handshake :: proc(conn: ^nbio_tls.Connection, cb: nbio_tls.Callback, ud: rawptr, timeout: time.Duration) {
+ 	st := (^State)(conn.handle)
+ 	st.conn = conn
+-	st.hs = {state = .Active, deadline = nbio_tls._deadline(timeout), cb = cb, ud = ud}
++	st.hs = {state = .Active, cb = cb, ud = ud}
+ 	step_handshake(st, false)
+ }

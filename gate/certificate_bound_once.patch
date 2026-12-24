@@ -1,0 +1,18 @@
+The certificate is read once when the app opens, so a renewed one needs a restart, and until then clients get the
+old one, which expires.
+
+expect: test FAILED
+shows: the new certificate is not taken over
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -64,9 +64,6 @@
+ 		}
+ 	}
+ 	defer http.server_destroy(&server)
+-	if certificate.provider.vtable != nil {
+-		tls.watch(&certificate)
+-	}
+ 	defer tls.stop_watching(&certificate) // while the event loop of this thread is there
+ 
+ 	native: ^thread.Thread

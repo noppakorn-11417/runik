@@ -307,7 +307,7 @@ make_queries :: proc() -> (problems: []Problem, made: bool) {
 	STAMP :: "build/queries_made"
 	ASKED :: "build/queries_asked.txt"
 	DESCRIBED :: "build/queries_described.json"
-	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* runik/*.odin runik/*/*.odin tools/queries/*.odin tools/check/*.odin 2>&1`, app})
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* runik/*.odin runik/*/*.odin runik/http/*/*.odin tools/queries/*.odin tools/check/*.odin 2>&1`, app})
 	fingerprint := hash_of(covered)
 	if last, err := os.read_entire_file(STAMP, context.allocator); err == nil && string(last) == fingerprint && os.exists(MADE_QUERIES) {
 		return nil, true
@@ -358,7 +358,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* hello/web/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* hello/web/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -401,6 +401,9 @@ test :: proc() -> Step {
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
+	tests = {ODIN, "test", "runik/https"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/https_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))
 	// It fails when a kind of mistake in SQL is no longer made.
 	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
 	if database != "" {
@@ -669,7 +672,7 @@ said_by_program :: proc(dir, output: string) -> []Problem {
 caught :: proc() -> Step {
 	NAME :: "caught"
 	STAMP :: "build/caught_passed"
-	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* "$0"/stories/* "$0"/uncaught.txt runik/*.odin runik/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* "$0"/stories/* "$0"/uncaught.txt runik/*.odin runik/*/*.odin runik/http/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
 	fingerprint := hash_of(covered)
 	last, _ := os.read_entire_file(STAMP, context.allocator)
 	if known, _, note := strings.partition(string(last), " "); known == fingerprint {
