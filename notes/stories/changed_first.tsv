@@ -1,0 +1,5 @@
+# A page is in the order in which the notes were made, also after one of them changed.
+2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
+2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?
+2026-12-23T09:00:02Z	-	PATCH /notes/:id	{"id":1,"title":"brown eggs"}	200	{"id":1,"title":"brown eggs","body":""}	?
+2026-12-23T09:00:03Z	-	GET /notes	{"limit":1}	200	[{"id":1,"title":"brown eggs","body":""}]	-

@@ -1,0 +1,39 @@
+# One order from the first line to the last, and every kind of question about it.
+2026-12-23T09:00:00Z	-	POST /customers	{"name":"Ann Lee"}	200	{"id":1,"name":"Ann Lee"}	[["put","customers",{"id":1,"name":"Ann Lee"}]]
+2026-12-23T09:00:01Z	-	POST /customers	{"name":"Bo Lee Ann"}	200	{"id":2,"name":"Bo Lee Ann"}	?
+2026-12-23T09:00:02Z	-	PUT /stock/:item	{"item":"tea","count":10}	200	{"id":3001,"item":"tea","left":10}	[["put","stock",{"id":3001,"item":"tea","left":10}]]
+2026-12-23T09:00:03Z	-	PUT /stock/:item	{"item":"tea","count":5}	200	{"id":3001,"item":"tea","left":15}	[["put","stock",{"id":3001,"item":"tea","left":15}]]
+2026-12-23T09:00:04Z	-	POST /orders	{"customer":1,"lines":[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]}	200	{"id":1001,"customer":1,"state":"open","total":80,"placed":"2026-12-23T09:00:04.000Z","lines":[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]}	?
+2026-12-23T09:00:05Z	-	POST /orders	{"customer":9,"lines":[{"item":"tea","count":2,"price":30}]}	404	{"error":"not_found","message":"no such customer"}	-
+2026-12-23T09:00:06Z	-	POST /orders	{"customer":2,"lines":[{"item":"tea","count":1,"price":30}]}	200	{"id":1002,"customer":2,"state":"open","total":30,"placed":"2026-12-23T09:00:06.000Z","lines":[{"item":"tea","count":1,"price":30}]}	?
+2026-12-23T09:00:07Z	-	GET /orders/:id	{"id":1001}	200	{"id":1001,"customer":"Ann Lee","state":"open","total":80,"placed":"2026-12-23T09:00:04.000Z"}	-
+2026-12-23T09:00:08Z	-	GET /orders/:id	{"id":1007}	404	{"error":"not_found","message":"no such order"}	-
+
+# Paying takes from the stock, which has to have every item. What the turn took before it failed is back.
+2026-12-23T09:00:09Z	-	POST /orders/:id/pay	{"id":1001}	409	{"error":"not_in_stock","message":"the stock does not have every item of this order"}	-
+# The second time tea was added, the database took the number 2 and found that the row was there.
+2026-12-23T09:00:10Z	-	PUT /stock/:item	{"item":"milk","count":4}	200	{"id":3003,"item":"milk","left":4}	?
+2026-12-23T09:00:11Z	-	POST /orders/:id/pay	{"id":1001}	200	{"id":1001,"customer":1,"state":"paid","total":80,"placed":"2026-12-23T09:00:04.000Z","lines":[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]}	[["put","stock",{"id":3001,"item":"tea","left":13}],["put","stock",{"id":3003,"item":"milk","left":3}],["put","orders",{"id":1001,"customer":1,"state":"paid","total":80,"placed":"2026-12-23T09:00:04.000Z","lines":[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]}]]
+2026-12-23T09:00:12Z	-	POST /orders/:id/pay	{"id":1001}	409	{"error":"not_open","message":"this order is not open"}	-
+2026-12-23T09:00:13Z	-	POST /orders/:id/pay	{"id":1007}	404	{"error":"not_found","message":"no such order"}	-
+
+2026-12-23T09:00:14Z	-	GET /orders	{}	200	[{"id":1002,"customer":"Bo Lee Ann","state":"open","total":30,"placed":"2026-12-23T09:00:06.000Z"},{"id":1001,"customer":"Ann Lee","state":"paid","total":80,"placed":"2026-12-23T09:00:04.000Z"}]	-
+2026-12-23T09:00:15Z	-	GET /orders	{"sort":"biggest"}	200	[{"id":1001,"customer":"Ann Lee","state":"paid","total":80,"placed":"2026-12-23T09:00:04.000Z"},{"id":1002,"customer":"Bo Lee Ann","state":"open","total":30,"placed":"2026-12-23T09:00:06.000Z"}]	-
+2026-12-23T09:00:16Z	-	GET /orders	{"sort":"customer","state":"open"}	200	[{"id":1002,"customer":"Bo Lee Ann","state":"open","total":30,"placed":"2026-12-23T09:00:06.000Z"}]	-
+2026-12-23T09:00:17Z	-	GET /orders	{"from":"2026-12-23T09:00:00Z","until":"2026-12-23T09:00:06Z"}	200	[{"id":1001,"customer":"Ann Lee","state":"paid","total":80,"placed":"2026-12-23T09:00:04.000Z"}]	-
+2026-12-23T09:00:18Z	-	GET /reports/states	{}	200	[{"state":"open","orders":1,"total":30},{"state":"paid","orders":1,"total":80}]	-
+2026-12-23T09:00:19Z	-	GET /reports/items	{}	200	[{"item":"tea","count":3,"income":90},{"item":"milk","count":1,"income":20}]	-
+2026-12-23T09:00:20Z	-	GET /reports/items	{"from":"2026-12-23T09:00:05Z"}	200	[{"item":"tea","count":1,"income":30}]	-
+2026-12-23T09:00:21Z	-	POST /orders	{"customer":1,"lines":[{"item":"rye","count":1,"price":5}]}	200	{"id":1003,"customer":1,"state":"open","total":5,"placed":"2026-12-23T09:00:21.000Z","lines":[{"item":"rye","count":1,"price":5}]}	?
+2026-12-23T09:00:22Z	-	GET /customers/:id/ledger	{"id":1}	200	[{"id":1001,"placed":"2026-12-23T09:00:04.000Z","total":80,"balance":80},{"id":1003,"placed":"2026-12-23T09:00:21.000Z","total":5,"balance":85}]	-
+2026-12-23T09:00:23Z	-	GET /customers/search	{"q":"ann lee"}	200	[{"id":1,"name":"Ann Lee"},{"id":2,"name":"Bo Lee Ann"}]	-
+2026-12-23T09:00:24Z	-	GET /customers/search	{"q":"bo"}	200	[{"id":2,"name":"Bo Lee Ann"}]	-
+2026-12-23T09:00:25Z	-	POST /orders/:id/comments	{"id":1001,"text":"where is it"}	200	{"id":2001,"order":1001,"text":"where is it","written":"2026-12-23T09:00:25.000Z"}	?
+2026-12-23T09:00:26Z	-	POST /orders/:id/comments	{"id":1001,"text":"another thing"}	200	{"id":2002,"order":1001,"text":"another thing","written":"2026-12-23T09:00:26.000Z"}	?
+2026-12-23T09:00:27Z	-	POST /orders/:id/comments	{"id":1001,"parent":2001,"text":"on its way"}	200	{"id":2003,"order":1001,"parent":2001,"text":"on its way","written":"2026-12-23T09:00:27.000Z"}	?
+2026-12-23T09:00:28Z	-	POST /orders/:id/comments	{"id":1007,"text":"hello"}	404	{"error":"not_found","message":"no such order"}	-
+2026-12-23T09:00:29Z	-	GET /orders/:id/comments	{"id":1001}	200	[{"id":2001,"depth":0,"text":"where is it"},{"id":2003,"depth":1,"text":"on its way"},{"id":2002,"depth":0,"text":"another thing"}]	-
+
+# A day later the paid order is sent. One statement changes every row that is due, and the line says each.
+2026-12-24T09:00:00Z	-	POST /orders/send	{}	200	[]	-
+2026-12-24T09:00:05Z	-	POST /orders/send	{}	200	[1001]	[["put","orders",{"id":1001,"customer":1,"state":"sent","total":80,"placed":"2026-12-23T09:00:04.000Z","lines":[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]}]]

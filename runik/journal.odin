@@ -3,6 +3,7 @@ package runik
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 
 // A story and a record have one line per turn and seven columns with a tab between them:
@@ -13,6 +14,10 @@ import "core:strings"
 // wrote is JSON too: [["put","notes",{"id":1,...}],["drop","notes",2]]. Every row is there once, as it is
 // after the turn, in the order in which the turn first changed them. JSON escapes tabs and newlines inside
 // text, so splitting is safe.
+//
+// The answer of an operation with a page is what goes into the page. When it is one text, that text is the
+// whole page. A line without a route has only writes: rows that are there without any request, such as those
+// of a table that the app only reads.
 //
 // A story is written by somebody, and says what has to happen. A record is written by the app while
 // somebody tries it: `serve --record`. Both are played by `replay`. The rows live in the database, and the
@@ -31,11 +36,21 @@ Line :: struct {
 NOTHING :: "-"
 
 @(private)
-line_of :: proc(t: ^Turn, input: string) -> string {
+line_of :: proc(t: ^Turn, input: string, is_page := false) -> string {
 	now, _ := time_text(t.now)
-	response := t.out.response if t.out.response != "" else NOTHING
+	response := shown(t, is_page) if t.out.response != "" else NOTHING
 	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
 	return fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, input, t.out.status, response, writes)
+}
+
+// shown is what a turn answered, as a line has it.
+@(private = "file")
+shown :: proc(t: ^Turn, is_page: bool) -> string {
+	if !is_page || t.out.page == "" {
+		return t.out.response
+	}
+	page, _ := to_json(t.out.page)
+	return page
 }
 
 @(private)
@@ -231,7 +246,8 @@ restore :: proc(app: ^App, path: string) -> (problem: string) {
 @(private)
 Told :: struct {
 	line:     Line,
-	route:    ^Route,
+	route:    ^Route, // nil for rows that are there without any request
+	is_page:  bool, // it has the whole page that the operation answered with
 	wrote:    []Write, // what the line says the turn wrote. nil when it leaves that to the handler, with a "?"
 	writes:   string, // the same in the words of the framework, or "?"
 	expected: string, // in the words of retell
@@ -249,6 +265,12 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 		}
 		told.writes = write_writes(told.wrote)
 	}
+	if told.line.route == NOTHING {
+		if told.line.input != NOTHING || told.line.status != NOTHING || told.line.response != NOTHING || len(told.wrote) == 0 {
+			problem = "a line without a route only has the rows that are there, in the last column"
+		}
+		return
+	}
 	for &route in app.routes {
 		if route.pattern == told.line.route {
 			told.route = &route
@@ -258,6 +280,10 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 		return told, fmt.aprintf("no operation is called %s", told.line.route)
 	}
 	type := told.route.data if strings.has_prefix(told.line.status, "2") else typeid_of(Error_Body)
+	if told.route.page != nil && strings.has_prefix(told.line.response, `"`) {
+		told.is_page = true
+		type = string
+	}
 	told.expected = in_one_line(told.line.status, same_json(told.line.response, type), told.writes)
 	return
 }
@@ -287,7 +313,21 @@ retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := A
 	if t.out.fault != "" {
 		return t, t.out.fault
 	}
-	return t, in_one_line(fmt.aprint(t.out.status), t.out.response, t.out.writes if told.writes != "?" else "?")
+	return t, in_one_line(fmt.aprint(t.out.status), shown(t, told.is_page), t.out.writes if told.writes != "?" else "?")
+}
+
+// put_there gives the store the rows of a line without a route. Another app of the same contract may have read
+// the line.
+@(private)
+put_there :: proc(app: ^App, rows: []Write) -> (problem: string) {
+	if app.adapter == nil {
+		return "the app has no tables"
+	}
+	own := slice.clone(rows)
+	for &write in own {
+		write.table = app.tables[write.table.number]
+	}
+	return app.adapter.trying.apply(app, own)
 }
 
 // as_told is the judge of a replay: what a turn wrote stays when it is what the line says.
@@ -344,19 +384,32 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 			return differences + 1
 		}
 		r := told.route
+		if r == nil {
+			if problem = put_there(app, told.wrote); problem != "" {
+				fmt.eprintfln("%s: the store cannot take these rows: %s", at, problem)
+				return differences + 1
+			}
+			if journal != nil {
+				fmt.sbprintln(journal, row)
+			}
+			continue
+		}
 		watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, told.line.input))
 		t, got := retell(app, &told, at, native, judge = as_told)
 		watch("")
 		if seen != nil && t.out.fault == "" && (t.failure != nil || t.out.status < 300) {
 			key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
 			seen[strings.clone(key, caller)] += 1
+			if told.is_page {
+				seen[strings.clone(fmt.aprintf("%s page", r.pattern), caller)] += 1
+			}
 		}
 		if got != told.expected {
 			differences += 1
 			fmt.eprintfln("%s: %s %s\n  expected  %s\n  got       %s", at, r.pattern, told.line.input, told.expected, got)
 		}
 		if journal != nil {
-			fmt.sbprintln(journal, line_of(t, told.line.input))
+			fmt.sbprintln(journal, line_of(t, told.line.input, told.is_page))
 		}
 		// The store goes on from what the line says, whatever the handler did.
 		if !t.kept && len(told.wrote) > 0 {

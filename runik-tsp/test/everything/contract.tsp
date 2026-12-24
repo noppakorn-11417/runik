@@ -117,6 +117,13 @@ interface Orders {
   @reads(Order, Customer)
   read(@path id: Order.id): NamedOrder | NotFound;
 
+  /** The same for people. */
+  @route("/{id}/page")
+  @get
+  @reads(Order, Customer)
+  @page("pages/order.html")
+  show(@path id: Order.id): NamedOrder | NotFound;
+
   @route("/{id}/lines/{lineNumber}")
   @put
   @updates(Order)

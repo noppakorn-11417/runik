@@ -1,0 +1,13 @@
+{
+  "display_name": "runik",
+  "language": "Odin",
+  "engine": "core:http/server",
+  "type": "experimental",
+  "mode": "tuned",
+  "completeness": { "routing": true, "middleware": false, "request": false, "response": false },
+  "description": "A web framework for Odin. A contract in TypeSpec says what an API promises and which tables each operation may touch. Handlers run in a WebAssembly sandbox (wasmtime) on the event loops of core:http/server, one for each CPU. SQL stands in files and goes to Postgres through the asynchronous calls of libpq, prepared once for each connection. fortunes goes into a page written in Mustache, where every value is escaped. Tuned because core:http/server is in Odin since December 2026 and in no release yet, so the compiler is pinned to a commit of its main branch.",
+  "repo": "https://github.com/noppakorn-11417/runik",
+  "enabled": true,
+  "tests": ["async-db", "fortunes"],
+  "maintainers": ["noppakorn-11417"]
+}

@@ -48,3 +48,30 @@ update :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: Row) where (.Update
 drop :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key) where (.Delete in Allowed) {
 	ask(cap, {verb = .Drop, id = Id(id)})
 }
+
+// query runs the SQL of a file in the folder queries, with these values for its parameters: `$1` is the first.
+// Each column goes into the field of Row with its name, or a Row that is no struct takes the one column. The
+// SQL is that of the database the app has picked, and the text has to be written here, as
+// #load("queries/orders.sql", string).
+query :: proc(sql: ^Sql($Allowed, $Error), $SQL: string, $Row: typeid, values: ..any) -> []Row {
+	return ask_sql(sql, #hash(SQL, "fnv64a"), Row, .Rows, values)
+}
+
+// query_one is for SQL that gives one row or none. Like read, it takes the failure for none. With nil a
+// missing row is a fault of the handler, and so is more than one row.
+@(require_results)
+query_one :: proc(sql: ^Sql($Allowed, $Error), $SQL: string, $Row: typeid, otherwise: Error, values: ..any) -> (row: Row, err: Error) {
+	rows := ask_sql(sql, #hash(SQL, "fnv64a"), Row, .One if otherwise != nil else .Only_One, values)
+	if len(rows) == 0 {
+		return {}, otherwise
+	}
+	return rows[0], nil
+}
+
+// execute runs SQL that changes rows and gives none back, and says how many it changed. The compiler wants
+// that number to be used: a change of no row is often a mistake that nobody sees.
+@(require_results)
+execute :: proc(sql: ^Sql($Allowed, $Error), $SQL: string, values: ..any) -> int where Allowed & {.Create, .Update, .Delete} != {} {
+	counted := ask_sql(sql, #hash(SQL, "fnv64a"), Changed, .Count, values)
+	return int(counted[0].rows) if len(counted) > 0 else 0
+}

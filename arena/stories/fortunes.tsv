@@ -1,0 +1,8 @@
+# Three fortunes are there. One is a script, and a page must not run it.
+2026-12-24T09:00:00Z	-	-	-	-	-	[["put","fortune",{"id":1,"message":"fortune: No such file or directory"}],["put","fortune",{"id":2,"message":"<script>alert(\"This should not be displayed in a browser alert box.\");</script>"}],["put","fortune",{"id":3,"message":"フレームワークのベンチマーク"}]]
+
+# One more is added, and all are sorted by their bytes: < comes before the letters, and those of Japan come last.
+2026-12-24T09:00:01Z	-	GET /fortunes	{}	200	{"fortunes":[{"id":2,"message":"<script>alert(\"This should not be displayed in a browser alert box.\");</script>"},{"id":0,"message":"Additional fortune added at request time."},{"id":1,"message":"fortune: No such file or directory"},{"id":3,"message":"フレームワークのベンチマーク"}]}	-
+
+# The same as the page that a client gets.
+2026-12-24T09:00:02Z	-	GET /fortunes	{}	200	"<!DOCTYPE html>\n<html>\n<head><title>Fortunes</title></head>\n<body>\n<table>\n<tr><th>id</th><th>message</th></tr>\n<tr><td>2</td><td>&lt;script&gt;alert(&quot;This should not be displayed in a browser alert box.&quot;);&lt;/script&gt;</td></tr>\n<tr><td>0</td><td>Additional fortune added at request time.</td></tr>\n<tr><td>1</td><td>fortune: No such file or directory</td></tr>\n<tr><td>3</td><td>フレームワークのベンチマーク</td></tr>\n</table>\n</body>\n</html>\n"	-

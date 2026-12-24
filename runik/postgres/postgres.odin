@@ -3,7 +3,8 @@
 //
 //	the tables of the contract   a column for each field; lists and models are jsonb, a time is timestamptz
 //	a role for each set of rights  an operation runs as the role of what its contract lets it do
-//	runik_turns              an empty table that turns lock, so that one which keeps losing gets its way
+//	runik_turns              an empty table that turns lock, so that one which keeps losing gets its way.
+//	                             An app that only reads makes none, and changes no table
 //
 // A turn that writes is a serializable transaction. A turn that reads is one statement, or a snapshot when
 // its handler asks more than once. Nothing waits: see line.odin.
@@ -18,19 +19,21 @@ import "core:hash"
 import "core:nbio"
 import "core:os"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
 
 adapter := runik.Adapter {
-	name   = "postgres",
-	open   = open,
-	close  = close,
-	begin  = begin,
-	ask    = ask,
-	finish = finish,
-	trying = &trying,
+	name     = "postgres",
+	open     = open,
+	close    = close,
+	begin    = begin,
+	ask      = ask,
+	finish   = finish,
+	describe = describe,
+	trying   = &trying,
 }
 
 trying := runik.Trying {
@@ -63,6 +66,7 @@ Libpq :: struct {
 	enterPipelineMode: proc "c" (conn: rawptr) -> c.int,
 	exitPipelineMode:  proc "c" (conn: rawptr) -> c.int,
 	prepare:           proc "c" (conn: rawptr, name, query: cstring, n: c.int, types: rawptr) -> rawptr,
+	sendPrepare:       proc "c" (conn: rawptr, name, query: cstring, n: c.int, types: rawptr) -> c.int,
 	describePrepared:  proc "c" (conn: rawptr, name: cstring) -> rawptr,
 	sendQueryPrepared: proc "c" (conn: rawptr, name: cstring, n: c.int, values: [^]rawptr, lengths, formats: [^]c.int, result_format: c.int) -> c.int,
 	getResult:         proc "c" (conn: rawptr) -> rawptr,
@@ -102,6 +106,13 @@ INSUFFICIENT_PRIVILEGE :: "42501"
 UNIQUE_VIOLATION :: "23505"
 SERIALIZATION_FAILURE :: "40001"
 DEADLOCK :: "40P01"
+LOCK_NOT_AVAILABLE :: "55P03"
+QUERY_CANCELED :: "57014"
+
+// What a session that answers requests may do. The patience of the app stops a statement, and a transaction
+// that does nothing for as long, which a turn left behind. A lock is waited for this long. The owner has none of
+// these: it builds indexes.
+LOCK_PATIENCE :: 500 * time.Millisecond
 
 // While a program makes the tables, indexes and roles fit its contract, it holds this lock of its session.
 // Two that open at the same moment would otherwise make the same things, and one of them would fail.
@@ -118,6 +129,7 @@ Store :: struct {
 	owner:     Database, // makes tables and roles when the app opens, and no request ever uses it
 	schema:    string, // where the tables are
 	session:   string, // what every connection is told first
+	limits:    string, // what one that answers requests is told as well, after it has prepared every statement: preparing waits for locks
 	tries:     bool,
 	words:     []Words, // the statements of the five words, for each table
 	roles:     []Role, // for each operation
@@ -126,8 +138,14 @@ Store :: struct {
 	shapes:    map[u64]^Shape, // every statement that a connection runs, by the hash of its text
 	shape_list: [dynamic]^Shape,
 	lines_each: int, // connections that a thread has at most
-	lock:      sync.Mutex, // of the lines
+	lock:      sync.Mutex, // of the lines and of late
 	lines:     [dynamic]^Line,
+	// A query that was not there when the app opened, which only a store to try things in learns.
+	late:      map[u64]^Shape,
+	me:        string, // the role that owns the tables
+	reading:   sync.Mutex, // of the owner, while Postgres reads a query for somebody
+	read:      map[[2]u64]string, // for an operation and a query that it asked: why it may not, or nothing
+	made_up:   bool, // the tables hold the rows that plans.odin makes up, to see what a query goes through
 }
 
 Statement :: struct {
@@ -244,6 +262,8 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 		lines  = make([dynamic]^Line, app.memory),
 		shapes = make(map[u64]^Shape, app.memory),
 		shape_list = make([dynamic]^Shape, app.memory),
+		late   = make(map[u64]^Shape, app.memory),
+		read   = make(map[[2]u64]string, app.memory),
 	}
 	store.owner.url = store.url
 	app.held = store
@@ -281,10 +301,15 @@ share_lines :: proc(store: ^Store) -> int {
 open_tables :: proc(store: ^Store) -> (problem: string) {
 	app := store.app
 	db := &store.owner
-	if _, err := sql(db, fmt.tprintf("select pg_advisory_lock(%d)", OPENING)); err.message != "" {
-		return err.message
+	// A store to try things in is a schema of its own, so only its roles are shared with others: see give_rights.
+	if !store.tries {
+		if problem = hold_opening(db); problem != "" {
+			return
+		}
 	}
-	defer sql(db, fmt.tprintf("select pg_advisory_unlock(%d)", OPENING))
+	defer if !store.tries {
+		sql(db, fmt.tprintf("select pg_advisory_unlock(%d)", OPENING))
+	}
 	// The time zone and the way text is compared are the same for everybody, whatever the server was set up with.
 	session := strings.builder_make(app.memory)
 	strings.write_string(&session, "set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC';")
@@ -314,11 +339,17 @@ open_tables :: proc(store: ^Store) -> (problem: string) {
 			return "the database has no schema to make the tables in: see search_path"
 		}
 		store.schema = strings.clone(rows[0][0], app.memory)
+		// Postgres looks a name up in the schema that is called like the role first, and a turn takes the role
+		// of its operation. So what a name means would depend on who asks: here it never does. public comes
+		// after, as in a store to try things in, for the functions of an extension.
+		fmt.sbprintf(&session, `set search_path = "%s", public;`, store.schema)
 	}
 	store.session = strings.to_string(session)
 	if _, err := sql(db, store.session); err.message != "" {
 		return err.message
 	}
+	store.limits = fmt.aprintf("set statement_timeout = %d; set lock_timeout = %d; set idle_in_transaction_session_timeout = %d;",
+		i64(app.patience / time.Millisecond), i64(LOCK_PATIENCE / time.Millisecond), i64(app.patience / time.Millisecond), allocator = app.memory)
 
 	problems := make([dynamic]string)
 	for table in app.tables {
@@ -338,8 +369,104 @@ open_tables :: proc(store: ^Store) -> (problem: string) {
 		}
 	}
 	write_words(store)
-
+	if problem = read_queries(store); problem != "" {
+		return
+	}
 	return learn_shapes(store)
+}
+
+// read_queries lets Postgres read every query of the app before the first request, as the role that owns the
+// tables. So an app with a query that calls the clock, or that uses a table outside its contract, does not open.
+// What depends on the rights of an operation is read when it asks for the first time: see may_ask.
+@(private = "file")
+read_queries :: proc(store: ^Store) -> (problem: string) {
+	db := &store.owner
+	if problem = learn_to_read(db, store.schema, store.app.tables[:]); problem != "" {
+		return
+	}
+	who, err := sql(db, "select current_user")
+	if err.message != "" {
+		return err.message
+	}
+	store.me = strings.clone(who[0][0], store.app.memory)
+	for query in queries_of(store.app) {
+		if !asks_for_thai(query.text) {
+			continue
+		}
+		// Every Postgres has the rules of Thai, under a name that no other database knows.
+		if _, err = sql(db, fmt.aprintf(`create collation if not exists "%s".th (provider = icu, locale = 'th')`, store.schema)); err.message != "" {
+			return fmt.aprintf("%s: collate th: %s", name_of(query), err.message)
+		}
+		break
+	}
+	for query in queries_of(store.app) {
+		if query.wrong == 0 {
+			if about := read_query(db, store.me, "", name_of(query), query.text, nil); about.refused != "" {
+				return about.refused
+			}
+		}
+	}
+	return ""
+}
+
+// asks_for_thai says whether a query puts names in the order of Thai: `order by name collate th`.
+@(private = "file")
+asks_for_thai :: proc(text: string) -> bool {
+	words := strings.fields(strings.to_lower(text, context.temp_allocator), context.temp_allocator)
+	for word, i in words {
+		if word == "collate" && i + 1 < len(words) && strings.trim_right(words[i + 1], ",);") == "th" {
+			return true
+		}
+	}
+	return false
+}
+
+// queries_of gives the queries of an app in the order of their names, the right ones first, so that a wrong
+// one finds the right one before it. Then the app always says the same about them.
+@(private = "file")
+queries_of :: proc(app: ^runik.App) -> []^runik.Query {
+	list := make([]^runik.Query, len(app.queries))
+	i := 0
+	for _, query in app.queries {
+		list[i] = query
+		i += 1
+	}
+	slice.sort_by(list, proc(a, b: ^runik.Query) -> bool {
+		return a.wrong < b.wrong if a.wrong != b.wrong else a.name < b.name
+	})
+	return list
+}
+
+name_of :: proc(query: ^runik.Query) -> string {
+	return fmt.tprintf("queries/%s", query.name)
+}
+
+// may_ask says why an operation may not ask a query, or nothing. Postgres reads the query as the role of the
+// operation the first time, which takes one trip of the owner to the server for each pair of the two.
+@(private = "file")
+may_ask :: proc(store: ^Store, route: ^runik.Route, query: ^runik.Query) -> string {
+	sync.guard(&store.reading)
+	key := [2]u64{u64(route.number), query.key}
+	if said, known := store.read[key]; known {
+		return said
+	}
+	context.allocator = store.app.memory
+	said := read_query(&store.owner, store.roles[route.number].name, route.pattern, name_of(query), query.text, types_of(store, query)).refused
+	store.read[key] = said
+	return said
+}
+
+// types_of gives the types of the parameters of a query as every connection prepares it. A text that was made
+// wrong on purpose has those of the right one, and may leave one of them out.
+types_of :: proc(store: ^Store, query: ^runik.Query) -> []u32 {
+	if shape, known := store.shapes[query.key]; known {
+		return shape.params
+	}
+	sync.guard(&store.lock)
+	if shape, known := store.late[query.key]; known {
+		return shape.params
+	}
+	return nil
 }
 
 // learn_shapes reads every statement that a connection may run once, before the first request: what goes in
@@ -352,38 +479,36 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 		if statement.key in store.shapes {
 			return ""
 		}
-		db := &store.owner
-		context.allocator = store.app.memory
-		name := fmt.caprintf("s%x", statement.key)
-		result := pq.prepare(db.conn, name, strings.clone_to_cstring(statement.text, context.temp_allocator), 0, nil)
-		defer pq.clear(result)
-		if pq.resultStatus(result) != COMMAND_OK {
-			return result_fault(db.conn, result).message
-		}
-		about := pq.describePrepared(db.conn, name)
-		defer pq.clear(about)
-		shape := new(Shape)
-		shape^ = {
-			name   = name,
-			text   = statement.text,
-			params = make([]u32, pq.nparams(about)),
-			types  = make([]u32, pq.nfields(about)),
-			names  = make([]string, pq.nfields(about)),
-		}
-		for &p, i in shape.params {
-			p = pq.paramtype(about, c.int(i))
-		}
-		for &t, i in shape.types {
-			t = pq.ftype(about, c.int(i))
-			shape.names[i] = strings.clone_from_cstring(pq.fname(about, c.int(i)))
+		shape: ^Shape
+		if shape, problem = shape_of(store, statement, nil); problem != "" {
+			return
 		}
 		store.shapes[statement.key] = shape
 		append(&store.shape_list, shape)
 		return ""
 	}
+	for query in queries_of(store.app) {
+		if query.wrong == 0 {
+			if problem = learn(store, {query.key, query.text}); problem != "" {
+				return fmt.aprintf("%s: %s", name_of(query), problem)
+			}
+			continue
+		}
+		// A query that is wrong on purpose has the parameters of the right one, and the database may refuse it.
+		shape: ^Shape
+		if shape, query.refused = shape_of(store, {query.key, query.text}, right_one(store, query)); query.refused == "" {
+			store.shapes[query.key] = shape
+			append(&store.shape_list, shape)
+		} else {
+			query.refused = strings.clone(query.refused, store.app.memory)
+		}
+	}
 	for text in ([]string{WRITES, READS, TAKE_PART, TAKE_ALL, "commit", "rollback", "reset role", GONE}) {
 		if text == GONE && !store.tries {
 			continue // only a store to try things in notes what changed
+		}
+		if (text == TAKE_PART || text == TAKE_ALL) && !writes_any(store.app) {
+			continue // there is no runik_turns, see give_rights
 		}
 		if problem = learn(store, statement_of(text)); problem != "" {
 			return
@@ -418,6 +543,76 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 	}
 	// The owner only needed them to learn their shapes.
 	sql(db, "deallocate all")
+	return ""
+}
+
+// shape_of prepares a statement on the owner and asks what goes in and what comes out. With a shape to follow,
+// its parameters have the types of that one.
+shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape: ^Shape, problem: string) {
+	db := &store.owner
+	context.allocator = store.app.memory
+	name := fmt.caprintf("s%x", statement.key)
+	types := follow.params if follow != nil else nil
+	result := pq.prepare(db.conn, name, strings.clone_to_cstring(statement.text, context.temp_allocator), c.int(len(types)), raw_data(types))
+	defer pq.clear(result)
+	if pq.resultStatus(result) != COMMAND_OK {
+		return nil, result_fault(db.conn, result).message
+	}
+	about := pq.describePrepared(db.conn, name)
+	defer pq.clear(about)
+	if pq.nparams(about) > MOST_VALUES {
+		return nil, fmt.aprintf("it has more than %d parameters", MOST_VALUES)
+	}
+	shape = new(Shape)
+	shape^ = {
+		name   = name,
+		text   = statement.text,
+		params = make([]u32, pq.nparams(about)),
+		types  = make([]u32, pq.nfields(about)),
+		names  = make([]string, pq.nfields(about)),
+	}
+	for &p, i in shape.params {
+		p = pq.paramtype(about, c.int(i))
+	}
+	for &t, i in shape.types {
+		t = pq.ftype(about, c.int(i))
+		shape.names[i] = strings.clone_from_cstring(pq.fname(about, c.int(i)))
+	}
+	return
+}
+
+// right_one is the shape of the query that a wrong one was made from.
+@(private = "file")
+right_one :: proc(store: ^Store, wrong: ^runik.Query) -> ^Shape {
+	for _, query in store.app.queries {
+		if query.wrong == 0 && query.name == wrong.name {
+			return store.shapes[query.key]
+		}
+	}
+	return nil
+}
+
+// learn_late learns a query that was not there when the app opened: a wrong one that caught.odin adds while it
+// tries the stories. A connection prepares it when it needs it first.
+@(private = "file")
+learn_late :: proc(store: ^Store, query: ^runik.Query) -> (problem: string) {
+	sync.guard(&store.reading)
+	sync.guard(&store.lock)
+	if query.key in store.late {
+		return ""
+	}
+	follow: ^Shape
+	for _, other in store.app.queries {
+		if other.wrong == 0 && other.name == query.name {
+			follow = store.shapes[other.key]
+		}
+	}
+	shape: ^Shape
+	if shape, problem = shape_of(store, {query.key, query.text}, follow); problem != "" {
+		return
+	}
+	sql(&store.owner, fmt.tprintf("deallocate %s", shape.name))
+	store.late[query.key] = shape
 	return ""
 }
 
@@ -539,8 +734,9 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		case written && !may_be_null && runik.is_maybe(type):
 			wrong(&problems, "table %s, column %s: it may not be null, and operations write %s, which may be empty", table.name, column[0], field)
 		case is_id && !has_default:
-			// A table that an earlier version of the framework made counted its ids itself.
-			counts_ids = true
+			// A table that an earlier version of the framework made counted its ids itself. An app that only
+			// reads it, or that is not the one that made it, leaves it as it is.
+			counts_ids = .Create in rights
 		}
 	}
 	if len(problems.buf) > 0 {
@@ -564,9 +760,14 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		} else if i > 0 {
 			strings.write_string(&b, ", ")
 		}
-		fmt.sbprintf(&b, `"%s" %s`, runik.json_name(fields, i), column_type(fields.types[i]))
+		type := column_type(fields.types[i])
+		// How a database puts text in order was settled when somebody made it. This way it is the same in all of
+		// them, and a story says what happens everywhere. A query can name a language.
+		fmt.sbprintf(&b, `"%s" %s%s`, runik.json_name(fields, i), type, ` collate "C"` if type == "text" else "")
 		if fields.names[i] == "id" {
-			strings.write_string(&b, " generated by default as identity primary key")
+			// In a store to try things in the ids of each table are apart: 1, 1001, 2001. So a story fails when a
+			// handler or a query takes the id of one table for the id of another. `restart identity` goes back there.
+			fmt.sbprintf(&b, " generated by default as identity (start with %d) primary key", 1000 * table.number + 1 if store.tries else 1)
 		} else if !runik.is_maybe(fields.types[i]) {
 			strings.write_string(&b, " not null")
 		}
@@ -739,19 +940,48 @@ write_words :: proc(store: ^Store) {
 	store.sequences = strings.to_string(sequences)
 }
 
+@(private = "file")
+writes_any :: proc(app: ^runik.App) -> bool {
+	for r in app.routes {
+		if r.writes {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+hold_opening :: proc(db: ^Database) -> (problem: string) {
+	_, err := sql(db, fmt.tprintf("select pg_advisory_lock(%d)", OPENING))
+	return err.message
+}
+
 // give_rights makes a role for every set of rights in the contract. Postgres refuses everything else. All
 // databases of a server share their roles, and only who made one may give it to somebody. So the name of a
 // role is of the database and the user as well.
 @(private = "file")
 give_rights :: proc(store: ^Store) -> (problem: string) {
 	app := store.app
+	if store.tries {
+		// Several stores to try things in open at the same moment, and make the same roles.
+		if problem = hold_opening(&store.owner); problem != "" {
+			return
+		}
+	}
+	defer if store.tries {
+		sql(&store.owner, fmt.tprintf("select pg_advisory_unlock(%d)", OPENING))
+	}
 	store.roles = make([]Role, len(app.routes), app.memory)
 	here, here_err := sql(&store.owner, "select current_database(), current_user")
 	if here_err.message != "" {
 		return here_err.message
 	}
+	// Turns that write take part in runik_turns. An app that only reads needs none, and makes nothing.
+	writes := writes_any(app)
 	b := strings.builder_make()
-	fmt.sbprintf(&b, "create table if not exists runik_turns ();")
+	if writes {
+		fmt.sbprintf(&b, "create table if not exists runik_turns ();")
+	}
 	for &r, n in app.routes {
 		if !r.stores {
 			continue
@@ -766,7 +996,10 @@ give_rights :: proc(store: ^Store) -> (problem: string) {
 		role := &store.roles[n]
 		role.name = fmt.aprintf("runik_%x", hash.fnv64a(about.buf[:]), allocator = app.memory)
 		role.order = statement_of(fmt.aprintf(`set role "%s"`, role.name, allocator = app.memory))
-		fmt.sbprintf(&b, `do $$ begin if not exists (select from pg_roles where rolname = '%s') then create role "%s" nologin; end if; end $$; grant usage on schema "%s" to "%s"; grant "%s" to current_user; grant update on runik_turns to "%s";`, role.name, role.name, store.schema, role.name, role.name, role.name)
+		fmt.sbprintf(&b, `do $$ begin if not exists (select from pg_roles where rolname = '%s') then create role "%s" nologin; end if; end $$; grant usage on schema "%s" to "%s"; grant "%s" to current_user;`, role.name, role.name, store.schema, role.name, role.name)
+		if writes {
+			fmt.sbprintf(&b, `grant update on runik_turns to "%s";`, role.name)
+		}
 		for grant in r.grants {
 			if grant.table == nil {
 				continue
@@ -814,6 +1047,28 @@ begin :: proc(t: ^runik.Turn) -> runik.Step {
 
 ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	h := (^Held)(t.held)
+	if q.verb == .Query {
+		store := h.store
+		_, known := store.shapes[q.query.key]
+		switch {
+		case q.query.refused != "":
+			q.problem = q.query.refused
+			return .Refused
+		case !known && !store.tries:
+			q.problem = "it was not read when the app opened"
+			return .Refused
+		case !known:
+			if problem := learn_late(store, q.query); problem != "" {
+				q.query.refused = strings.clone(problem, store.app.memory)
+				q.problem = q.query.refused
+				return .Refused
+			}
+		}
+		if q.problem = may_ask(store, t.route, q.query); q.problem != "" {
+			return .Refused
+		}
+		return ask_line(h, q, {q.query.key, q.query.text}, q.values)
+	}
 	w := &h.store.words[q.table.number]
 	fields := runik.fields_of(q.table)
 	statement: Statement
@@ -967,6 +1222,11 @@ talk :: proc(line: ^Line, statement: Statement) -> (result: rawptr, fault: Fault
 	for {
 		one := pq.getResult(line.conn)
 		if one == nil {
+			// Between the results of two statements, or for ever when the server has ended the connection.
+			if pq.status(line.conn) != CONNECTION_OK {
+				fault = {state = "08006", message = strings.trim_space(strings.clone_from_cstring(pq.errorMessage(line.conn)))}
+				return
+			}
 			continue
 		}
 		status := pq.resultStatus(one)
@@ -991,8 +1251,17 @@ changed :: proc(t: ^runik.Turn) -> []runik.Write {
 		return nil
 	}
 	app := t.app
-	talk(h.line, RESET_ROLE)
-	result, fault := talk(h.line, statement_of(GONE))
+	result, fault := talk(h.line, RESET_ROLE)
+	pq.clear(result)
+	result = nil
+	if fault.message == "" {
+		result, fault = talk(h.line, statement_of(GONE))
+	}
+	if fault.state == "08006" {
+		// The transaction went with the connection, and finish says that nothing was saved.
+		down(h.line, fault.message)
+		return nil
+	}
 	fmt.assertf(fault.message == "", "what the turn changed cannot be read: %s", fault.message)
 	defer pq.clear(result)
 	writes := make([]runik.Write, pq.ntuples(result))
@@ -1079,7 +1348,7 @@ apply :: proc(app: ^runik.App, writes: []runik.Write) -> (problem: string) {
 			strings.write_byte(&b, ';')
 		}
 		// The next id is past every id that was ever written.
-		fmt.sbprintf(&b, `select setval('"%s"."%s_id_seq"', %d) from "%s"."%s_id_seq" where not is_called or last_value < %d;`, store.schema, name, i64(write.id), store.schema, name, i64(write.id))
+		fmt.sbprintf(&b, `select setval('"%s"."%s_id_seq"', %d) from "%s"."%s_id_seq" where last_value + is_called::int <= %d;`, store.schema, name, i64(write.id), store.schema, name, i64(write.id))
 	}
 	fmt.sbprintf(&b, "truncate runik_written")
 	_, err := sql(db, strings.to_string(b))

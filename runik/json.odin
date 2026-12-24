@@ -528,7 +528,7 @@ to_json :: proc(value: any) -> (text: string, ok: bool) {
 
 // room makes sure that so many bytes fit, and says where they go. `took` says how many were used. An answer has
 // thousands of short texts, and adding them one by one takes longer than copying them.
-@(private = "file")
+@(private)
 room :: #force_inline proc(b: ^strings.Builder, size: int) -> [^]byte {
 	at := len(b.buf)
 	if at + size > cap(b.buf) {
@@ -537,18 +537,18 @@ room :: #force_inline proc(b: ^strings.Builder, size: int) -> [^]byte {
 	return raw_data(b.buf)[at:]
 }
 
-@(private = "file")
+@(private)
 took :: #force_inline proc(b: ^strings.Builder, size: int) {
 	(^runtime.Raw_Dynamic_Array)(&b.buf).len += size
 }
 
-@(private = "file")
+@(private)
 put :: proc(b: ^strings.Builder, text: string) {
 	copy(room(b, len(text))[:len(text)], text)
 	took(b, len(text))
 }
 
-@(private = "file")
+@(private)
 write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) -> bool {
 	if type.id == Time {
 		text := time_text((^Time)(data)^) or_return

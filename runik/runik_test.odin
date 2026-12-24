@@ -100,6 +100,7 @@ test_contract :: proc(app: ^App) {
 	route(app, "GET /dangling", type_of(dangling), dangling)
 	route(app, "GET /search/:from", type_of(echo_search), echo_search)
 	route(app, "GET /search/fixed", type_of(fixed), fixed)
+	route(app, "POST /items/clear", type_of(fixed), fixed)
 	route(app, "GET /now", type_of(what_time), what_time)
 }
 
@@ -166,6 +167,9 @@ requests_are_put_together_and_checked :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	out, _ := call(&app, "PUT", "/items/1", "")
 	testing.expect_value(t, out.allow, "GET, DELETE")
+	// Only the routes that fit best: GET /items/:id would take "clear" as an id, and say that it is none.
+	out, _ = call(&app, "PUT", "/items/clear", "")
+	testing.expect_value(t, out.allow, "POST")
 }
 
 @(test)
@@ -365,6 +369,31 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 }
 
 // A handler that breaks a rule of the framework gets a 500, and so does one that fails in a way of its own.
+@(test)
+columns_find_their_fields :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Price :: struct {amount: i64, unit: string}
+	Row :: struct {id: Item_Id, name: string, price: Price, price_per: string}
+	for c in ([]struct {names: []string, problem: string} {
+			{{"id", "name", "price", "price_per"}, ""},
+			{{"price_unit", "name", "price_amount", "id", "price_per"}, ""},
+			{{"id", "name", "price_amount", "price_per"}, "it gives no column for the field price.unit of Row"},
+			{{"id", "name", "price_per"}, "it gives no column for the field price of Row"},
+			{{"id", "id"}, "it gives the column id twice"},
+			{{"price", "price_unit"}, "its columns price and price_unit go into the same field of Row"},
+			{{"id", "price_total"}, "it gives the column price_total, and Row has no field for it"},
+		}) {
+		fit := fit_columns(c.names, type_info_of(Row))
+		testing.expect_value(t, fit.problem, c.problem)
+		if c.problem == "" {
+			for name, i in c.names {
+				at := offset_of(Row, price) + offset_of(Price, unit) if name == "price_unit" else offset_of(Row, price) if name == "price" || name == "price_amount" else offset_of(Row, price_per) if name == "price_per" else fit.places[i].at
+				testing.expect_value(t, fit.places[i].at, at)
+			}
+		}
+	}
+}
+
 @(test)
 a_handler_that_breaks_a_rule_fails :: proc(t: ^testing.T) {
 	app: App

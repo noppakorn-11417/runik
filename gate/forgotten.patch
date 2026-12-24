@@ -1,11 +1,19 @@
 A switch forgets two values of an enum.
 
 expect: compile FAILED
-shows: notes/notes.odin:45: this switch forgets same, letters_only
+shows: notes/notes.odin:30: this switch forgets same, letters_only
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -30,8 +30,21 @@
+@@ -1,6 +1,7 @@
+ package notes
+ 
+ import "../runik"
++import "core:strings"
+ 
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
+ 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
+@@ -14,8 +15,21 @@
  	return runik.create(&caps.notes, Note{title = input.title, body = input.body})
  }
  

@@ -1,0 +1,24 @@
+# Mistakes that no request can show, and why. ./check compares this with what it finds, and ./accept asks a
+# human about it.
+
+orders_send: `slice.sort(sent)` is left out
+send.sql: `id` is `id desc`
+    Each of the two puts the ids in order, so without one the other still does. The sort is there for a
+    database that cannot order what a change returns.
+
+order.sql: `join` is `left join`
+orders.sql: `join` is `left join`
+    Every order has its customer: orders_create looks for it, and no operation deletes a customer.
+
+thread.sql: `union all` is `union`
+    Each row of the thread has the path to it, so no two rows are the same, and `union` finds nothing to
+    throw out.
+
+ledger.sql: `id` is left out, the second of 2
+    The sum is counted in the order of placed and id, and Postgres gives the rows in that order to the
+    outer order by, which then has nothing more to do.
+
+items.sql: `l.item` is left out
+search.sql: `c.id` is left out
+    Rows that are equal in the other keys then come in the order that Postgres picks. The stories have such
+    rows, and Postgres picked the right order. A request can show this only by luck.

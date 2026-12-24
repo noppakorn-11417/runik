@@ -1,0 +1,43 @@
+add_to_stock.sql    PUT /stock/:item, in stocks_add
+    $1 is input.item, $2 is input.count
+    reads stock (all columns), adds to stock (item, left), changes stock (left)
+
+items.sql    GET /reports/items, in reports_items
+    $1 is input.from
+    reads orders (lines, placed)
+    goes through all of orders
+
+ledger.sql    GET /customers/:id/ledger, in customers_ledger
+    $1 is input.id
+    reads orders (customer, id, placed, total)
+
+order.sql    GET /orders/:id, in orders_read
+    $1 is input.id
+    reads customers (all columns), orders (customer, id, placed, state, total)
+
+orders.sql    GET /orders, in orders_list
+    $1 is input.state, $2 is input.from, $3 is input.until, $4 is input.sort, $5 is input.limit
+    reads customers (all columns), orders (customer, id, placed, state, total)
+    goes through all of orders
+
+search.sql    GET /customers/search, in customers_search
+    $1 is input.q
+    reads customers (all columns)
+    goes through all of customers
+
+send.sql    POST /orders/send, in orders_send
+    $1 is caps.now - DAY (DAY :: 24 * 60 * 60 * 1_000_000)
+    reads orders (id, placed, state), changes orders (state)
+
+states.sql    GET /reports/states, in reports_states
+    reads orders (state, total)
+    goes through all of orders
+
+take_from_stock.sql    POST /orders/:id/pay, in orders_pay
+    $1 is order.lines
+    reads stock (item, left), changes stock (left)
+
+thread.sql    GET /orders/:id/comments, in orders_comments
+    $1 is input.id
+    reads comments (id, order, parent, text)
+    goes through all of comments

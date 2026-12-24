@@ -1,0 +1,71 @@
+import "@typespec/http";
+import "runik-tsp";
+
+using Http;
+using Runik;
+
+/**
+ * The two tasks of https://http-arena.com that read a database. Its tables are not ours: they are there before the
+ * app starts, with 100,000 items and 200 fortunes in them.
+ */
+@service(#{ title: "HttpArena" })
+@database("postgres")
+namespace Arena;
+
+@table("items")
+model Item {
+  id: Id;
+  name: string;
+  category: string;
+  price: int32;
+  quantity: int32;
+  active: boolean;
+  tags: string[];
+  rating_score: int32;
+  rating_count: int32;
+}
+
+@table("fortune")
+model Fortune {
+  id: Id;
+  message: string;
+}
+
+model Rating {
+  score: int32;
+  count: int32;
+}
+
+/** An item as a client gets it: what the table has in two columns is one thing here. */
+model ItemView {
+  id: Item.id;
+  name: string;
+  category: string;
+  price: int32;
+  quantity: int32;
+  active: boolean;
+  tags: string[];
+  rating: Rating;
+}
+
+model Items {
+  items: ItemView[];
+  count: int32;
+}
+
+model FortunePage {
+  fortunes: Fortune[];
+}
+
+/** Items with a price from min to max. There are never more than 50, and never less than 1 is asked for. */
+@get
+@route("/async-db")
+@reads(Item)
+op items(@query min?: int32 = 10, @query max?: int32 = 50, @query limit?: int32 = 50): Items;
+
+/** All fortunes and one that is added here, sorted by their bytes, as a page. */
+@get
+@route("/fortunes")
+@reads(Fortune)
+@page("pages/fortunes.html")
+op fortunes(): FortunePage;

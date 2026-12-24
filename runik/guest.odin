@@ -40,6 +40,9 @@ Turn :: struct {
 @(private)
 Table :: struct {}
 
+@(private)
+Page :: struct {}
+
 // run is called once when an instance is new, to read the contract, and then once for every turn.
 run :: proc "contextless" (contract: proc(app: ^App)) {
 	context = runtime.default_context()
@@ -179,6 +182,29 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 	rows := answer([]Row, question)
 	return rows^ if rows != nil else nil
 }
+
+// ask_sql is how query, query_one and execute reach the host from in here. The host has the text of the SQL,
+// and knows it by its hash.
+@(private)
+ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Wants, values: []any) -> []Row {
+	list := make([]Sql_Value, len(values))
+	for value, i in values {
+		list[i] = {transmute(u64)value.id, address_of(value.data)}
+	}
+	about := Sql_Question {
+		query  = key,
+		row    = transmute(u64)typeid_of(Row),
+		values = list,
+		wants  = wants,
+		used   = u64(memory.free),
+	}
+	rows := answer([]Row, {verb = .Query, value = address_of(&about)})
+	return rows^ if rows != nil else nil
+}
+
+// queries and pages do nothing in here: the host has the SQL and the HTML of the app.
+queries :: proc(app: ^App, files: []runtime.Load_Directory_File) {}
+pages :: proc(app: ^App, files: []runtime.Load_Directory_File) {}
 
 // answer asks, and returns what came back: a T, with everything it points at behind it.
 @(private)

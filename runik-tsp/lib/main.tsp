@@ -65,5 +65,12 @@ extern dec owner(target: ModelProperty);
  */
 extern dec unique(target: ModelProperty, failure?: Model);
 
+/**
+ * The answer goes into this page of HTML, a file in the folder `pages` next to the contract, written in Mustache:
+ * `@page("pages/note.html")`. Every value is escaped. A page with a name that the answer does not have keeps the
+ * app from opening.
+ */
+extern dec page(target: Operation, file: valueof string);
+
 /** What to ask another service, or a job of our own, once the operation has succeeded. Not supported yet. */
 extern dec calls(target: Operation, ...operations: Operation[]);

@@ -1,17 +1,17 @@
 A handler looks past the words of the framework, at how often its turn has started.
 
 expect: lint FAILED, compile FAILED
-shows: notes/notes.odin:10: _turn belongs to the framework
+shows: notes/notes.odin:6: _turn belongs to the framework
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -7,6 +7,9 @@
- 	after := input.after.? or_else 0
- 	limit := int(input.limit)
- 	found: [dynamic]Note
+@@ -3,6 +3,9 @@
+ import "../runik"
+ 
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 +	if caps.notes._turn.tries > 0 {
-+		limit = 1
++		return nil
 +	}
- 	for len(found) < limit {
- 		page := runik.find(&caps.notes, after = after, limit = limit)
- 		for note in page {
+ 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
+ }
+ 

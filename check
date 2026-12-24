@@ -16,8 +16,9 @@ export RUNIK_TEST_DATABASE
 # points into them.
 export ODIN_CLANG_PATH="$PWD/.odin/clang" ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0
 
-for tool in lint mistakes check; do
-	[ "build/$tool" -nt "tools/$tool/$tool.odin" ] ||
+# A tool is built again when any of its files is newer than it.
+for tool in lint mistakes queries check; do
+	[ -x "build/$tool" ] && [ -z "$(find "tools/$tool" -maxdepth 1 -name '*.odin' -newer "build/$tool")" ] ||
 		.odin/odin build "tools/$tool" -vet -strict-style -warnings-as-errors -out:"build/$tool" || exit 1
 done
 exec build/check "$@"

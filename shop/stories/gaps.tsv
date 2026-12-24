@@ -1,0 +1,44 @@
+# Lines that close the gaps that wrong queries showed. Each comment says what the lines after it show.
+2026-12-23T09:00:00Z	-	POST /customers	{"name":"Ann Lee"}	200	{"id":1,"name":"Ann Lee"}	?
+2026-12-23T09:00:01Z	-	POST /customers	{"name":"Bo Lee Ann"}	200	{"id":2,"name":"Bo Lee Ann"}	?
+2026-12-23T09:00:02Z	-	POST /customers	{"name":"Cy Ray"}	200	{"id":3,"name":"Cy Ray"}	?
+2026-12-23T09:00:03Z	-	PUT /stock/:item	{"item":"tea","count":3}	200	{"id":3001,"item":"tea","left":3}	?
+2026-12-23T09:00:03Z	-	PUT /stock/:item	{"item":"rye","count":10}	200	{"id":3002,"item":"rye","left":10}	?
+2026-12-23T09:00:03Z	-	PUT /stock/:item	{"item":"ale","count":10}	200	{"id":3003,"item":"ale","left":10}	?
+# Paying for more than the stock has takes nothing. Two lines of tea need 4, and there are 3. With all that is needed, nothing is left.
+2026-12-23T09:00:05Z	-	POST /orders	{"customer":3,"lines":[{"item":"tea","count":2,"price":5},{"item":"tea","count":2,"price":5}]}	200	{"id":1001,"customer":3,"state":"open","total":20,"placed":"2026-12-23T09:00:05.000Z","lines":[{"item":"tea","count":2,"price":5},{"item":"tea","count":2,"price":5}]}	?
+2026-12-23T09:00:06Z	-	POST /orders/:id/pay	{"id":1001}	409	{"error":"not_in_stock","message":"the stock does not have every item of this order"}	-
+2026-12-23T09:00:06Z	-	PUT /stock/:item	{"item":"tea","count":1}	200	{"id":3001,"item":"tea","left":4}	?
+2026-12-23T09:00:06Z	-	POST /orders/:id/pay	{"id":1001}	200	{"id":1001,"customer":3,"state":"paid","total":20,"placed":"2026-12-23T09:00:05.000Z","lines":[{"item":"tea","count":2,"price":5},{"item":"tea","count":2,"price":5}]}	[["put","stock",{"id":3001,"item":"tea","left":0}],["put","orders",{"id":1001,"customer":3,"state":"paid","total":20,"placed":"2026-12-23T09:00:05.000Z","lines":[{"item":"tea","count":2,"price":5},{"item":"tea","count":2,"price":5}]}]]
+# Two orders at the same moment, and one later.
+2026-12-23T09:00:07Z	-	POST /orders	{"customer":1,"lines":[{"item":"rye","count":1,"price":10}]}	200	{"id":1002,"customer":1,"state":"open","total":10,"placed":"2026-12-23T09:00:07.000Z","lines":[{"item":"rye","count":1,"price":10}]}	?
+2026-12-23T09:00:07Z	-	POST /orders	{"customer":1,"lines":[{"item":"ale","count":1,"price":15}]}	200	{"id":1003,"customer":1,"state":"open","total":15,"placed":"2026-12-23T09:00:07.000Z","lines":[{"item":"ale","count":1,"price":15}]}	?
+2026-12-23T09:00:08Z	-	POST /orders	{"customer":2,"lines":[{"item":"rye","count":2,"price":5}]}	200	{"id":1004,"customer":2,"state":"open","total":10,"placed":"2026-12-23T09:00:08.000Z","lines":[{"item":"rye","count":2,"price":5}]}	?
+# Two requests at the same time can be saved in the other order. So this order has a higher id than the others, and was placed before them.
+2026-12-23T09:00:06.5Z	-	POST /orders	{"customer":1,"lines":[{"item":"ale","count":1,"price":1}]}	200	{"id":1005,"customer":1,"state":"open","total":1,"placed":"2026-12-23T09:00:06.500Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+# The newest first, the time and not the id.
+2026-12-23T09:00:09Z	-	GET /orders	{}	200	[{"id":1004,"customer":"Bo Lee Ann","state":"open","total":10,"placed":"2026-12-23T09:00:08.000Z"},{"id":1003,"customer":"Ann Lee","state":"open","total":15,"placed":"2026-12-23T09:00:07.000Z"},{"id":1002,"customer":"Ann Lee","state":"open","total":10,"placed":"2026-12-23T09:00:07.000Z"},{"id":1005,"customer":"Ann Lee","state":"open","total":1,"placed":"2026-12-23T09:00:06.500Z"},{"id":1001,"customer":"Cy Ray","state":"paid","total":20,"placed":"2026-12-23T09:00:05.000Z"}]	-
+# By customer: the names in order, and the highest id first within one customer.
+2026-12-23T09:00:09Z	-	GET /orders	{"sort":"customer"}	200	[{"id":1005,"customer":"Ann Lee","state":"open","total":1,"placed":"2026-12-23T09:00:06.500Z"},{"id":1003,"customer":"Ann Lee","state":"open","total":15,"placed":"2026-12-23T09:00:07.000Z"},{"id":1002,"customer":"Ann Lee","state":"open","total":10,"placed":"2026-12-23T09:00:07.000Z"},{"id":1004,"customer":"Bo Lee Ann","state":"open","total":10,"placed":"2026-12-23T09:00:08.000Z"},{"id":1001,"customer":"Cy Ray","state":"paid","total":20,"placed":"2026-12-23T09:00:05.000Z"}]	-
+# A page of one.
+2026-12-23T09:00:10Z	-	GET /orders	{"limit":1}	200	[{"id":1004,"customer":"Bo Lee Ann","state":"open","total":10,"placed":"2026-12-23T09:00:08.000Z"}]	-
+# `from` takes the orders placed at that very moment.
+2026-12-23T09:00:11Z	-	GET /orders	{"from":"2026-12-23T09:00:07Z","until":"2026-12-23T09:00:08Z"}	200	[{"id":1003,"customer":"Ann Lee","state":"open","total":15,"placed":"2026-12-23T09:00:07.000Z"},{"id":1002,"customer":"Ann Lee","state":"open","total":10,"placed":"2026-12-23T09:00:07.000Z"}]	-
+# The ledger goes by the time. Two orders at the same moment are in id order, and each balance counts only the orders up to it.
+2026-12-23T09:00:12Z	-	GET /customers/:id/ledger	{"id":1}	200	[{"id":1005,"placed":"2026-12-23T09:00:06.500Z","total":1,"balance":1},{"id":1002,"placed":"2026-12-23T09:00:07.000Z","total":10,"balance":11},{"id":1003,"placed":"2026-12-23T09:00:07.000Z","total":15,"balance":26}]	-
+# Two items that brought in the same come in the order of their names. `from` takes an order placed at that moment.
+2026-12-23T09:00:13Z	-	GET /reports/items	{}	200	[{"item":"rye","count":3,"income":20},{"item":"tea","count":4,"income":20},{"item":"ale","count":2,"income":16}]	-
+2026-12-23T09:00:14Z	-	GET /reports/items	{"from":"2026-12-23T09:00:07Z"}	200	[{"item":"rye","count":3,"income":20},{"item":"ale","count":1,"income":15}]	-
+# The better match comes first: Bo Lee Ann has both words.
+2026-12-23T09:00:15Z	-	GET /customers/search	{"q":"lee or bo"}	200	[{"id":2,"name":"Bo Lee Ann"},{"id":1,"name":"Ann Lee"}]	-
+2026-12-23T09:00:16Z	-	POST /orders/:id/pay	{"id":1002}	200	{"id":1002,"customer":1,"state":"paid","total":10,"placed":"2026-12-23T09:00:07.000Z","lines":[{"item":"rye","count":1,"price":10}]}	?
+2026-12-23T09:00:16Z	-	POST /orders/:id/pay	{"id":1003}	200	{"id":1003,"customer":1,"state":"paid","total":15,"placed":"2026-12-23T09:00:07.000Z","lines":[{"item":"ale","count":1,"price":15}]}	?
+2026-12-23T09:00:16Z	-	POST /orders/:id/pay	{"id":1005}	200	{"id":1005,"customer":1,"state":"paid","total":1,"placed":"2026-12-23T09:00:06.500Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+# The comments of one order do not show those of another.
+2026-12-23T09:00:18Z	-	POST /orders/:id/comments	{"id":1001,"text":"where is it"}	200	{"id":2001,"order":1001,"text":"where is it","written":"2026-12-23T09:00:18.000Z"}	?
+2026-12-23T09:00:19Z	-	POST /orders/:id/comments	{"id":1002,"text":"and this one"}	200	{"id":2002,"order":1002,"text":"and this one","written":"2026-12-23T09:00:19.000Z"}	?
+2026-12-23T09:00:20Z	-	GET /orders/:id/comments	{"id":1001}	200	[{"id":2001,"depth":0,"text":"where is it"}]	-
+# A day and a microsecond after it was placed, an order is sent. One placed exactly a day before is not, and an open one never is.
+2026-12-24T09:00:05.000001Z	-	POST /orders/send	{}	200	[1001]	?
+2026-12-24T09:00:06.5Z	-	POST /orders/send	{}	200	[]	-
+2026-12-24T09:00:09Z	-	POST /orders/send	{}	200	[1002,1003,1005]	?

@@ -1,15 +1,15 @@
 A handler never ends.
 
 expect: stories FAILED
-shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still running after 5s
+shows: notes/stories/changed_first.tsv:5: notes_list GET /notes {"limit":1} is still running after 5s
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -7,6 +7,7 @@
- 	after := input.after.? or_else 0
- 	limit := int(input.limit)
- 	found: [dynamic]Note
+@@ -3,6 +3,7 @@
+ import "../runik"
+ 
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 +	for i := 0; i >= 0; {}
- 	for len(found) < limit {
- 		page := runik.find(&caps.notes, after = after, limit = limit)
- 		for note in page {
+ 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
+ }
+ 

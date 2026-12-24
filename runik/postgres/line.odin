@@ -73,6 +73,7 @@ Line :: struct {
 	heard_at:   time.Tick,
 	done:       queue.Queue(^Held), // turns that have all their answers, to go on with
 	problem:    string, // why it is down
+	late:       map[u64]bool, // the statements of Store.late that this connection has prepared
 }
 
 Mode :: enum u8 {
@@ -94,6 +95,7 @@ Held :: struct {
 	values:     []any,
 	// The answer of the question that is out, as it comes in.
 	shape:      ^Shape,
+	fit:        ^runik.Fit, // where its columns go
 	rows:       [dynamic]rawptr,
 	size:       int, // of the values of all its rows, in bytes
 	count:      i64, // rows that the statement changed
@@ -127,12 +129,18 @@ Mine :: struct {
 	lane:         queue.Queue(^Held),
 	lane_is_busy: bool,
 	paces:        map[u64]Pace,
+	fits:         map[Fit_Key]^runik.Fit,
 	// After a connection that could not be made, none is tried before this.
 	retry_at:     time.Tick,
 	pause:        time.Duration,
 }
 @(thread_local)
 my: Mine
+
+Fit_Key :: struct {
+	statement: u64,
+	row:       typeid,
+}
 
 READS :: "begin isolation level repeatable read read only"
 WRITES :: "begin isolation level serializable"
@@ -154,6 +162,9 @@ CHUNK :: 256
 // No question brings back more than this. The values of its rows are counted while they come in, and when
 // there are more, the rest is thrown away as it arrives.
 LIMIT :: 16 * 1024 * 1024
+
+// A statement has at most so many parameters.
+MOST_VALUES :: 64
 
 heap :: proc() -> runtime.Allocator {
 	return runtime.heap_allocator()
@@ -181,10 +192,18 @@ note_pace :: proc(key: u64, took: time.Duration) {
 lines_of :: proc(store: ^Store) -> []^Line {
 	if my.store != store {
 		context.allocator = heap()
+		for _, fit in my.fits {
+			delete(fit.places)
+			delete(fit.problem)
+			free(fit)
+		}
+		delete(my.fits)
+		delete(my.paces)
 		my = {
 			store = store,
 			lines = make([]^Line, store.lines_each),
 			paces = make(map[u64]Pace),
+			fits  = make(map[Fit_Key]^runik.Fit),
 		}
 		queue.init(&my.waiting)
 		queue.init(&my.lane)
@@ -284,6 +303,11 @@ connect :: proc(o: ^Opening) {
 			pq.clear(result)
 		}
 		if o.problem == "" {
+			if _, err := sql(&db, store.limits); err.message != "" {
+				o.problem = err.message
+			}
+		}
+		if o.problem == "" {
 			pq.enterPipelineMode(db.conn)
 			pq.setnonblocking(db.conn, 1)
 			o.conn = db.conn
@@ -338,6 +362,7 @@ down :: proc(line: ^Line, problem: string) {
 		line.conn, line.socket = nil, 0
 	}
 	line.is_held, line.is_single, line.asked = false, false, 0
+	clear(&line.late)
 	if was == .Opening {
 		// A connection that worked is made again at once. When one cannot be made, no other is tried either
 		// before a pause, which gets longer every time.
@@ -365,7 +390,11 @@ down :: proc(line: ^Line, problem: string) {
 }
 
 result_fault :: proc(conn: rawptr, result: rawptr) -> Fault {
-	message := strings.trim_space(strings.clone_from_cstring(pq.errorMessage(conn)))
+	// The message of the result alone, without "ERROR:" and the lines that the connection adds to it.
+	message := strings.trim_space(strings.clone_from_cstring(pq.resultErrorField(result, 'M')))
+	if message == "" {
+		message = strings.trim_space(strings.clone_from_cstring(pq.errorMessage(conn)))
+	}
 	return {
 		state   = strings.clone_from_cstring(pq.resultErrorField(result, 'C')),
 		message = message if message != "" else "the server did not say why",
@@ -374,8 +403,8 @@ result_fault :: proc(conn: rawptr, result: rawptr) -> Fault {
 }
 
 send_statement :: proc(line: ^Line, shape: ^Shape, values: [][]byte, nulls: []bool) {
-	pointers: [64]rawptr
-	lengths, formats: [64]c.int
+	pointers: [MOST_VALUES]rawptr
+	lengths, formats: [MOST_VALUES]c.int
 	nothing := "x"
 	for value, i in values {
 		pointers[i], lengths[i], formats[i] = raw_data(value), c.int(len(value)), 1
@@ -510,6 +539,12 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 	}
 
 	shape, known := store.shapes[statement.key]
+	is_late := false
+	if !known && store.tries {
+		sync.guard(&store.lock)
+		shape, is_late = store.late[statement.key]
+		known = is_late
+	}
 	if !known {
 		give_back(line, took)
 		q.problem = "it was not read when the app opened"
@@ -520,7 +555,15 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 		q.problem = fmt.aprintf("it has %d parameters, and the handler gives it %d values", len(shape.params), len(values))
 		return .Refused
 	}
-	many := q.verb == .Find
+	many := q.verb == .Find || (q.verb == .Query && !q.counts)
+	fit: ^runik.Fit
+	if q.verb == .Read || many {
+		if fit = fit_of(statement.key, shape, q.row); fit.problem != "" {
+			give_back(line, took)
+			q.problem = fit.problem
+			return .Refused
+		}
+	}
 	bytes := make([][]byte, len(values))
 	nulls := make([]bool, len(values))
 	for value, i in values {
@@ -548,6 +591,14 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 	if locks.text != "" {
 		order_on(line, h, locks)
 	}
+	if is_late && !line.late[statement.key] {
+		if line.late.allocator.procedure == nil {
+			line.late.allocator = heap()
+		}
+		line.late[statement.key] = true
+		pq.sendPrepare(line.conn, shape.name, strings.clone_to_cstring(shape.text, context.temp_allocator), c.int(len(shape.params)), raw_data(shape.params))
+		queue.push_back(&line.expects, Expected{h, .Order})
+	}
 	send_statement(line, shape, bytes, nulls)
 	if many && CHUNK > 0 {
 		if pq.setChunkedRowsMode != nil {
@@ -557,7 +608,7 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 		}
 	}
 	queue.push_back(&line.expects, Expected{h, .Answer})
-	h.asking, h.shape = q, shape
+	h.asking, h.shape, h.fit = q, shape, fit
 	h.rows, h.size, h.count, h.problem = {}, 0, 0, ""
 	send_off(line, h)
 	return .Waits
@@ -645,6 +696,12 @@ take_answer :: proc(h: ^Held, result: rawptr, status: c.int) {
 		h.count = count_of(result)
 		pq.clear(result)
 		return
+	case .Query:
+		if q.counts {
+			h.count = count_of(result)
+			pq.clear(result)
+			return
+		}
 	}
 	if h.problem != "" || pq.ntuples(result) == 0 {
 		pq.clear(result)
@@ -680,7 +737,9 @@ go_on :: proc(h: ^Held, line: ^Line) {
 	t := h.turn
 	context.allocator = runik.memory_of(t)
 	context.temp_allocator = context.allocator
-	collides := h.fault.state == SERIALIZATION_FAILURE || h.fault.state == DEADLOCK
+	// A lock that it waited too long for is as if somebody else had changed what it read. So is the end of the
+	// time of somebody else, see refused.
+	collides := h.fault.state == SERIALIZATION_FAILURE || h.fault.state == DEADLOCK || h.fault.state == LOCK_NOT_AVAILABLE || not_mine(h)
 	if h.ending == .No {
 		step := runik.Step.Done
 		if h.fault.message != "" {
@@ -793,8 +852,24 @@ refused :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 		return .Taken
 	case "08000", "08003", "08006", "57P01", "57P02", "57P03":
 		return .Lost
+	case SERIALIZATION_FAILURE, DEADLOCK, LOCK_NOT_AVAILABLE:
+		// Only a question outside of a transaction gets here. It holds nothing, so it starts from nothing.
+		return .Again
+	case QUERY_CANCELED:
+		if not_mine(h) {
+			return .Again
+		}
+		q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", h.turn.app.patience)
 	}
 	return .Refused
+}
+
+// not_mine says whether the statement timeout that stopped a turn belongs to another statement. Postgres can
+// end the time of a statement after its answer has gone, while the rest of it is on its way, and then stops
+// the next statement on the connection, which may be of another turn. One that was sent less than the patience
+// ago cannot have used it up.
+not_mine :: proc(h: ^Held) -> bool {
+	return h.fault.state == QUERY_CANCELED && time.tick_since(h.sent) < h.turn.app.patience
 }
 
 // answer gives the question what came back for it.
@@ -804,6 +879,11 @@ answer :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 		return .Refused
 	}
 	#partial switch q.verb {
+	case .Query:
+		if q.counts {
+			q.changed = h.count
+			return .Done
+		}
 	case .Create:
 		q.rows = make([]rawptr, 1)
 		q.rows[0] = q.value
@@ -821,13 +901,24 @@ answer :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 	return .Done
 }
 
-// decode_rows puts the rows of one result into rows of the table of the question, whose fields are its columns
-// in their order. Texts stay where
-// libpq has them, so the result lives as long as the turn. It says how many bytes the values had.
+// fit_of says where the columns of a statement go in a row type. A thread works it out once.
+fit_of :: proc(key: u64, shape: ^Shape, row: ^runtime.Type_Info) -> ^runik.Fit {
+	fit, known := my.fits[{key, row.id}]
+	if !known {
+		context.allocator = heap()
+		fit = runik.fit_columns(shape.names, row)
+		my.fits[{key, row.id}] = fit
+	}
+	return fit
+}
+
+// decode_rows puts the rows of one result into values of the row type of the question, each column where its
+// fit says. Texts stay where libpq has them, so the result lives as long as the turn. It says how many bytes the
+// values had.
 decode_rows :: proc(h: ^Held, result: rawptr) -> (size: int, problem: string) {
-	shape, row, fields := h.shape, type_info_of(h.asking.table.type), runik.fields_of(h.asking.table)
-	if int(pq.nfields(result)) != int(fields.field_count) {
-		return 0, fmt.aprintf("a row came with %d columns, and the table has %d", pq.nfields(result), fields.field_count)
+	shape, row, fit := h.shape, h.asking.row, h.fit
+	if int(pq.nfields(result)) != len(fit.places) {
+		return 0, fmt.aprintf("a row came with %d columns, and the statement has %d", pq.nfields(result), len(fit.places))
 	}
 	step := mem.align_forward_int(max(row.size, 1), 8)
 	count := int(pq.ntuples(result))
@@ -837,9 +928,9 @@ decode_rows :: proc(h: ^Held, result: rawptr) -> (size: int, problem: string) {
 	}
 	for i in 0 ..< count {
 		one := &all[i * step]
-		for j in 0 ..< int(fields.field_count) {
-			at := rawptr(uintptr(one) + fields.offsets[j])
-			type := fields.types[j]
+		for place, j in fit.places {
+			at := rawptr(uintptr(one) + place.at)
+			type := place.type
 			if pq.getisnull(result, c.int(i), c.int(j)) != 0 {
 				if !runik.is_maybe(type) {
 					return size, fmt.aprintf("%s is null in row %d, and its field is a %s, which cannot be empty", shape.names[j], len(h.rows) + 1, runik.type_text(type))

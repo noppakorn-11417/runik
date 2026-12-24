@@ -1,0 +1,16 @@
+A page puts a text of a user where a browser would run it.
+
+expect: test FAILED
+shows: arena/pages/fortunes.html:8: onclick holds code, and a value there could become a part of it
+
+--- a/arena/pages/fortunes.html
++++ b/arena/pages/fortunes.html
+@@ -5,7 +5,7 @@
+ <table>
+ <tr><th>id</th><th>message</th></tr>
+ {{#fortunes}}
+-<tr><td>{{id}}</td><td>{{message}}</td></tr>
++<tr><td>{{id}}</td><td onclick="tell('{{message}}')">{{id}}</td></tr>
+ {{/fortunes}}
+ </table>
+ </body>

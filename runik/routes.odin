@@ -123,6 +123,12 @@ add_route :: proc(app: ^App, route: Route) {
 			continue
 		}
 		cap, is_struct := runtime.type_info_base(fields.types[i]).variant.(^runtime.Type_Info_Struct)
+		if is_struct && cap.field_count == 2 && cap.names[1] == "_sql_allowed" {
+			allowed := cap.types[1].variant.(^runtime.Type_Info_Array).elem.variant.(^runtime.Type_Info_Array).count
+			r.sql = transmute(Rights)u8(allowed)
+			append(&r.grants, Grant{at = fields.offsets[i], is_sql = true})
+			continue
+		}
 		if !is_struct || cap.field_count != 4 || cap.names[3] != "_allowed" {
 			complain(app, r.loc, "%s: nobody knows what to put in %v.%s", r.pattern, r.caps, fields.names[i])
 			continue
@@ -134,9 +140,17 @@ add_route :: proc(app: ^App, route: Route) {
 			complain(app, r.loc, "%s: no table holds %v", r.pattern, row.id)
 		}
 		rights := transmute(Rights)u8(allowed)
-		append(&r.grants, Grant{fields.offsets[i], table, rights})
+		append(&r.grants, Grant{at = fields.offsets[i], table = table, rights = rights})
 		r.writes ||= rights & {.Create, .Update, .Delete} != {}
 		r.stores = true
+	}
+	// SQL may do what the operation may do with its tables, and no more: the database holds it to that.
+	tables: Rights
+	for grant in r.grants {
+		tables += grant.rights
+	}
+	if r.sql != {} && r.sql != tables {
+		complain(app, r.loc, "%s: its SQL may do %v, and its tables together %v", r.pattern, r.sql, tables)
 	}
 	// A value that is there already ends the turn with a failure that the handler never returns. The contract
 	// has to say so where a row is added, and a reader of the generated file sees it at the route.
@@ -159,6 +173,13 @@ add_route :: proc(app: ^App, route: Route) {
 	if app.problem == "" {
 		if problem := bad_input(&r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
+		}
+	}
+	if app.problem == "" && r.file != "" {
+		if r.data == nil {
+			complain(app, r.loc, "%s: it answers without anything that could go into %s", r.pattern, r.file)
+		} else {
+			r.page, app.problem = page_named(app, r.file, type_info_of(r.data))
 		}
 	}
 	for earlier in app.routes {
@@ -266,6 +287,15 @@ not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 		}
 	}
 	return fmt.aprintf("%s is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)", type_text(type))
+}
+
+// not_plain_alone is not_plain for a value that stands alone, such as a value for SQL. It may be a Maybe too.
+@(private)
+not_plain_alone :: proc(type: ^runtime.Type_Info) -> (problem: string) {
+	if u, is_union := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_union && len(u.variants) == 1 {
+		return not_plain(u.variants[0])
+	}
+	return not_plain(type)
 }
 
 // json_name is what a field is called outside: postCode for post_code with the tag json:"postCode".

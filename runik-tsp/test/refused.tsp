@@ -7,7 +7,7 @@ using Runik;
 
 @service(#{ title: "Refused" })
 @database("postgres")
-@useAuth(BearerAuth) //! @useAuth comes with phase 2 of the plan
+@useAuth(BearerAuth) //! @useAuth is planned, and not there yet
 namespace Refused;
 
 model NotFound is Failure<404, "not_found">;
@@ -82,9 +82,9 @@ model Fields {
   `e f`: string; //! e f cannot be the name of a field: use letters and digits
   gH: string;
   g_h: string; //! two fields are called g_h in Odin
-  @owner i: Thing.id; //! @owner comes with phase 2 of the plan
+  @owner i: Thing.id; //! @owner is planned, and not there yet
   @unique(NotFound) j: string; //! @unique belongs in a model with @table
-  @secret k: string; //! @secret comes with phase 2 of the plan
+  @secret k: string; //! @secret is planned, and not there yet
 }
 
 enum Words {
@@ -138,7 +138,7 @@ interface Caps {
 
   @route("/c")
   @post
-  @calls(Caps.write) //! @calls comes with phase 2 of the plan
+  @calls(Caps.write) //! @calls is planned, and not there yet
   later(): void;
 }
 
@@ -227,5 +227,15 @@ interface Answers {
   @route("/d")
   @get
   bare(): int64; //! answer with a model or a list: a value on its own has no name and cannot grow
+
+  @route("/e")
+  @get
+  @page("../secret.html")
+  elsewhere(): Plain; //! a page is a file in the folder pages, as in @page("pages/note.html")
+
+  @route("/f")
+  @get
+  @page("pages/list.html")
+  nameless(): Plain[]; //! what goes into a page is a model, so that its values have names
 }
 

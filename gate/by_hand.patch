@@ -1,16 +1,16 @@
-An agent gives itself a right by editing the generated file.
+Somebody gives an operation a right by editing the generated file.
 
-expect: contract FAILED, accepted WAITS
-shows: notes/contract.gen.odin: it changed since a human accepted it
+expect: contract FAILED, queries FAILED, stories FAILED, accepted WAITS
+shows: its SQL may do
 
 --- a/notes/contract.gen.odin
 +++ b/notes/contract.gen.odin
-@@ -32,7 +32,7 @@
+@@ -33,7 +33,7 @@
  Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
  Notes_Read_Caps :: struct {
  	now:   runik.Time,
 -	notes: runik.Cap(Note, Note_Id, {.Read}, Notes_Read_Error),
 +	notes: runik.Cap(Note, Note_Id, {.Read, .Delete}, Notes_Read_Error),
+ 	sql:   runik.Sql({.Read}, Notes_Read_Error),
  }
  Notes_Read_Request :: struct {
- 	id: Note_Id,

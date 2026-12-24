@@ -5,7 +5,7 @@ shows: these differences appear only in the sandbox
 
 --- a/runik/guest.odin
 +++ b/runik/guest.odin
-@@ -112,7 +112,7 @@
+@@ -115,7 +115,7 @@
  		if _, is_error := runtime.type_info_base(type_info_of(result.id)).variant.(^runtime.Type_Info_Union); !is_error {
  			done.data = address_of(result.data)
  		} else if done.failure = int(reflect.get_union_variant_raw_tag(result)); done.failure > 0 {

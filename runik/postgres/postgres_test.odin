@@ -44,6 +44,24 @@ a_record :: proc(t: ^testing.T) {
 }
 
 @(test)
+sql_of_postgres :: proc(t: ^testing.T) {
+	if address := test_database(); address != "" {
+		suite.queries(t, address,
+			#load("suite/echo.sql", string),
+			#load("suite/kind.sql", string),
+			#load("suite/one.sql", string),
+			#load("suite/grow.sql", string),
+			#load("suite/put_tag.sql", string),
+			#load("suite/ids.sql", string),
+			#load("suite/notes.sql", string),
+			#load("suite/peek.sql", string),
+			#load("suite/spoil.sql", string),
+			#load("suite/broken.sql", string),
+		)
+	}
+}
+
+@(test)
 many_at_once :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	admin: Database
@@ -494,7 +512,7 @@ a_free_connection_is_for_the_next_who_waits :: proc(t: ^testing.T) {
 	lines_of((^Store)(app.held))
 	be_short(words.read)
 	read: runik.Turn
-	asks_by_hand(&app, &read, 1, {verb = .Read, table = table, id = 1})
+	asks_by_hand(&app, &read, 1, {verb = .Read, row = type_info_of(Row), table = table, id = 1})
 	until(t, &read)
 	ends_by_hand(&read)
 	for my.lines[0].state == .Opening {
@@ -507,7 +525,7 @@ a_free_connection_is_for_the_next_who_waits :: proc(t: ^testing.T) {
 	until(t, &writer)
 	// Nobody knows yet how long this question takes, so both wait for the connection that the writer has. When
 	// the first has its answer, it turns out to be short.
-	page := runik.Ask{verb = .Find, table = table, field = runik.EVERY_ROW, limit = 10}
+	page := runik.Ask{verb = .Find, row = type_info_of(Row), table = table, field = runik.EVERY_ROW, limit = 10}
 	asks_by_hand(&app, &first, 1, page)
 	asks_by_hand(&app, &second, 1, page)
 	asks_by_hand(&app, &last, 0, {verb = .Create, table = table, value = new_clone(Row{name = "b"})})
@@ -555,4 +573,279 @@ the_server_goes_away :: proc(t: ^testing.T) {
 	ticks(200 * time.Millisecond)
 	testing.expect_value(t, suite.ids(suite.ask(&app, "POST /things", suite.Thing{name = "c"})), "200 2")
 	testing.expect_value(t, tell(t, &admin, "select string_agg(name, ' ' order by id) from things"), "a c")
+}
+
+// ---- SQL that fails well
+
+@(private = "file")
+Pair_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Create}, runik.No_Failure),
+	sql:  runik.Sql({.Create}, runik.No_Failure),
+}
+@(private = "file")
+Look_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Read}, runik.No_Failure),
+	sql:  runik.Sql({.Read}, runik.No_Failure),
+}
+
+// 200 rows of 100,000 bytes: 20 MB, more than a question may bring back.
+@(private = "file")
+BIG :: "select g::bigint as id, repeat('x', 100000) as name from generate_series(1, 200) g"
+// Counts for much longer than anybody waits.
+@(private = "file")
+SLOW :: "select count(*) from generate_series(1, 200000000)"
+
+@(private = "file")
+limits_contract :: proc(app: ^runik.App) {
+	add_row :: proc(caps: ^Pair_Caps) {
+		runik.create(&caps.rows, Row{name = "one"})
+	}
+	all_rows :: proc(caps: ^Look_Caps) -> []Row {
+		return runik.find(&caps.rows)
+	}
+	big :: proc(caps: ^Look_Caps) -> []Row {
+		return runik.query(&caps.sql, BIG, Row)
+	}
+	slow :: proc(caps: ^Look_Caps) -> []i64 {
+		return runik.query(&caps.sql, SLOW, i64)
+	}
+	runik.table(app, "rows", Row)
+	runik.route(app, "POST /row", type_of(add_row), add_row)
+	runik.route(app, "GET /rows", type_of(all_rows), all_rows)
+	runik.route(app, "GET /big", type_of(big), big)
+	runik.route(app, "GET /slow", type_of(slow), slow)
+	runik.queries(app, {{name = "big.sql", data = transmute([]byte)string(BIG)}, {name = "slow.sql", data = transmute([]byte)string(SLOW)}})
+}
+
+// SQL that Postgres does not take keeps the app from opening, and says where it is.
+@(test)
+sql_that_postgres_refuses :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "refused", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	app: runik.App
+	problem := runik.open(&app, proc(app: ^runik.App) {
+		limits_contract(app)
+		runik.queries(app, {{name = "wrong.sql", data = transmute([]byte)string("-- A column that is not there.\nselect id,\n  nothing\nfrom rows")}})
+	}, url)
+	defer runik.close(&app)
+	testing.expect_value(t, problem, `queries/wrong.sql:3: column "nothing" does not exist`)
+}
+
+// An answer over 16 MB and a query that takes longer than the app waits give a 500. Nothing of the turn stays,
+// and the next request is answered.
+@(test)
+sql_that_goes_too_far :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "far", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	// With the usual patience, so that 20 MB have the time to come, however busy the machine is.
+	{
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+		defer runik.close(&app)
+		big := suite.ask(&app, "GET /big")
+		testing.expect_value(t, big.status, 500)
+		testing.expect(t, strings.contains(big.fault, "queries/big.sql: the answer has more than 16777216 bytes"), big.fault)
+		testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	}
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	start := time.tick_now()
+	slow := suite.ask(&app, "GET /slow")
+	testing.expect_value(t, slow.status, 500)
+	testing.expect(t, strings.contains(slow.fault, "queries/slow.sql: it took longer than 300ms"), slow.fault)
+	testing.expect(t, time.tick_since(start) < 2 * time.Second, "the query was not stopped in time")
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 1 2")
+}
+
+// A transaction that a turn leaves alone for longer than the app waits is ended by the server, and nothing of
+// it is saved.
+@(test)
+a_transaction_left_alone :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "alone", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	turn: runik.Turn
+	asks_by_hand(&app, &turn, 0, {verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "left"})})
+	testing.expect(t, tick_until(&turn.has_step))
+	testing.expect_value(t, turn.step, runik.Step.Done)
+	ticks(700 * time.Millisecond)
+	turn.has_step, turn.phase = false, .Ends
+	if finish(&turn, true) == .Waits {
+		tick_until(&turn.is_over)
+	}
+	testing.expect_value(t, tell(t, &admin, "select count(*) from rows"), "0")
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+}
+
+// A turn that waits too long for a lock starts again, as when another turn changed what it read.
+@(test)
+a_lock_that_is_held :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "lock", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	// The connection is there before the lock: preparing its statements would wait for the lock as well.
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	Holder :: struct {
+		url:   string,
+		holds: sync.Sema,
+	}
+	holder := Holder{url = url}
+	locker := thread.create_and_start_with_poly_data(&holder, proc(holder: ^Holder) {
+		db := Database{url = holder.url}
+		if dial(&db, "runik test") != "" {
+			sync.post(&holder.holds)
+			return
+		}
+		defer pq.finish(db.conn)
+		sql(&db, "begin; lock table rows in access exclusive mode")
+		sync.post(&holder.holds)
+		sql(&db, "select pg_sleep(1.2); commit")
+	})
+	defer thread.destroy(locker)
+	sync.wait(&holder.holds)
+	turn := runik.Turn {
+		app    = &app,
+		route  = &app.routes[0],
+		now    = 1,
+		native = true,
+		memory = context.allocator,
+	}
+	runik.play(&turn)
+	thread.join(locker)
+	testing.expect_value(t, turn.out.status, 204)
+	testing.expect(t, turn.tries >= 1, "it did not start again")
+	testing.expect_value(t, tell(t, &admin, "select count(*) from rows"), "2")
+}
+
+// A name means a table of the app, also for the role of an operation that has a schema of its own name.
+@(test)
+names_are_of_the_app :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	schema_for(t, "names", &admin)
+	if admin.conn == nil {return}
+	defer pq.finish(admin.conn)
+	// As Postgres looks names up by default: first in the schema called like the role.
+	url := fmt.aprintf(`%s?options=-csearch_path%%3D%%22%%24user%%22%%2Ctest_names`, admin.url)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	role := (^Store)(app.held).roles[1].name
+	tell(t, &admin, fmt.aprintf(`drop schema if exists "%s" cascade; create schema "%s"; create table "%s".rows (id bigint, name text); insert into "%s".rows values (7, 'not of the app'); grant usage on schema "%s" to "%s"; grant select on "%s".rows to "%s"`, role, role, role, role, role, role, role, role))
+	defer tell(t, &admin, fmt.aprintf(`drop schema "%s" cascade`, role))
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), "200 []")
+}
+
+// In a store to try things in, the server ends the connection of a turn between its last question and its end.
+// The turn hears that nothing was saved, and the next one is answered.
+@(test)
+a_try_loses_its_connection :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "lost_try", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		tries = true,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	turn: runik.Turn
+	asks_by_hand(&app, &turn, 0, {verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "lost"})})
+	testing.expect(t, tick_until(&turn.has_step))
+	h := (^Held)(turn.held)
+	tell(t, &admin, fmt.aprintf("select pg_terminate_backend(%d)", pq.backendPID(h.line.conn)))
+	ticks(200 * time.Millisecond)
+	testing.expect_value(t, len(app.adapter.trying.changed(&turn)), 0)
+	turn.has_step, turn.phase = false, .Ends
+	testing.expect_value(t, finish(&turn, true), runik.Step.Lost)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	// The id that the lost turn took is used up.
+	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 2")
+}
+
+// An app that only reads a table that is not its own leaves it as it is, and makes no table of its own.
+@(test)
+an_app_that_only_reads :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "reads", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	tell(t, &admin, "create table rows (id integer primary key, name text not null); insert into rows values (3, 'there before')")
+	SHAPE :: `select string_agg(column_name || ' ' || data_type || ' ' || coalesce(column_default, '-') || ' ' || is_identity, ', ' order by ordinal_position) from information_schema.columns where table_schema = 'test_reads' and table_name = 'rows'`
+	TABLES :: `select string_agg(tablename, ' ' order by tablename) from pg_tables where schemaname = 'test_reads'`
+	before := tell(t, &admin, SHAPE)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		all_rows :: proc(caps: ^Look_Caps) -> []Row {
+			return runik.find(&caps.rows)
+		}
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /rows", type_of(all_rows), all_rows)
+	}, url), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":3,"name":"there before"}]`)
+	testing.expect_value(t, tell(t, &admin, SHAPE), before)
+	testing.expect_value(t, tell(t, &admin, TABLES), "rows")
+}
+
+// Without a language text has the same order in every database: that of its bytes. A query can ask for Thai.
+@(test)
+the_order_of_text :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "order", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	BYTES :: "select name from rows order by name"
+	THAI :: "select name from rows order by name collate th, id"
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		by_bytes :: proc(caps: ^Look_Caps) -> []string {
+			return runik.query(&caps.sql, BYTES, string)
+		}
+		in_thai :: proc(caps: ^Look_Caps) -> []string {
+			return runik.query(&caps.sql, THAI, string)
+		}
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /bytes", type_of(by_bytes), by_bytes)
+		runik.route(app, "GET /thai", type_of(in_thai), in_thai)
+		runik.queries(app, {{name = "bytes.sql", data = transmute([]byte)string(BYTES)}, {name = "thai.sql", data = transmute([]byte)string(THAI)}})
+	}, url), "")
+	defer runik.close(&app)
+	tell(t, &admin, "insert into rows (name) values ('แมว'), ('ขา'), ('เก้า'), ('ฮา'), ('กา')")
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /bytes")), `200 ["กา","ขา","ฮา","เก้า","แมว"]`)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /thai")), `200 ["กา","เก้า","ขา","แมว","ฮา"]`)
 }

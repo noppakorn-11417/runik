@@ -1,11 +1,11 @@
 #!/bin/sh
-# For a human. Shows how the contract, the stories and the vocabulary differ from what was accepted
+# For a human. Shows how the contract, the stories, queries.txt and the vocabulary differ from what was accepted
 # before and, on "yes", accepts them as they are now.
 #
 #   ./accept [app]     default notes
 #
-# The question on the terminal prevents an accident, not an agent that wants to get past it. What
-# protects the accepted files is reading their diff in version control.
+# The question on the terminal prevents an accident, and not somebody who wants to get past it. What protects
+# the accepted files is that others read their difference in version control.
 cd "$(dirname "$0")" || exit 1
 app=${1:-notes}
 
@@ -22,7 +22,7 @@ case $? in
 	;;
 esac
 
-files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/uncaught.txt 2>/dev/null) $(ls "$app"/stories/*)"
+files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/uncaught.txt "$app"/queries.txt 2>/dev/null) $(ls "$app"/stories/*)"
 for file in $files; do
 	before=$(sed -n "s|^\([0-9a-f]*\) $file\$|\1|p" "$app/accepted.txt" 2>/dev/null)
 	[ "$before" = "$(git hash-object "$file")" ] && continue

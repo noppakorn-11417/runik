@@ -1,0 +1,13 @@
+send.sql    POST /orders/send, in orders_send
+    $1 is first (first := since; since := caps.now - DAY; DAY :: 24 * 60 * 60 * 1_000_000), $2 is 50
+    refused at line 2: permission denied for table orders
+
+take.sql    POST /orders/:id/pay, in orders_pay
+    $1 is order.lines
+    reads stock (all columns), changes stock (left)
+    goes through all of stock
+
+take.sql    POST /orders/:id/pay, in take
+    $1 is items[:] (items := make([dynamic]string), and changed later)
+    reads stock (all columns), changes stock (left)
+    goes through all of stock

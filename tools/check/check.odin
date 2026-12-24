@@ -3,6 +3,8 @@
 //	lint      handlers stay inside the safe part of Odin and use only the words of vocabulary.txt
 //	contract  contract.gen.odin and openapi.json are what contract.tsp says
 //	compile   every handler fits its contract, also in the sandbox, and every warning is an error
+//	queries   the database takes every query, a handler asks each file of queries/, and queries.txt says
+//	          what each one does now
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
 //	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
 //	          the sandbox. Together the stories show every way an operation can end. An app with a database
@@ -11,6 +13,7 @@
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
 //	./check [--json] [app]     default notes
+//	./check --write-queries [app]   for ./generate: write the queries.txt of an app that compiles
 //
 // Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
 package check
@@ -53,10 +56,12 @@ app := "notes"
 root: string // of the project, with a slash at the end
 
 main :: proc() {
-	as_json := false
+	as_json, writes_queries := false, false
 	for arg in os.args[1:] {
 		if arg == "--json" {
 			as_json = true
+		} else if arg == "--write-queries" {
+			writes_queries = true
 		} else {
 			app = strings.trim_suffix(arg, "/")
 		}
@@ -66,6 +71,10 @@ main :: proc() {
 	if _, exit_code := run({"test", "-f", in_app("contract.gen.odin")}); exit_code != 0 {
 		fmt.eprintfln("%s is not an app: it has no contract.gen.odin", app)
 		os.exit(1)
+	}
+	if writes_queries {
+		write_queries()
+		return
 	}
 
 	steps: [dynamic]Step
@@ -79,6 +88,7 @@ main :: proc() {
 	add(&steps, as_json, lint())
 	add(&steps, as_json, contract())
 	compiled := add(&steps, as_json, compile())
+	add(&steps, as_json, queries() if compiled == .ok else Step{name = "queries", status = .skipped, note = "it does not compile"})
 	add(&steps, as_json, test())
 	told := add(&steps, as_json, stories() if compiled == .ok else Step{name = "stories", status = .skipped, note = "it does not compile"})
 	add(&steps, as_json, caught() if told == .ok else Step{name = "caught", status = .skipped, note = "the stories have to pass first"})
@@ -180,11 +190,7 @@ contract :: proc() -> Step {
 		have, _ := os.read_entire_file(in_app(name), context.allocator)
 		want, _ := os.read_entire_file(fmt.aprintf("build/contract/%s", name), context.allocator)
 		if string(have) != string(want) {
-			same := 0
-			for same < min(len(have), len(want)) && have[same] == want[same] {
-				same += 1
-			}
-			append(&problems, Problem{in_app(name), 1 + strings.count(string(have[:same]), "\n"), "this is not what contract.tsp says: run ./generate, and never edit this file"})
+			append(&problems, Problem{in_app(name), line_of_difference(have, want), "this is not what contract.tsp says: run ./generate, and never edit this file"})
 		}
 	}
 	if len(problems) > 0 {
@@ -205,6 +211,128 @@ compile :: proc() -> Step {
 	return passed(NAME)
 }
 
+// line_of_difference gives the first line where a file is not what it should be.
+line_of_difference :: proc(have, want: []byte) -> int {
+	same := 0
+	for same < min(len(have), len(want)) && have[same] == want[same] {
+		same += 1
+	}
+	return 1 + strings.count(string(have[:same]), "\n")
+}
+
+MADE_QUERIES :: "build/queries.txt"
+
+// queries puts together how the handlers ask each query and what the database says it does, as queries.txt.
+// A human reads its difference, so the one of the app has to be what the queries do now.
+queries :: proc() -> Step {
+	NAME :: "queries"
+	txt := in_app("queries.txt")
+	if !has_queries() {
+		if os.exists(txt) {
+			return {name = NAME, status = .failed, problems = slice.clone([]Problem{{txt, 1, "the app has no queries any more: run ./generate"}})}
+		}
+		return passed(NAME, fmt.aprintf("%s has no queries/, so there is nothing to describe", app))
+	}
+	problems, made := make_queries()
+	if made {
+		have, _ := os.read_entire_file(txt, context.allocator)
+		want, _ := os.read_entire_file(MADE_QUERIES, context.allocator)
+		if string(have) != string(want) {
+			problem := Problem{txt, line_of_difference(have, want), "this is not what the handlers and the database say about the queries now: run ./generate, and never edit this file"}
+			problems = slice.concatenate([][]Problem{problems, {problem}})
+		}
+	}
+	if len(problems) > 0 {
+		return {name = NAME, status = .failed, problems = problems}
+	}
+	return passed(NAME)
+}
+
+// write_queries is for ./generate. Only the program of the app can say what a query does, so it has to compile.
+write_queries :: proc() {
+	txt := in_app("queries.txt")
+	if !has_queries() {
+		os.remove(txt)
+		return
+	}
+	reason := ""
+	if compile().status != .ok {
+		reason = "the app does not compile, ./check says why"
+	} else if problems, made := make_queries(); !made {
+		reason = problems[0].message if len(problems) > 0 else "nothing was made"
+	}
+	if reason != "" {
+		fmt.printfln("%s is as it was: %s", txt, reason)
+		return
+	}
+	text, _ := os.read_entire_file(MADE_QUERIES, context.allocator)
+	if err := os.write_entire_file(txt, text); err != nil {
+		fmt.eprintfln("cannot write %s: %v", txt, err)
+		os.exit(1)
+	}
+}
+
+has_queries :: proc() -> bool {
+	infos, _ := os.read_all_directory_by_path(in_app("queries"), context.allocator)
+	for info in infos {
+		if strings.has_suffix(info.name, ".sql") {
+			return true
+		}
+	}
+	return false
+}
+
+// make_queries writes MADE_QUERIES. tools/queries finds where the handlers ask each query, the program of the
+// app asks its database what each one does, and tools/queries puts the two together. That takes a store to
+// try things in, so it is done again only when something it reads has changed.
+make_queries :: proc() -> (problems: []Problem, made: bool) {
+	STAMP :: "build/queries_made"
+	ASKED :: "build/queries_asked.txt"
+	DESCRIBED :: "build/queries_described.json"
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* runik/*.odin runik/*/*.odin tools/queries/*.odin tools/check/*.odin 2>&1`, app})
+	fingerprint := hash_of(covered)
+	if last, err := os.read_entire_file(STAMP, context.allocator); err == nil && string(last) == fingerprint && os.exists(MADE_QUERIES) {
+		return nil, true
+	}
+	os.remove(STAMP)
+	os.remove(MADE_QUERIES)
+	asked, exit_code := run({"build/queries", app})
+	if exit_code != 0 {
+		return problems_in(asked), false
+	}
+	_ = os.write_entire_file(ASKED, asked)
+	if problems = build_program(); len(problems) > 0 {
+		return
+	}
+	env, missing := database_of(app)
+	if missing != "" {
+		return slice.clone([]Problem{{message = missing}}), false
+	}
+	output: string
+	if output, exit_code = run({"sh", "-c", `"$0" queries "$1" >"$2"`, program_path(app), ASKED, DESCRIBED}, env); exit_code != 0 {
+		return said_by_program(app, output), false
+	}
+	output, exit_code = run({"build/queries", app, DESCRIBED, MADE_QUERIES})
+	if exit_code == 0 {
+		_ = os.write_entire_file(STAMP, fingerprint)
+	}
+	return problems_in(output), os.exists(MADE_QUERIES)
+}
+
+// The program of the app is built once for all steps that need it.
+program_built: bool
+program_problems: []Problem
+
+build_program :: proc() -> []Problem {
+	if !program_built {
+		if output, exit_code := run(program_of(app)); exit_code != 0 {
+			program_problems = problems_in(output)
+		}
+		program_built = true
+	}
+	return program_problems
+}
+
 // test takes seconds and tests nothing of the app, so it runs only when something it covers has changed.
 test :: proc() -> Step {
 	NAME :: "test"
@@ -212,7 +340,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin hello/*.odin hello/stories/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -238,6 +366,8 @@ test :: proc() -> Step {
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
+	// It fails when a kind of mistake in SQL is no longer made.
+	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
 	if database != "" {
 		// Every adapter has to pass the suite of runik/suite. These tests run it, and add what is only
 		// about this one.
@@ -254,11 +384,20 @@ test :: proc() -> Step {
 		found, _ := uncaught(ALL_OF_ODIN)
 		append(&problems, ..found)
 	}
-	// An app without a database has nothing of one inside.
-	if expect(&problems, module_of("hello")) && expect(&problems, program_of("hello")) {
-		expect(&problems, {program_path("hello"), "stories", "hello/stories"})
+	// The other apps of this project show what notes does not: hello has no database, and nothing of one inside.
+	for other in OTHERS {
+		if other != "hello" && database == "" {
+			continue
+		}
+		if expect(&problems, module_of(other)) && expect(&problems, program_of(other)) {
+			env, _ := database_of(other)
+			if output, exit_code := run({program_path(other), "stories", fmt.aprintf("%s/stories", other)}, env); exit_code != 0 {
+				append(&problems, ..said_by_program(other, output))
+			}
+		}
 	}
 	append(&problems, ..what_the_lint_misses())
+	append(&problems, ..what_queries_misses())
 	expect(&problems, odin({ODIN, "check", "runik-tsp/test/everything"}, STRICT))
 	expect(&problems, module_of("runik-tsp/test/everything"))
 	if has_node {
@@ -272,6 +411,8 @@ test :: proc() -> Step {
 	return passed(NAME, note)
 }
 
+OTHERS := []string{"hello", "shop", "arena"}
+
 // ALL_OF_ODIN is an app whose handlers use everything the lint allows.
 ALL_OF_ODIN :: "tools/mistakes/all_of_odin"
 
@@ -279,14 +420,11 @@ ALL_OF_ODIN :: "tools/mistakes/all_of_odin"
 // say, as in `counter: int //! a handler has no global variables`. In ALL_OF_ODIN it has nothing to say.
 what_the_lint_misses :: proc() -> []Problem {
 	REFUSED :: "tools/lint/refused"
-	WORDS :: "build/vocabulary.txt" // the one that is accepted may not have a new word yet
-	words, _ := run({"build/lint", "words"})
-	_ = os.write_entire_file(WORDS, words)
-	output, _ := run({"build/lint", ALL_OF_ODIN, WORDS})
+	output, _ := run({"build/lint", ALL_OF_ODIN})
 	problems: [dynamic]Problem
 	append(&problems, ..problems_in(output))
 
-	output, _ = run({"build/lint", REFUSED, WORDS})
+	output, _ = run({"build/lint", REFUSED})
 	said: [dynamic]Problem
 	append(&said, ..problems_in(output))
 	text, _ := os.read_entire_file(REFUSED + "/handlers.odin", context.allocator)
@@ -314,10 +452,27 @@ what_the_lint_misses :: proc() -> []Problem {
 	return problems[:]
 }
 
+// what_queries_misses runs tools/queries on an example of every way a handler can ask a query, with what a
+// program could say about them, and compares what it writes and says with what it has to.
+what_queries_misses :: proc() -> []Problem {
+	EXAMPLE :: "tools/queries/example"
+	MADE :: "build/queries_example.txt"
+	SAID :: "build/queries_example_said.txt"
+	output, _ := run({"build/queries", EXAMPLE, EXAMPLE + "/described.json", MADE})
+	_ = os.write_entire_file(SAID, output)
+	problems: [dynamic]Problem
+	for pair in ([][2]string{{EXAMPLE + "/queries.txt", MADE}, {EXAMPLE + "/said.txt", SAID}}) {
+		if difference, exit_code := run({"diff", "-U1", "-L", "wanted", "-L", "made", pair[0], pair[1]}); exit_code != 0 {
+			append(&problems, Problem{pair[0], 1, fmt.aprintf("tools/queries does something else now\n%s", difference)})
+		}
+	}
+	return problems[:]
+}
+
 stories :: proc() -> Step {
 	NAME :: "stories"
-	if output, exit_code := run(program_of(app)); exit_code != 0 {
-		return {name = NAME, status = .failed, problems = problems_in(output)}
+	if problems := build_program(); len(problems) > 0 {
+		return {name = NAME, status = .failed, problems = problems}
 	}
 	env, missing := database_of(app)
 	if missing != "" {
@@ -327,13 +482,25 @@ stories :: proc() -> Step {
 	if exit_code == 0 {
 		return passed(NAME)
 	}
-	return {name = NAME, status = .failed, problems = problems_in(output)}
+	return {name = NAME, status = .failed, problems = said_by_program(app, output)}
+}
+
+// said_by_program reads the problems that the program of an app prints. It names a query or a page as the app
+// does, "queries/send.sql:4", and here it is seen from the project.
+said_by_program :: proc(dir, output: string) -> []Problem {
+	problems := problems_in(output)
+	for &problem in problems {
+		if strings.has_prefix(problem.file, "queries/") || strings.has_prefix(problem.file, "pages/") {
+			problem.file = fmt.aprintf("%s/%s", dir, problem.file)
+		}
+	}
+	return problems
 }
 
 caught :: proc() -> Step {
 	NAME :: "caught"
 	STAMP :: "build/caught_passed"
-	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt runik/*.odin runik/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/queries/* "$0"/pages/* "$0"/stories/* "$0"/uncaught.txt runik/*.odin runik/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
 	fingerprint := hash_of(covered)
 	last, _ := os.read_entire_file(STAMP, context.allocator)
 	if known, _, note := strings.partition(string(last), " "); known == fingerprint {
@@ -383,7 +550,7 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 	copy, module := fmt.aprintf("build/wrong/%s", dir), fmt.aprintf("build/%s_wrong.wasm", name_of(dir))
 	run({"sh", "-c", `rm -rf "$0" && mkdir -p "$0" && ln -sfn "$PWD/runik" build/wrong/runik`, copy})
 	mistakes: []Mistake
-	refused: [dynamic]string // by the compiler
+	refused: [dynamic]string // by the compiler, and queries by the database
 	for {
 		output, exit_code := run(slice.concatenate([][]string{{"build/mistakes", dir, copy}, refused[:]}))
 		if exit_code != 0 {
@@ -407,17 +574,26 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 			return problems_in(output), ""
 		}
 	}
-	if len(refused) > 0 {
-		note = fmt.aprintf("without %d of %d mistakes, which the compiler refuses", len(refused), len(mistakes))
-	}
 
 	env, missing := database_of(dir)
 	if missing != "" {
 		return slice.clone([]Problem{{message = missing}}), note
 	}
-	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir)}, env)
+	// The copy has a file for each wrong query, which the program reads.
+	wrong_queries := fmt.aprintf("%s/wrong_queries", copy)
+	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir), wrong_queries}, env)
 	if exit_code != 0 {
-		return problems_in(output), note
+		return said_by_program(dir, output), note
+	}
+	said := output
+	for line in strings.split_lines_iterator(&said) {
+		number, _, how := strings.partition(line, " ")
+		if strings.has_prefix(how, "refused") { // a wrong query that the database does not take
+			append(&refused, number)
+		}
+	}
+	if len(refused) > 0 {
+		note = fmt.aprintf("without %d of %d mistakes, which the compiler or the database refuses", len(refused), len(mistakes))
 	}
 	for &m, i in mistakes {
 		number := fmt.tprint(i + 1)
@@ -569,8 +745,10 @@ accepted :: proc() -> Step {
 
 	files: [dynamic]string
 	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
-	if os.exists(in_app("uncaught.txt")) {
-		append(&files, in_app("uncaught.txt"))
+	for name in ([]string{"uncaught.txt", "queries.txt"}) {
+		if os.exists(in_app(name)) {
+			append(&files, in_app(name))
+		}
 	}
 	infos, _ := os.read_all_directory_by_path(in_app("stories"), context.allocator)
 	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
@@ -636,7 +814,7 @@ problems_in :: proc(output: string, only_places := false) -> []Problem {
 
 split_place :: proc(line: string) -> (file: string, number: int, message: string, ok: bool) {
 	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
-	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js"}) {
+	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js", ".sql", ".html"}) {
 		at := strings.index(line, suffix)
 		if at < 0 || strings.contains_any(line[:at], " \t") {
 			continue
@@ -648,6 +826,10 @@ split_place :: proc(line: string) -> (file: string, number: int, message: string
 		digits := 0
 		for end + 1 + digits < len(line) && line[end + 1 + digits] >= '0' && line[end + 1 + digits] <= '9' {
 			digits += 1
+		}
+		// A whole file has no line: "shop/queries/old.sql: no story runs it".
+		if digits == 0 && strings.has_prefix(line[end:], ": ") {
+			return line[:end], 0, line[end + 2:], true
 		}
 		number = strconv.parse_int(line[end + 1:end + 1 + digits], 10) or_continue
 		message = line[end + 1 + digits:]

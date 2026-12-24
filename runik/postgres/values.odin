@@ -21,6 +21,9 @@ FLOAT8 :: 701
 VARCHAR :: 1043
 TIMESTAMPTZ :: 1184
 JSONB :: 3802
+INT4S :: 1007
+TEXTS :: 1009
+INT8S :: 1016
 
 // Postgres counts microseconds from the year 2000, and a Time from 1970.
 SINCE_2000 :: 946_684_800_000_000
@@ -47,6 +50,12 @@ type_name_of :: proc(oid: u32) -> string {
 		return "double precision"
 	case TIMESTAMPTZ:
 		return "timestamptz"
+	case INT8S:
+		return "bigint[]"
+	case INT4S:
+		return "integer[]"
+	case TEXTS:
+		return "text[]"
 	case 1700:
 		return "numeric"
 	case 1082:
@@ -140,8 +149,49 @@ encode :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (bytes: []b
 				return transmute([]byte)name, false, ""
 			}
 		}
+	case ^runtime.Type_Info_Slice:
+		// One dimension and no nulls: how many dimensions, whether it has nulls, the type of its elements; then
+		// its length and its first index, and each element with its length before it.
+		if element := element_of(oid); element != 0 {
+			list := (^runtime.Raw_Slice)(value)
+			b := strings.builder_make()
+			put :: proc(b: ^strings.Builder, n: int) {
+				bytes := transmute([4]byte)i32be(n)
+				strings.write_bytes(b, bytes[:])
+			}
+			put(&b, 1 if list.len > 0 else 0)
+			put(&b, 0)
+			put(&b, int(element))
+			if list.len > 0 {
+				put(&b, list.len)
+				put(&b, 1)
+			}
+			for i in 0 ..< list.len {
+				one, _, wrong := encode(rawptr(uintptr(list.data) + uintptr(i * t.elem_size)), t.elem, element)
+				if wrong != "" {
+					return nil, false, wrong
+				}
+				put(&b, len(one))
+				strings.write_bytes(&b, one)
+			}
+			return b.buf[:], false, ""
+		}
 	}
 	return nil, false, fmt.aprintf("the SQL wants a %s there, and the handler gives a %s", type_name_of(oid), runik.type_text(type))
+}
+
+// element_of is the type of the elements of a list of Postgres, or 0 for another type.
+@(private = "file")
+element_of :: proc(oid: u32) -> u32 {
+	switch oid {
+	case INT8S:
+		return INT8
+	case INT4S:
+		return INT4
+	case TEXTS:
+		return TEXT
+	}
+	return 0
 }
 
 // size_of_type is how many bytes a value of a type of Postgres has in the binary form, or 0 when that differs.
@@ -248,6 +298,46 @@ decode :: proc(data: []byte, oid: u32, type: ^runtime.Type_Info, at: rawptr) -> 
 			}
 			return fmt.aprintf("%q is not one of the values of %s", string(data), runik.type_text(type))
 		}
+	case ^runtime.Type_Info_Slice:
+		element := element_of(oid)
+		if element == 0 {
+			break
+		}
+		// The header is checked as it is read, and so is every length, so that nothing is read past the end.
+		if len(data) < 12 {
+			return "a list came that is shorter than its header"
+		}
+		dimensions := int((^i32be)(raw_data(data))^)
+		n := 0
+		rest := data[12:]
+		if dimensions == 1 && len(data) >= 20 {
+			n = int((^i32be)(&data[12])^)
+			rest = data[20:]
+		} else if dimensions != 0 {
+			return "a list came with more than one dimension, or without its length"
+		}
+		if n < 0 || n > len(rest) / 4 {
+			return "a list came that is shorter than it says"
+		}
+		list, _ := mem.alloc(n * t.elem_size, t.elem.align)
+		(^runtime.Raw_Slice)(at)^ = {list, n}
+		for i in 0 ..< n {
+			if len(rest) < 4 {
+				return "a list came that is shorter than it says"
+			}
+			size := int((^i32be)(raw_data(rest))^)
+			if size < 0 {
+				return "a list came with a null in it, and the field has no room for one"
+			}
+			if size > len(rest) - 4 {
+				return "a value in a list is longer than the list"
+			}
+			if problem = decode(rest[4:][:size], element, t.elem, rawptr(uintptr(list) + uintptr(i * t.elem_size))); problem != "" {
+				return
+			}
+			rest = rest[4 + size:]
+		}
+		return
 	}
 	return no_fit(oid, type)
 }

@@ -3,8 +3,11 @@
 // feature of the language starts out forbidden.
 //
 //	lint words            print the words a handler may use: vocabulary.txt
-//	lint <dir> [words]    check every file of an app against vocabulary.txt, or against another file of
-//	                      words, except what is generated
+//	lint <dir>            check every file of an app, except what is generated
+//
+// A word is allowed when the framework has it now, also before a human has accepted it in vocabulary.txt.
+// Otherwise nobody could accept a new word that a handler uses, because ./accept needs a lint that passes.
+// The step accepted of ./check waits for that human.
 package lint
 
 import "core:fmt"
@@ -86,47 +89,42 @@ Lint :: struct {
 	addresses: map[^ast.Node]bool, // the `&x` nodes that are allowed
 	maps:      map[string]bool, // the variables of the current procedure that are one
 	lookups:   map[^ast.Node]bool, // where such a variable or the type of one is allowed
+	texts:     map[^ast.Node]bool, // the #load of each query, which has been looked at
 	errors:    int,
 }
 
 main :: proc() {
-	if len(os.args) < 2 || len(os.args) > 3 {
-		fmt.eprintln("usage: lint words | lint <dir> [words]")
+	if len(os.args) != 2 {
+		fmt.eprintln("usage: lint words | lint <dir>")
 		os.exit(2)
 	}
 	if os.args[1] == "words" {
-		print_words()
+		fmt.println("# Every outside name a handler may use. ./check builds this from runik/words.odin")
+		fmt.println("# and tools/lint/lint.odin. A change needs ./accept.")
+		for word in words() {
+			fmt.println(word)
+		}
 		return
 	}
 
-	l: Lint
-	path := os.args[2] if len(os.args) == 3 else "vocabulary.txt"
-	vocabulary, err := os.read_entire_file(path, context.allocator)
-	if err != nil {
-		fmt.eprintfln("cannot read %s: %v", path, err)
-		os.exit(1)
+	l := Lint {
+		words = words(),
 	}
-	l.words = strings.split_lines(string(vocabulary))
 	collect_builtins(&l)
 	check_package(&l, os.args[1])
 	os.exit(1 if l.errors > 0 else 0)
 }
 
-print_words :: proc() {
-	fmt.println("# Every outside name a handler may use. ./check builds this from runik/words.odin")
-	fmt.println("# and tools/lint/lint.odin. A change needs ./accept.")
-	words: [dynamic]string
+// words are the public names of runik/words.odin and the procedures of core in CORE.
+words :: proc() -> []string {
+	found: [dynamic]string
 	for decl in parse("runik/words.odin").decls {
 		value := decl.derived.(^ast.Value_Decl) or_continue
-		append(&words, fmt.aprintf("runik.%s", value.names[0].derived.(^ast.Ident).name))
+		append(&found, fmt.aprintf("runik.%s", value.names[0].derived.(^ast.Ident).name))
 	}
-	slice.sort(words[:])
-	for word in words {
-		fmt.println(word)
-	}
-	for word in CORE {
-		fmt.println(word)
-	}
+	slice.sort(found[:])
+	append(&found, ..CORE)
+	return found[:]
 }
 
 parse :: proc(path: string) -> ^ast.File {
@@ -371,7 +369,11 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			l.lookups[n.right] = true
 		}
 	case ^ast.Basic_Directive:
-		if n.name != "soa" && n.name != "simd" {
+		switch {
+		case n.name == "load" && l.texts[n]:
+		case n.name == "load":
+			complain(l, n.pos, "#load is only for the text of a query, right where it is asked: runik.query(&caps.sql, #load(\"queries/list.sql\", string), Note, ...)")
+		case n.name != "soa" && n.name != "simd":
 			complain(l, n.pos, "#%s is outside the safe subset", n.name)
 		}
 	case ^ast.Enum_Type:
@@ -414,6 +416,9 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			if is_ident && is_field && l.imports[pkg.name] == "runik" {
 				l.addresses[n.args[0]] = true
 			}
+		}
+		if calls(l, n, "query") || calls(l, n, "query_one") || calls(l, n, "execute") {
+			check_query(l, n)
 		}
 	case ^ast.Unary_Expr:
 		if n.op.kind == .And && !l.addresses[n] {
@@ -507,6 +512,50 @@ check_use :: proc(l: ^Lint, names, values: []^ast.Expr) {
 			complain(l, values[0].pos, "nobody uses what runik.exists says")
 		}
 	}
+}
+
+// check_query holds a query to one form, so that whoever reads the handler finds its text in a file, and
+// tools/queries knows which operation asks which file: runik.query(&caps.sql, #load("queries/x.sql", string), ...).
+check_query :: proc(l: ^Lint, call: ^ast.Call_Expr) {
+	word := call.expr.derived.(^ast.Selector_Expr).field.name
+	if !is_name(address_of(call.args[0]), "caps", "sql") || address_of(call.args[0]) == call.args[0] {
+		complain(l, call.args[0].pos, "a query goes through the caps of its operation: runik.%s(&caps.sql, ...)", word)
+	}
+	if len(call.args) < 2 {
+		return
+	}
+	load, is_call := call.args[1].derived.(^ast.Call_Expr)
+	directive: ^ast.Basic_Directive
+	if is_call {
+		directive, _ = load.expr.derived.(^ast.Basic_Directive)
+	}
+	if directive == nil || directive.name != "load" {
+		complain(l, call.args[1].pos, "the text of a query is a file of its own: put it in queries/<name>.sql next to the handlers, and write #load(\"queries/<name>.sql\", string) here")
+		return
+	}
+	l.texts[directive] = true
+	path := ""
+	if len(load.args) == 2 && is_name(load.args[1], "string") {
+		if text, is_text := load.args[0].derived.(^ast.Basic_Lit); is_text {
+			path = text.tok.text
+		}
+	}
+	name := strings.trim_suffix(strings.trim_prefix(path, `"queries/`), `.sql"`)
+	if len(name) == len(path) - len(`"queries/.sql"`) && name != "" && !strings.contains_any(name, `/\"`) {
+		return
+	}
+	complain(l, call.args[1].pos, "a query is a file in the folder queries of the app, loaded as text: #load(\"queries/<name>.sql\", string)")
+}
+
+// is_name tells whether an expression is a name, or a field of one, as in is_name(x, "caps", "sql") for caps.sql.
+is_name :: proc(expr: ^ast.Expr, names: ..string) -> bool {
+	#partial switch e in expr.derived {
+	case ^ast.Ident:
+		return len(names) == 1 && e.name == names[0]
+	case ^ast.Selector_Expr:
+		return len(names) > 1 && e.field.name == names[len(names) - 1] && is_name(e.expr, ..names[:len(names) - 1])
+	}
+	return false
 }
 
 // calls tells whether an expression is a call of this word of the framework.

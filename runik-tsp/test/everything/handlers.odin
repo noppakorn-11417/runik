@@ -30,9 +30,15 @@ orders_read :: proc(caps: ^Orders_Read_Caps, input: Orders_Read_Request) -> (nam
 	return
 }
 
+orders_show :: proc(caps: ^Orders_Show_Caps, input: Orders_Show_Request) -> (named: Named_Order, err: Orders_Show_Error) {
+	order := runik.read(&caps.orders, input.id, Not_Found{"no such order"}) or_return
+	return {id = order.id, state = order.state, lines = order.lines, paid_at = order.paid_at}, nil
+}
+
 orders_set_line :: proc(caps: ^Orders_Set_Line_Caps, input: Orders_Set_Line_Request) -> (order: Order, err: Orders_Set_Line_Error) {
 	order = runik.read(&caps.orders, input.id, Not_Found{"no such order"}) or_return
-	if int(input.line_number) > len(order.lines) {
+	lines := runik.query_one(&caps.sql, #load("queries/lines.sql", string), i64, Not_Found{"no such order"}, input.id) or_return
+	if i64(input.line_number) > lines {
 		return {}, Not_Found{"no such line"}
 	}
 	order.lines[input.line_number - 1] = {input.item, input.count}

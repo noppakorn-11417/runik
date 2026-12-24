@@ -1,0 +1,15 @@
+The columns fit and the query is wrong: a page starts with the last row of the page before.
+
+expect: stories FAILED
+shows: notes/stories/pages.tsv
+
+--- a/notes/queries/list.sql
++++ b/notes/queries/list.sql
+@@ -1,6 +1,6 @@
+ -- Notes after $2 whose title contains $1, in the order they were made. At most $3.
+ select id, title, body
+ from notes
+-where id > $2 and position($1 in title) > 0
++where id >= $2 and position($1 in title) > 0
+ order by id
+ limit $3

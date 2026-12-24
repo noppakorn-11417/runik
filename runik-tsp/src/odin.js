@@ -19,7 +19,11 @@ const struct = (name, fields) => {
   ];
 };
 
-export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, runik) {
+const RIGHTS = ["Read", "Create", "Update", "Delete"];
+const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
+
+// `queries` says whether the app has a folder queries with SQL in it.
+export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, runik, queries) {
   const blocks = [
     ["// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.", `package ${name}`],
     [`import "${runik}"`],
@@ -49,8 +53,15 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
         { name: "now", type: "runik.Time" },
         ...caps.map(({ table, row, rights }) => ({
           name: table,
-          type: `runik.Cap(${row}, ${row}_Id, {${rights.map((right) => `.${right}`).join(", ")}}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
+          type: `runik.Cap(${row}, ${row}_Id, ${set(rights)}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
         })),
+        // SQL may do what the operation may do with all of its tables together.
+        ...(caps.length > 0
+          ? [{
+            name: "sql",
+            type: `runik.Sql(${set(RIGHTS.filter((right) => caps.some(({ rights }) => rights.includes(right))))}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
+          }]
+          : []),
       ]),
       ...(input.length > 0 ? struct(`${name}_Request`, input) : []),
       ...(errors.length > 0 ? [`${name}_Error :: union {${errors.join(", ")}}`] : []),
@@ -58,12 +69,15 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   }
   blocks.push([
     "contract :: proc(app: ^runik.App) {",
+    ...(operations.some(({ page }) => page !== undefined) ? ['\trunik.pages(app, #load_directory("pages"))'] : []),
     ...tables.flatMap(({ name, row, indexes, uniques }) => [
       `\trunik.table(app, "${name}", ${row})`,
       ...uniques.map(({ field, failure }) => `\trunik.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
       ...indexes.map((fields) => `\trunik.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
     ]),
-    ...operations.map(({ pattern, name, handler, taken }) => `\trunik.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""})`),
+    ...operations.map(({ pattern, name, handler, taken, page }) =>
+      `\trunik.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""}${page === undefined ? "" : `, page = "${page}"`})`),
+    ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
     "}",
   ]);
   blocks.push(["main :: proc() {", "\trunik.run(contract)", "}"]);

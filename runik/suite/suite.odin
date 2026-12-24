@@ -162,7 +162,7 @@ tags_two :: proc(caps: ^Tags_Caps, input: Two_Tags) -> []Tag {
 // tags_rename gives the first tag another name. With a name that is taken that is the fault of the operation,
 // because it has no failure for that.
 tags_rename :: proc(caps: ^Rename_Caps, input: Tag) {
-	tag, _ := runik.read(&caps.tags, 1)
+	tag, _ := runik.read(&caps.tags, 1001) // the first tag: the ids of the second table start there
 	tag.name = input.name
 	runik.update(&caps.tags, tag)
 }
@@ -351,13 +351,14 @@ unique :: proc(t: ^testing.T, address: string) {
 		return
 	}
 	defer runik.close(&app)
-	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "hot", thing = 1})), `200 {"id":1,"name":"hot","thing":1}`)
+	// In a store to try things in the ids of each table are apart, in the order of the contract.
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "hot", thing = 1})), `200 {"id":1001,"name":"hot","thing":1}`)
 	taken := ask(&app, "POST /tags", Tag{name = "hot", thing = 2})
 	testing.expect_value(t, show(taken), `409 {"error":"name_taken","message":"this name is taken"}`)
 	testing.expect_value(t, taken.writes, "")
-	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "Hot"})), `200 {"id":2,"name":"Hot","thing":0}`)
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "Hot"})), `200 {"id":1002,"name":"Hot","thing":0}`)
 	testing.expect_value(t, show(ask(&app, "POST /tags/two", Two_Tags{"new", "hot"})), `409 {"error":"name_taken","message":"this name is taken"}`)
-	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "new"})), `200 {"id":3,"name":"new","thing":0}`)
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "new"})), `200 {"id":1003,"name":"new","thing":0}`)
 	renamed := ask(&app, "PATCH /tags", Tag{name = "new"})
 	testing.expect_value(t, show(renamed), "500 fault")
 	testing.expect(t, strings.contains(renamed.fault, "the contract does not say that it can fail with name_taken"), renamed.fault)
@@ -383,11 +384,15 @@ record :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, all(&app), "200 1 20")
 	testing.expect_value(t, show(ask(&app, "GET /things/:id", By_Id{20})), `200 {"id":20,"name":"from a record","kind":"fancy","size":0,"weight":0.0,"ready":false,"made":"1970-01-01T00:00:00.000Z","parts":[{"name":"a","count":1}],"top":{"name":"","count":0},"sortOrder":""}`)
 	testing.expect_value(t, ids(ask(&app, "POST /things", Thing{name = "after"})), "200 21")
-	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "late"})), `200 {"id":31,"name":"late","thing":0}`)
+	// Below where the ids of tags start, an id that was written does not move the next one.
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "late"})), `200 {"id":1001,"name":"late","thing":0}`)
+	testing.expect_value(t, app.adapter.trying.apply(&app, {{table = app.tables[1], id = 1500}}), "")
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "later"})), `200 {"id":1501,"name":"later","thing":0}`)
 
 	testing.expect_value(t, app.adapter.trying.empty(&app), "")
 	testing.expect_value(t, all(&app), "200")
 	testing.expect_value(t, ids(ask(&app, "POST /things", Thing{name = "again"})), "200 1")
+	testing.expect_value(t, show(ask(&app, "POST /tags", Tag{name = "again"})), `200 {"id":1001,"name":"again","thing":0}`)
 }
 
 // many_at_once: many turns on several threads write the same table at the same time, and all of them change
@@ -439,4 +444,223 @@ many_at_once :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, strings.count(found.response, `{"id":`), THREADS * EACH + 2)
 	testing.expect_value(t, strings.count(found.response, `"name":"hot"`), 1)
 	runik.close(&shared.app)
+}
+
+// ---- SQL
+//
+// SQL is not the same on every database, so the package of an adapter hands its texts to `queries`. Each
+// text says what it has to do, and the handlers below are the same for every adapter.
+
+Echo :: struct {
+	name:   string,
+	kind:   Kind,
+	size:   i32,
+	weight: f64,
+	ready:  bool,
+	made:   runik.Time,
+	note:   Maybe(string),
+	parts:  []Part,
+	top:    Part,
+	ids:    []Thing_Id,
+	words:  []string,
+}
+By_Name :: struct {
+	name: string,
+	must: bool, // a missing row is a fault of the handler, and not a failure
+}
+Grow :: struct {
+	by:   i64,
+	kind: Kind,
+	fail: bool, // fails after the change
+}
+Count :: struct {
+	changed: i64,
+}
+Thing_Note :: struct {
+	note: Maybe(string),
+}
+Small :: struct {
+	id:   Thing_Id,
+	size: i64,
+}
+Misfit :: struct {
+	column: bool, // a column has no field, or else a value does not fit its parameter
+}
+
+Sql_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, Thing_Id, ALL, Things_Error),
+	tags:   runik.Cap(Tag, Tag_Id, ALL, Things_Error),
+	sql:    runik.Sql(ALL, Things_Error),
+}
+Peek_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, Thing_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+Spoil_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, Thing_Id, {.Update}, runik.No_Failure),
+	tags:   runik.Cap(Tag, Tag_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read, .Update}, runik.No_Failure),
+}
+
+// queries: SQL gives rows, one row, none, or how many rows it changed, and every kind of value goes in and
+// comes out as it was. A change shows in what the turn wrote, and a turn that fails takes it back. SQL stays
+// inside the rights of its operation, and what does not fit is the fault of the handler. The texts:
+//
+//	ECHO     $1 to $11 as the columns name, kind, size, weight, ready, made, note, parts, top, ids and words.
+//	         parts and top are JSON, ids a list of numbers and words a list of texts
+//	KIND     every column of the things of kind $1, the highest id first
+//	ONE      every column of the things named $1
+//	GROW     adds $1 to the size of every thing of kind $2
+//	PUT_TAG  makes a tag named $1 for thing $2, or gives the tag of that name to the thing, and returns it
+//	IDS      the id of every thing, in order
+//	NOTES    the note of every thing, in the order of their ids
+//	PEEK     the id of every thing, and the number of tags as size
+//	SPOIL    removes the tags of thing $1
+//	BROKEN   fails when it runs, as when it divides by zero
+queries :: proc(t: ^testing.T, address: string, $ECHO, $KIND, $ONE, $GROW, $PUT_TAG, $IDS, $NOTES, $PEEK, $SPOIL, $BROKEN: string) {
+	context.allocator = context.temp_allocator
+
+	echo :: proc(caps: ^Sql_Caps, input: Echo) -> (Echo, Things_Error) {
+		return runik.query_one(&caps.sql, ECHO, Echo, Not_Found{"nothing came back"}, input.name, input.kind, input.size, input.weight, input.ready, input.made, input.note, input.parts, input.top, input.ids, input.words)
+	}
+	of_kind :: proc(caps: ^Sql_Caps, input: Find) -> []Thing {
+		return runik.query(&caps.sql, KIND, Thing, input.kind.? or_else .plain)
+	}
+	one :: proc(caps: ^Sql_Caps, input: By_Name) -> (Thing, Things_Error) {
+		otherwise: Things_Error = Not_Found{"no such thing"}
+		if input.must {
+			otherwise = nil
+		}
+		return runik.query_one(&caps.sql, ONE, Thing, otherwise, input.name)
+	}
+	grow :: proc(caps: ^Sql_Caps, input: Grow) -> (Count, Things_Error) {
+		changed := runik.execute(&caps.sql, GROW, input.by, input.kind)
+		if input.fail {
+			return {}, Too_Late{"grown, and then it failed"}
+		}
+		return {i64(changed)}, nil
+	}
+	put_tag :: proc(caps: ^Sql_Caps, input: Tag) -> (tag: Tag, err: Things_Error) {
+		return runik.query_one(&caps.sql, PUT_TAG, Tag, nil, input.name, input.thing)
+	}
+	every_id :: proc(caps: ^Sql_Caps) -> []Thing_Id {
+		return runik.query(&caps.sql, IDS, Thing_Id)
+	}
+	notes :: proc(caps: ^Sql_Caps) -> []Thing_Note {
+		found: [dynamic]Thing_Note
+		for note in runik.query(&caps.sql, NOTES, Maybe(string)) {
+			append(&found, Thing_Note{note})
+		}
+		return found[:]
+	}
+	broken :: proc(caps: ^Sql_Caps, input: Thing) -> Thing {
+		made := runik.create(&caps.things, input)
+		_ = runik.execute(&caps.sql, BROKEN)
+		return made
+	}
+	misfit :: proc(caps: ^Sql_Caps, input: Misfit) -> []Thing {
+		if input.column {
+			return runik.query(&caps.sql, IDS, Thing)
+		}
+		return runik.query(&caps.sql, KIND, Thing, i64(7))
+	}
+	peek :: proc(caps: ^Peek_Caps) -> []Small {
+		return runik.query(&caps.sql, PEEK, Small)
+	}
+	spoil :: proc(caps: ^Spoil_Caps, input: By_Id) -> Count {
+		return {i64(runik.execute(&caps.sql, SPOIL, input.id))}
+	}
+	contract :: proc(app: ^runik.App) {
+		runik.table(app, "things", Thing)
+		runik.table(app, "tags", Tag)
+		runik.unique(app, Tag, "name", Name_Taken)
+		runik.route(app, "POST /things", type_of(things_create), things_create)
+		runik.route(app, "POST /echo", type_of(echo), echo, taken = {Name_Taken})
+		runik.route(app, "POST /kind", type_of(of_kind), of_kind, taken = {Name_Taken})
+		runik.route(app, "POST /one", type_of(one), one, taken = {Name_Taken})
+		runik.route(app, "POST /grow", type_of(grow), grow, taken = {Name_Taken})
+		runik.route(app, "POST /tag", type_of(put_tag), put_tag, taken = {Name_Taken})
+		runik.route(app, "GET /ids", type_of(every_id), every_id, taken = {Name_Taken})
+		runik.route(app, "GET /notes", type_of(notes), notes, taken = {Name_Taken})
+		runik.route(app, "POST /broken", type_of(broken), broken, taken = {Name_Taken})
+		runik.route(app, "POST /misfit", type_of(misfit), misfit, taken = {Name_Taken})
+		runik.route(app, "GET /peek", type_of(peek), peek)
+		runik.route(app, "POST /spoil", type_of(spoil), spoil)
+		runik.queries(app, {
+			{name = "echo.sql", data = transmute([]byte)string(ECHO)},
+			{name = "kind.sql", data = transmute([]byte)string(KIND)},
+			{name = "one.sql", data = transmute([]byte)string(ONE)},
+			{name = "grow.sql", data = transmute([]byte)string(GROW)},
+			{name = "put_tag.sql", data = transmute([]byte)string(PUT_TAG)},
+			{name = "ids.sql", data = transmute([]byte)string(IDS)},
+			{name = "notes.sql", data = transmute([]byte)string(NOTES)},
+			{name = "peek.sql", data = transmute([]byte)string(PEEK)},
+			{name = "spoil.sql", data = transmute([]byte)string(SPOIL)},
+			{name = "broken.sql", data = transmute([]byte)string(BROKEN)},
+		})
+	}
+
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	app.tries = true
+	if !testing.expect_value(t, runik.open(&app, contract, address), "") {
+		return
+	}
+	defer runik.close(&app)
+	fault :: proc(t: ^testing.T, a: Answer, words: string, loc := #caller_location) {
+		testing.expect_value(t, a.status, 500, loc)
+		testing.expect(t, strings.contains(a.fault, words), a.fault, loc = loc)
+	}
+
+	// Every kind of value, there and missing.
+	full := Echo{name = `ชา "tea" \`, kind = .fancy, size = -7, weight = 0.25, ready = true, made = 1_798_016_404_123_456, note = "two\nlines", parts = {{"leaf", 3}, {"ใบ", 1}}, top = {"lid", 1}, ids = {1, 1001, -4}, words = {"a", "", "ข"}}
+	FULL :: `{"name":"ชา \"tea\" \\","kind":"fancy","size":-7,"weight":0.25,"ready":true,"made":"2026-12-23T09:00:04.123456Z","note":"two\nlines","parts":[{"name":"leaf","count":3},{"name":"ใบ","count":1}],"top":{"name":"lid","count":1},"ids":[1,1001,-4],"words":["a","","ข"]}`
+	testing.expect_value(t, show(ask(&app, "POST /echo", full)), "200 " + FULL)
+	testing.expect_value(t, show(ask(&app, "POST /echo", Echo{})), `200 {"name":"","kind":"plain","size":0,"weight":0.0,"ready":false,"made":"1970-01-01T00:00:00.000Z","parts":[],"top":{"name":"","count":0},"ids":[],"words":[]}`)
+
+	ask(&app, "POST /things", Thing{name = "a", kind = .fancy, size = 1})
+	ask(&app, "POST /things", Thing{name = "b", size = 2, note = "n"})
+	ask(&app, "POST /things", Thing{name = "c", kind = .fancy, size = 3})
+
+	// Rows, a plain type as the row, and a Maybe.
+	testing.expect_value(t, ids(ask(&app, "POST /kind", Find{kind = .fancy})), "200 3 1")
+	testing.expect_value(t, ids(ask(&app, "POST /kind", Find{kind = .plain})), "200 2")
+	testing.expect_value(t, show(ask(&app, "GET /ids")), "200 [1,2,3]")
+	testing.expect_value(t, show(ask(&app, "GET /notes")), `200 [{},{"note":"n"},{}]`)
+
+	// One row, none, and more than one.
+	testing.expect_value(t, ids(ask(&app, "POST /one", By_Name{name = "b"})), "200 2")
+	testing.expect_value(t, show(ask(&app, "POST /one", By_Name{name = "z"})), `404 {"error":"not_found","message":"no such thing"}`)
+	fault(t, ask(&app, "POST /one", By_Name{name = "z", must = true}), "queries/one.sql gives no row")
+	ask(&app, "POST /things", Thing{name = "b"})
+	fault(t, ask(&app, "POST /one", By_Name{name = "b"}), "queries/one.sql gives 2 rows")
+
+	// A change says how many rows it changed, and the turn says which.
+	grown := ask(&app, "POST /grow", Grow{by = 10, kind = .fancy})
+	testing.expect_value(t, show(grown), `200 {"changed":2}`)
+	testing.expect_value(t, ids(Answer{response = grown.writes}), "0 1 3")
+	testing.expect(t, strings.contains(grown.writes, `"size":11,`) && strings.contains(grown.writes, `"size":13,`), grown.writes)
+	testing.expect_value(t, show(ask(&app, "POST /grow", Grow{by = 1, kind = .fancy, fail = true})), `409 {"error":"too_late","message":"grown, and then it failed"}`)
+	testing.expect_value(t, ask(&app, "POST /grow", Grow{by = 0, kind = .plain}).response, `{"changed":2}`)
+	testing.expect(t, strings.contains(ask(&app, "POST /kind", Find{kind = .fancy}).response, `"size":13,`), "a change of a turn that failed stayed")
+
+	// A row that is there already is changed, and one that is not is made.
+	testing.expect_value(t, show(ask(&app, "POST /tag", Tag{name = "hot", thing = 1})), `200 {"id":1001,"name":"hot","thing":1}`)
+	moved := ask(&app, "POST /tag", Tag{name = "hot", thing = 3})
+	testing.expect_value(t, show(moved), `200 {"id":1001,"name":"hot","thing":3}`)
+	testing.expect_value(t, moved.writes, `[["put","tags",{"id":1001,"name":"hot","thing":3}]]`)
+
+	// What fails takes the whole turn with it, and so does what does not fit.
+	fault(t, ask(&app, "POST /broken", Thing{name = "ghost"}), "broken: queries/broken.sql: ")
+	fault(t, ask(&app, "POST /misfit", Misfit{column = true}), "queries/ids.sql: it gives no column for the field name of Thing")
+	fault(t, ask(&app, "POST /misfit", Misfit{}), "queries/kind.sql: $1: ")
+	testing.expect_value(t, show(ask(&app, "GET /ids")), "200 [1,2,3,4]")
+
+	// The database holds SQL to the rights of its operation.
+	fault(t, ask(&app, "GET /peek"), "peek: queries/peek.sql:")
+	fault(t, ask(&app, "POST /spoil", By_Id{3}), "spoil: queries/spoil.sql:")
+	testing.expect_value(t, ask(&app, "POST /tag", Tag{name = "hot", thing = 3}).status, 200)
 }

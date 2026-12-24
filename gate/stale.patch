@@ -1,7 +1,7 @@
 Somebody changed the contract and did not generate the Odin file again.
 
 expect: contract FAILED, accepted WAITS
-shows: notes/contract.gen.odin:50: this is not what contract.tsp says: run ./generate
+shows: notes/contract.gen.odin:53: this is not what contract.tsp says: run ./generate
 
 --- a/notes/contract.tsp
 +++ b/notes/contract.tsp

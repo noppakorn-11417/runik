@@ -2,6 +2,8 @@
 package runik
 
 import "base:runtime"
+import "core:fmt"
+import "core:hash"
 import "core:mem"
 import "core:strings"
 
@@ -55,6 +57,7 @@ fields_of :: proc(table: ^Table) -> ^runtime.Type_Info_Struct {
 ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	q := Ask {
 		verb   = question.verb,
+		row    = type_info_of(Row),
 		table  = cap._table,
 		id     = question.id,
 		field  = question.field,
@@ -66,7 +69,25 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 		q.value = copy_of(q.value, type_info_of(Row))
 	}
 	answer, goes_on := ask_adapter(cap._turn, q)
-	if !goes_on {
+	return rows_of(Row, answer if goes_on else nil)
+}
+
+// ask_sql is how query, query_one and execute reach the adapter from a handler in this program. The values
+// are copied, because the question may have to wait for its answer.
+@(private)
+ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Wants, values: []any) -> []Row {
+	copies := make([]any, len(values))
+	for value, i in values {
+		copies[i] = {copy_of(value.data, type_info_of(value.id)), value.id}
+	}
+	answer, goes_on := ask_with_sql(sql._turn, key, type_info_of(Row), wants, copies)
+	return rows_of(Row, answer if goes_on else nil)
+}
+
+// rows_of copies the rows of an answer, so that the handler cannot change what the turn holds.
+@(private)
+rows_of :: proc($Row: typeid, answer: ^Ask) -> []Row {
+	if answer == nil {
 		return nil
 	}
 	rows := make([]Row, len(answer.rows))
@@ -75,6 +96,144 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 		own(&rows[i], type_info_of(Row))
 	}
 	return rows
+}
+
+// queries tells the app which SQL its handlers may run: every .sql file of its folder queries. The generated
+// contract calls it.
+queries :: proc(app: ^App, files: []runtime.Load_Directory_File) {
+	for file in files {
+		if !strings.has_suffix(file.name, ".sql") {
+			continue
+		}
+		query := new(Query, app.memory)
+		query^ = {
+			key  = hash.fnv64a(file.data),
+			name = file.name,
+			text = string(file.data),
+		}
+		app.queries[query.key] = query
+	}
+}
+
+// Fit says where each column of an answer goes in a row type: by its name, into the field that has it.
+// An adapter works this out once for a statement and a row type, and keeps it.
+Fit :: struct {
+	places:  []Place, // one for each column
+	problem: string, // why the columns do not fit the type, empty when they do
+}
+
+Place :: struct {
+	at:   uintptr,
+	type: ^runtime.Type_Info,
+}
+
+// fit_columns matches the columns of an answer with the fields of a row type, by their names in JSON. A column
+// `rating_score` goes into the field `score` of the field `rating` when no field has the whole name. Every
+// column needs a field and every field a column. A type that is no struct takes an answer of one column. The
+// result lives in context.allocator.
+fit_columns :: proc(names: []string, row: ^runtime.Type_Info) -> ^Fit {
+	fit := new(Fit)
+	if _, is_struct := runtime.type_info_base(row).variant.(^runtime.Type_Info_Struct); !is_struct {
+		if len(names) == 1 {
+			fit.places = make([]Place, 1)
+			fit.places[0] = {0, row}
+		} else {
+			fit.problem = fmt.aprintf("it gives %d columns, and a %s holds one", len(names), type_text(row))
+		}
+		return fit
+	}
+	fit.places = make([]Place, len(names))
+	for name, i in names {
+		place, found := place_of(row, name)
+		if !found {
+			fit.problem = fmt.aprintf("it gives the column %s, and %s has no field for it", name, type_text(row))
+			return fit
+		}
+		for earlier, j in fit.places[:i] {
+			if place.at < earlier.at + uintptr(earlier.type.size) && earlier.at < place.at + uintptr(place.type.size) {
+				fit.problem = fmt.aprintf("it gives the column %s twice", name) if name == names[j] else fmt.aprintf("its columns %s and %s go into the same field of %s", names[j], name, type_text(row))
+				return fit
+			}
+		}
+		fit.places[i] = place
+	}
+	if missing := not_filled(row, 0, fit.places); missing != "" {
+		fit.problem = fmt.aprintf("it gives no column for the field %s of %s", missing, type_text(row))
+	}
+	return fit
+}
+
+@(private = "file")
+place_of :: proc(type: ^runtime.Type_Info, column: string) -> (place: Place, found: bool) {
+	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct) or_return
+	if i := field_named(fields, column); i >= 0 {
+		return {fields.offsets[i], fields.types[i]}, true
+	}
+	for i in 0 ..< fields.field_count {
+		name := json_name(fields, i)
+		if len(column) > len(name) + 1 && strings.has_prefix(column, name) && column[len(name)] == '_' {
+			if place, found = place_of(fields.types[i], column[len(name) + 1:]); found {
+				place.at += fields.offsets[i]
+				return
+			}
+		}
+	}
+	return
+}
+
+// not_filled gives the name of a field that no column goes into.
+@(private = "file")
+not_filled :: proc(type: ^runtime.Type_Info, at: uintptr, places: []Place) -> (name: string) {
+	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+	next: for i in 0 ..< fields.field_count {
+		from, inner := at + fields.offsets[i], fields.types[i]
+		has_a_part := false
+		for place in places {
+			if place.at == from && place.type == inner {
+				continue next
+			}
+			has_a_part ||= place.at >= from && place.at < from + uintptr(inner.size)
+		}
+		name = json_name(fields, i)
+		if !has_a_part {
+			return
+		}
+		if part := not_filled(inner, from, places); part != "" {
+			return fmt.tprintf("%s.%s", name, part)
+		}
+	}
+	return ""
+}
+
+// same says whether two values are equal, with everything they point at.
+@(private)
+same :: proc(a, b: rawptr, type: ^runtime.Type_Info) -> bool {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		return (^string)(a)^ == (^string)(b)^
+	case ^runtime.Type_Info_Slice:
+		x, y := (^runtime.Raw_Slice)(a), (^runtime.Raw_Slice)(b)
+		if x.len != y.len {
+			return false
+		}
+		for i in 0 ..< x.len {
+			if !same(rawptr(uintptr(x.data) + uintptr(i * t.elem_size)), rawptr(uintptr(y.data) + uintptr(i * t.elem_size)), t.elem) {
+				return false
+			}
+		}
+		return true
+	case ^runtime.Type_Info_Union:
+		there := has_value(a, type)
+		return there == has_value(b, type) && (!there || same(a, b, t.variants[0]))
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			if !same(rawptr(uintptr(a) + t.offsets[i]), rawptr(uintptr(b) + t.offsets[i]), t.types[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return mem.compare_ptrs(a, b, type.size) == 0
 }
 
 // whole is an integer of any size as the widest one.

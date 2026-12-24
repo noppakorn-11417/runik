@@ -1,13 +1,25 @@
 #!/bin/sh
-# Starts the database if it is not running, builds the app for production and serves it.
+# Builds an app for production and serves it. An app with tables gets a database of its own in the Postgres of
+# compose.yaml, which this starts when it is not running.
 #
-#   ./serve [port]     default 8080
+#   ./serve [app] [port]     default notes 8080
 set -eu
 cd "$(dirname "$0")"
-# The password is made on the first start. It stays on this machine: git ignores .env.
-[ -f .env ] || (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >.env)
-docker compose up -d --wait
-. ./.env
-./release notes
-export DATABASE_URL="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/notes"
-exec build/notes_release serve "$@"
+app=notes
+case ${1:-} in
+*[!0-9]*)
+	app=$1
+	shift
+	;;
+esac
+name=$(basename "$app")
+./release "$app"
+if [ -f "$app/database.gen.odin" ]; then
+	# The password is made on the first start. It stays on this machine: git ignores .env.
+	[ -f .env ] || (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >.env)
+	docker compose up -d --wait
+	docker compose exec -T db createdb -U notes "$name" >/dev/null 2>&1 || true # it may be there already
+	. ./.env
+	export DATABASE_URL="postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/$name"
+fi
+exec "build/${name}_release" serve "$@"

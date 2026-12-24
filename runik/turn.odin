@@ -3,16 +3,21 @@ package runik
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:nbio"
 import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 App :: struct {
 	routes:      [dynamic]Route,
 	tables:      [dynamic]^Table,
+	queries:     map[u64]^Query, // the SQL of the app, by the hash of its text
+	pages:       []runtime.Load_Directory_File,
+	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
 	problem:     string, // the first thing that is wrong with the contract
 	fingerprint: u64, // of the contract, to compare with the one in the sandbox
 	sandbox:     Sandbox,
@@ -32,6 +37,7 @@ Outcome :: struct {
 	status:   int,
 	allow:    string, // for a 405: the methods this path does have
 	response: string, // JSON, empty when there is no body
+	page:     string, // HTML, which goes to the client instead. Then only a store to try things in has the JSON too
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
@@ -93,11 +99,16 @@ Attempt :: struct {
 	limit:   int, // of work, 0 for the usual one
 	work:    int, // that it took
 	passed:  ^Passed, // where to put the ones it came by, or nil
+	query:   ^Query, // the wrong text of a query that the mistake makes, or nil
 }
 
 // A handler that asks more questions than this fails.
 @(private)
 MOST_QUESTIONS :: 1000
+
+// How long the database may work on one question, when the app does not say.
+@(private)
+PATIENCE :: 5 * time.Second
 
 // A turn that lost against others this often gives up.
 @(private)
@@ -111,7 +122,11 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
 	app.waiting.allocator = context.allocator
+	app.queries = make(map[u64]^Query)
 	contract(app)
+	if app.problem == "" {
+		app.problem = unused_page(app)
+	}
 	if app.problem != "" {
 		return app.problem
 	}
@@ -131,6 +146,9 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 		return `the contract has tables, and the app has no database: name one in contract.tsp, as in @database("...")`
 	case app.tries && the_adapter.trying == nil:
 		return fmt.aprintf("no story can run on %s: it cannot say which rows a turn changed, or undo one", the_adapter.name)
+	}
+	if app.patience == 0 {
+		app.patience = PATIENCE
 	}
 	app.adapter = the_adapter
 	return app.adapter.open(app, address)
@@ -153,8 +171,16 @@ close :: proc(app: ^App) {
 		delete(r.failures)
 		delete(r.taken)
 		delete(r.grants)
+		if r.page != nil {
+			delete(r.page.pieces)
+			free(r.page)
+		}
 	}
 	delete(app.routes)
+	for _, query in app.queries {
+		free(query)
+	}
+	delete(app.queries)
 	delete(app.waiting)
 	delete(app.problem)
 	when MODULE != "" {
@@ -224,10 +250,11 @@ read_request :: proc(app: ^App, method, target, body: string) -> (route: ^Route,
 }
 
 // match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
-// one it says which methods the path has.
+// one it says which methods the routes have that fit the path best.
 @(private)
 match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: string) {
 	best_shape: u64
+	others_shape := max(u64)
 	others: [dynamic; 16]string
 	for &r in routes {
 		names, values := r.path, path
@@ -242,7 +269,11 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 		switch {
 		case !fits:
 		case r.method != method:
-			if !slice.contains(others[:], r.method) {
+			if shape < others_shape {
+				others_shape = shape
+				clear(&others)
+			}
+			if shape == others_shape && !slice.contains(others[:], r.method) {
 				append(&others, r.method)
 			}
 		case best == nil || shape < best_shape:
@@ -458,7 +489,7 @@ ask_adapter :: proc(t: ^Turn, q: Ask) -> (answer: ^Ask, goes_on: bool) {
 	t.asked += 1
 	if n < len(t.heard) {
 		answer = t.heard[n]
-		if answer.verb != q.verb || answer.table != q.table || answer.id != q.id || answer.field != q.field {
+		if answer.verb != q.verb || answer.table != q.table || answer.id != q.id || answer.field != q.field || answer.query != q.query || !same_values(answer.values, q.values) {
 			fail(t, "it asked something else when it started again. A handler has to do the same every time")
 			t.stop = .Over
 			return nil, false
@@ -509,7 +540,9 @@ answered :: proc(t: ^Turn, step: Step) -> bool {
 		end_taken(t, answer.taken)
 		t.stop = .Over
 	case .Refused:
-		fail(t, fmt.aprintf("%s: %s", answer.table.name, answer.problem))
+		// What the database says about a query may name the file and the line already.
+		name := answer.table.name if answer.query == nil else about(answer.query)
+		fail(t, answer.problem if strings.has_prefix(answer.problem, name) else fmt.aprintf("%s: %s", name, answer.problem))
 		t.stop = .Over
 	case .Lost:
 		say_lost(answer.problem)
@@ -517,6 +550,83 @@ answered :: proc(t: ^Turn, step: Step) -> bool {
 		t.stop = .Over
 	}
 	return false
+}
+
+// ask_with_sql gives a handler the answer to SQL of the app, as ask_adapter does for a word. The values are in
+// the memory of the turn already.
+@(private)
+ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, values: []any) -> (answer: ^Ask, goes_on: bool) {
+	if t.stop != .No {
+		return nil, false
+	}
+	query := t.app.queries[key]
+	switch {
+	case query == nil || query.wrong != 0:
+		fail(t, "it runs SQL that is not a file in the folder queries of this app")
+	case t.route.sql == {}:
+		fail(t, fmt.aprintf("it runs %s, and its operation has no SQL", about(query)))
+	case wants == .Count && t.route.sql & {.Create, .Update, .Delete} == {}:
+		fail(t, fmt.aprintf("it changes rows with %s, and its operation may only read", about(query)))
+	case not_plain_alone(row) != "":
+		fail(t, fmt.aprintf("it wants the rows of %s as %s", about(query), not_plain_alone(row)))
+	}
+	for value, i in values {
+		if t.out.fault != "" {
+			break
+		}
+		if problem := not_plain_alone(type_info_of(value.id)); problem != "" {
+			fail(t, fmt.aprintf("$%d of %s: %s", i + 1, about(query), problem))
+		}
+	}
+	if t.out.fault != "" {
+		t.stop = .Over
+		return nil, false
+	}
+	when MISTAKES {
+		// While a mistake is on that made this query wrong, the adapter gets the wrong text.
+		if t.attempt.query != nil && t.attempt.query.name == query.name {
+			query = t.attempt.query
+		}
+	}
+	sync.atomic_add(&query.asked, 1)
+	if answer, goes_on = ask_adapter(t, {verb = .Query, query = query, values = values, counts = wants == .Count, row = row}); !goes_on {
+		return
+	}
+	switch {
+	case wants == .Count && answer.rows == nil:
+		counted := new(Changed, t.memory)
+		counted.rows = answer.changed
+		answer.rows = make([]rawptr, 1, t.memory)
+		answer.rows[0] = counted
+	case (wants == .One || wants == .Only_One) && len(answer.rows) > 1:
+		fail(t, fmt.aprintf("%s gives %d rows, and query_one wants one", about(query), len(answer.rows)))
+	case wants == .Only_One && len(answer.rows) == 0:
+		fail(t, fmt.aprintf("%s gives no row, and the handler has no failure for that", about(query)))
+	}
+	if t.out.fault != "" {
+		t.stop = .Over
+		return nil, false
+	}
+	return answer, true
+}
+
+// about names a query where somebody can find it.
+@(private)
+about :: proc(query: ^Query) -> string {
+	return fmt.aprintf("queries/%s", query.name)
+}
+
+@(private)
+same_values :: proc(a, b: []any) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for value, i in a {
+		if value.id != b[i].id || !same(value.data, b[i].data, type_info_of(value.id)) {
+			return false
+		}
+	}
+	return true
 }
 
 // end_taken gives the turn the failure that the contract has for a value that is there already.
@@ -558,9 +668,12 @@ perform :: proc(t: ^Turn) {
 			table: ^Table,
 		}
 		at := uintptr(caps) + grant.at
-		if grant.table == nil {
+		switch {
+		case grant.is_sql:
+			(^^Turn)(at)^ = t
+		case grant.table == nil:
 			(^Time)(at)^ = t.now
-		} else {
+		case:
 			(^Raw_Cap)(at)^ = {t, grant.table}
 		}
 	}
@@ -619,13 +732,24 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		return
 	}
 	t.out.status = 204
-	if data != nil {
+	if data == nil {
+		return
+	}
+	t.out.status = 200
+	if t.route.page == nil || t.app.tries {
 		ok: bool
 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
-		t.out.status = 200
+	}
+	if t.route.page != nil {
+		b := strings.builder_make(0, 4 * mem.Kilobyte)
+		if problem := write_page(&b, t.route.page, data); problem != "" {
+			fail(t, problem)
+			return
+		}
+		t.out.page = strings.to_string(b)
 	}
 }
 

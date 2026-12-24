@@ -1,0 +1,14 @@
+A query gives a column of another type than the field it goes into.
+
+expect: stories FAILED
+shows: queries/list.sql: body: the column is a integer, and the field is a string
+
+--- a/notes/queries/list.sql
++++ b/notes/queries/list.sql
+@@ -1,5 +1,5 @@
+ -- Notes after $2 whose title contains $1, in the order they were made. At most $3.
+-select id, title, body
++select id, title, length(body) as body
+ from notes
+ where id > $2 and position($1 in title) > 0
+ order by id

@@ -1,0 +1,9 @@
+No handler asks a query.
+
+expect: queries FAILED, stories FAILED
+shows: notes/queries/count.sql:1: no handler asks it
+
+--- /dev/null
++++ b/notes/queries/count.sql
+@@ -0,0 +1 @@
++select count(*) as count from notes

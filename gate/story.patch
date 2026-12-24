@@ -5,7 +5,7 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -32,7 +32,7 @@
+@@ -16,7 +16,7 @@
  
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
  	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return

@@ -96,12 +96,39 @@ Sum_Answer :: struct {
 	sum: int,
 }
 
+Cheap :: #type proc(caps: ^Cheap_Caps, input: Cheap_Request) -> []string
+Cheap_Caps :: struct {
+	now:   runik.Time,
+	items: runik.Cap(Item, Item_Id, {.Read}, runik.No_Failure),
+	sql:   runik.Sql({.Read}, runik.No_Failure),
+}
+Cheap_Request :: struct {
+	below: f64,
+	limit: i32,
+}
+
+Count :: #type proc(caps: ^Count_Caps, input: Count_Request) -> Count_Answer
+Count_Caps :: struct {
+	now:   runik.Time,
+	items: runik.Cap(Item, Item_Id, {.Read}, runik.No_Failure),
+	sql:   runik.Sql({.Read}, runik.No_Failure),
+}
+Count_Request :: struct {
+	upto: i64,
+}
+Count_Answer :: struct {
+	count: i64,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "items", Item)
 	runik.route(app, "POST /items", Items, items)
 	runik.route(app, "POST /numbers", Numbers, numbers)
 	runik.route(app, "POST /merge", Merge, merge)
 	runik.route(app, "GET /sum/:count", Sum, sum)
+	runik.route(app, "GET /cheap", Cheap, cheap)
+	runik.route(app, "GET /count/:upto", Count, count)
+	runik.queries(app, #load_directory("queries"))
 }
 
 main :: proc() {

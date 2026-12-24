@@ -1,0 +1,263 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "HttpArena",
+    "description": "The two tasks of https://http-arena.com that read a database. Its tables are not ours: they are there before the\napp starts, with 100,000 items and 200 fortunes in them.",
+    "version": "0.0.0"
+  },
+  "tags": [],
+  "paths": {
+    "/async-db": {
+      "get": {
+        "operationId": "items",
+        "description": "Items with a price from min to max. There are never more than 50, and never less than 1 is asked for.",
+        "parameters": [
+          {
+            "name": "min",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 10,
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            "explode": false
+          },
+          {
+            "name": "max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 50,
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 50,
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Items"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fortunes": {
+      "get": {
+        "operationId": "fortunes",
+        "description": "All fortunes and one that is added here, sorted by their bytes, as a page.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Runik.Id": {
+        "type": "integer",
+        "format": "int64",
+        "description": "The id of a row. The framework hands them out, counting from 1 for each table."
+      },
+      "Rating": {
+        "type": "object",
+        "required": [
+          "score",
+          "count"
+        ],
+        "properties": {
+          "score": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "ItemView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "price",
+          "quantity",
+          "active",
+          "tags",
+          "rating"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Runik.Id"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "price": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rating": {
+            "$ref": "#/components/schemas/Rating"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "An item as a client gets it: what the table has in two columns is one thing here."
+      },
+      "Items": {
+        "type": "object",
+        "required": [
+          "items",
+          "count"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemView"
+            }
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Fortune": {
+        "type": "object",
+        "required": [
+          "id",
+          "message"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Runik.Id"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "FortunePage": {
+        "type": "object",
+        "required": [
+          "fortunes"
+        ],
+        "properties": {
+          "fortunes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fortune"
+            }
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Invalid": {
+        "type": "object",
+        "description": "The request does not fit the contract.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

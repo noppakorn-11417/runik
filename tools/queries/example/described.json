@@ -1,0 +1,4 @@
+[
+  {"route":"POST /orders/:id/pay","query":"take.sql","refused":"","touches":[{"does":"reads","table":"stock","columns":["id","item","left"]},{"does":"updates","table":"stock","columns":["left"]}],"remarks":["goes through all of stock"]},
+  {"route":"POST /orders/send","query":"send.sql","refused":"queries/send.sql:2: permission denied for table orders","touches":[],"remarks":[]}
+]

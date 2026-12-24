@@ -5,7 +5,7 @@ shows: notes/stories: no story shows GET /count succeeding
 
 --- a/notes/contract.gen.odin
 +++ b/notes/contract.gen.odin
-@@ -11,8 +11,20 @@
+@@ -11,8 +11,21 @@
  	body:  string,
  }
  
@@ -22,11 +22,12 @@ shows: notes/stories: no story shows GET /count succeeding
 +Notes_Count_Caps :: struct {
 +	now:   runik.Time,
 +	notes: runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
++	sql:   runik.Sql({.Read}, runik.No_Failure),
 +}
  
  // GET /notes
  // Notes whose title contains q, in the order they were made.
-@@ -79,6 +91,7 @@
+@@ -84,6 +97,7 @@
  contract :: proc(app: ^runik.App) {
  	runik.table(app, "notes", Note)
  	runik.unique(app, Note, "title", Title_Taken)
@@ -55,17 +56,17 @@ shows: notes/stories: no story shows GET /count succeeding
  interface Notes {
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -2,6 +2,10 @@
+@@ -1,6 +1,10 @@
+ package notes
  
  import "../runik"
- import "core:strings"
 +
 +notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
 +	return {i64(len(runik.find(&caps.notes)))}
 +}
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
- 	after := input.after.? or_else 0
+ 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
 --- a/notes/openapi.json
 +++ b/notes/openapi.json
 @@ -6,6 +6,25 @@

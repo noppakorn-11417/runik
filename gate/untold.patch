@@ -1,13 +1,13 @@
-The last line of a story is taken away. The handler did not change, but now nobody would notice that a page has
-more notes than its limit.
+The last line of a story is taken away. The query did not change, but now nobody would notice that a page has
+no order.
 
 expect: caught FAILED, accepted WAITS
-shows: notes/notes.odin:14: no story notices when `len(found) < limit` is left out
+shows: notes/queries/list.sql:5: no story notices when `order by id` is left out
 
---- a/notes/stories/full_page.tsv
-+++ b/notes/stories/full_page.tsv
-@@ -3,4 +3,3 @@
+--- a/notes/stories/changed_first.tsv
++++ b/notes/stories/changed_first.tsv
+@@ -2,4 +2,3 @@
+ 2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
  2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?
- 2026-12-23T09:00:02Z	-	POST /notes	{"title":"goat milk"}	200	{"id":3,"title":"goat milk","body":""}	?
- 2026-12-23T09:00:03Z	-	POST /notes	{"title":"oat milk"}	200	{"id":4,"title":"oat milk","body":""}	?
--2026-12-23T09:00:04Z	-	GET /notes	{"q":"milk","limit":2}	200	[{"id":2,"title":"milk","body":""},{"id":3,"title":"goat milk","body":""}]	-
+ 2026-12-23T09:00:02Z	-	PATCH /notes/:id	{"id":1,"title":"brown eggs"}	200	{"id":1,"title":"brown eggs","body":""}	?
+-2026-12-23T09:00:03Z	-	GET /notes	{"limit":1}	200	[{"id":1,"title":"brown eggs","body":""}]	-

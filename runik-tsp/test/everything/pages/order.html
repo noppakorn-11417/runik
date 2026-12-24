@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head><title>Order {{id}}</title></head>
+<body>
+<h1>{{name}}</h1>
+<p class="{{state}}">{{state}}, {{total}}</p>
+{{#paidAt}}
+<p>Paid at {{.}}</p>
+{{/paidAt}}
+{{^paidAt}}
+<p>Not paid</p>
+{{/paidAt}}
+<ul>
+{{#lines}}
+<li>{{count}} × {{item}}</li>
+{{/lines}}
+</ul>
+</body>
+</html>

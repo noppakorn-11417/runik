@@ -14,7 +14,7 @@ export RUNIK_TEST_DATABASE
 # when a story of this change still waits for ./accept. What passed there does not run again for each change.
 whole="$work/whole" copy="$work/project"
 mkdir -p "$whole/build"
-cp -R runik runik-tsp hello notes tools check setup package.json compose.yaml "$whole/"
+cp -R runik runik-tsp hello notes shop arena tools check setup package.json compose.yaml "$whole/"
 for shared in .odin node_modules; do
 	ln -s "$PWD/$shared" "$whole/$shared"
 done
@@ -22,7 +22,7 @@ done
 	cd "$whole" || exit 1
 	.odin/odin build tools/lint -out:build/lint || exit 1
 	build/lint words >vocabulary.txt
-	for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt 2>/dev/null) notes/stories/*; do
+	for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt notes/queries.txt 2>/dev/null) notes/stories/*; do
 		echo "$(git hash-object "$file") $file"
 	done >notes/accepted.txt
 )

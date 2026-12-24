@@ -43,10 +43,12 @@ export async function writeOpenApi(program, contract) {
   addLimits(document);
 
   let isUsed = false;
-  for (const { pattern, input } of contract.operations) {
-    if (input.length === 0) continue;
+  for (const { pattern, input, page } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const { responses } = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
+    // The client gets the page, and not the model that went into it.
+    if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };
+    if (input.length === 0) continue;
     const invalid = { $ref: "#/components/schemas/Invalid" };
     const own = responses["400"]?.content["application/json"].schema;
     responses["400"] = {

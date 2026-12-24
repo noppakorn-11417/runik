@@ -122,6 +122,7 @@ Orders_Create_Caps :: struct {
 	now:       runik.Time,
 	orders:    runik.Cap(Order, Order_Id, {.Create}, runik.No_Failure),
 	customers: runik.Cap(Customer, Customer_Id, {.Read}, runik.No_Failure),
+	sql:       runik.Sql({.Read, .Create}, runik.No_Failure),
 }
 Orders_Create_Request :: struct {
 	lines:     []Order_Line `rule:"min=1 max=20"`,
@@ -135,6 +136,7 @@ Orders_List :: #type proc(caps: ^Orders_List_Caps, input: Orders_List_Request) -
 Orders_List_Caps :: struct {
 	now:    runik.Time,
 	orders: runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
 }
 Orders_List_Request :: struct {
 	state:        Order_State `default:"paying"`,
@@ -150,17 +152,33 @@ Orders_Read_Caps :: struct {
 	now:       runik.Time,
 	orders:    runik.Cap(Order, Order_Id, {.Read}, Orders_Read_Error),
 	customers: runik.Cap(Customer, Customer_Id, {.Read}, Orders_Read_Error),
+	sql:       runik.Sql({.Read}, Orders_Read_Error),
 }
 Orders_Read_Request :: struct {
 	id: Order_Id,
 }
 Orders_Read_Error :: union {Not_Found}
 
+// GET /orders/:id/page
+// The same for people.
+Orders_Show :: #type proc(caps: ^Orders_Show_Caps, input: Orders_Show_Request) -> (Named_Order, Orders_Show_Error)
+Orders_Show_Caps :: struct {
+	now:       runik.Time,
+	orders:    runik.Cap(Order, Order_Id, {.Read}, Orders_Show_Error),
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Orders_Show_Error),
+	sql:       runik.Sql({.Read}, Orders_Show_Error),
+}
+Orders_Show_Request :: struct {
+	id: Order_Id,
+}
+Orders_Show_Error :: union {Not_Found}
+
 // PUT /orders/:id/lines/:lineNumber
 Orders_Set_Line :: #type proc(caps: ^Orders_Set_Line_Caps, input: Orders_Set_Line_Request) -> (Order, Orders_Set_Line_Error)
 Orders_Set_Line_Caps :: struct {
 	now:    runik.Time,
 	orders: runik.Cap(Order, Order_Id, {.Read, .Update}, Orders_Set_Line_Error),
+	sql:    runik.Sql({.Read, .Update}, Orders_Set_Line_Error),
 }
 Orders_Set_Line_Request :: struct {
 	id:          Order_Id,
@@ -176,6 +194,7 @@ Orders_Pay :: #type proc(caps: ^Orders_Pay_Caps, input: Orders_Pay_Request) -> O
 Orders_Pay_Caps :: struct {
 	now:    runik.Time,
 	orders: runik.Cap(Order, Order_Id, {.Read, .Update}, Orders_Pay_Error),
+	sql:    runik.Sql({.Read, .Update}, Orders_Pay_Error),
 }
 Orders_Pay_Request :: struct {
 	id: Order_Id,
@@ -188,6 +207,7 @@ Orders_Remove_Caps :: struct {
 	now:       runik.Time,
 	orders:    runik.Cap(Order, Order_Id, {.Read, .Delete}, runik.No_Failure),
 	customers: runik.Cap(Customer, Customer_Id, {.Delete}, runik.No_Failure),
+	sql:       runik.Sql({.Read, .Delete}, runik.No_Failure),
 }
 Orders_Remove_Request :: struct {
 	id:            Order_Id,
@@ -201,6 +221,7 @@ Customers_Rename :: #type proc(caps: ^Customers_Rename_Caps, input: Customers_Re
 Customers_Rename_Caps :: struct {
 	now:       runik.Time,
 	customers: runik.Cap(Customer, Customer_Id, {.Read, .Update}, Customers_Rename_Error),
+	sql:       runik.Sql({.Read, .Update}, Customers_Rename_Error),
 }
 Customers_Rename_Request :: struct {
 	id:   Customer_Id,
@@ -209,6 +230,7 @@ Customers_Rename_Request :: struct {
 Customers_Rename_Error :: union {Not_Found}
 
 contract :: proc(app: ^runik.App) {
+	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "orders", Order)
 	runik.index(app, Order, "state", "placed_at")
 	runik.index(app, Order, "placed_at")
@@ -220,10 +242,12 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /orders", Orders_Create, orders_create)
 	runik.route(app, "GET /orders", Orders_List, orders_list)
 	runik.route(app, "GET /orders/:id", Orders_Read, orders_read)
+	runik.route(app, "GET /orders/:id/page", Orders_Show, orders_show, page = "pages/order.html")
 	runik.route(app, "PUT /orders/:id/lines/:lineNumber", Orders_Set_Line, orders_set_line)
 	runik.route(app, "POST /orders/:id/pay", Orders_Pay, orders_pay)
 	runik.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)
 	runik.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
+	runik.queries(app, #load_directory("queries"))
 }
 
 main :: proc() {

@@ -440,7 +440,7 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 		// A question to the database and its answer have to last as long as the turn, because the handler may
 		// start again and get the answer once more. So does a response. The rest is over with the next
 		// question. If it stayed, a loop that only asks would fill the memory of this side.
-		lasts := question.verb <= .Drop || question.verb == .Finish
+		lasts := question.verb <= .Query || question.verb == .Finish
 		if !lasts {
 			empty_memory(&v.scratch)
 		}
@@ -453,7 +453,7 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 
 	work := u64(WORK_OF_ASKING + v.answer.size / BYTES_FOR_ONE_WORK)
 	#partial switch question.verb {
-	case .Create, .Update, .Drop:
+	case .Create, .Update, .Drop, .Query:
 		work += WORK_OF_WRITING
 	}
 	left: u64
@@ -554,6 +554,8 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
 		return stop(v, fmt.aprintf("%s%s%s, at %s:%d", crash.prefix, ": " if crash.message != "" else "", crash.message, crash.file, crash.line))
+	case .Query:
+		return answer_sql(v, memory, q)
 	case .Read, .Find, .Create, .Update, .Drop:
 	case:
 		return stop(v, "it asks a question that does not exist")
@@ -565,6 +567,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Create   = {.Create},
 		.Update   = {.Update},
 		.Drop     = {.Delete},
+		.Query    = {},
 		.Start    = {},
 		.Input    = {},
 		.Finish   = {},
@@ -609,6 +612,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	v.used = int(q.used)
 	answer, goes_on := ask_adapter(t, {
 		verb   = q.verb,
+		row    = type,
 		table  = table,
 		id     = q.id,
 		field  = q.field,
@@ -623,6 +627,54 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		return true
 	}
 	return prepare(v, {type = type, values = answer.rows, is_list = true})
+}
+
+// answer_sql answers SQL of the app. The module names the query, the type of its rows and of each value by
+// numbers, and each has to be one that this program knows and that can cross.
+@(private = "file")
+answer_sql :: proc(v: ^Visit, memory: []byte, q: Question) -> bool {
+	about: Sql_Question
+	copy_out(v, memory, q.value, type_info_of(Sql_Question), &about, 0) or_return
+	if about.used > u64(len(memory)) {
+		return stop(v, "it was given more memory than there is")
+	}
+	v.used = int(about.used)
+	if about.wants > max(Wants) {
+		return stop(v, "it wants something of SQL that does not exist")
+	}
+	row := crossing_type(about.row)
+	if row == nil || (about.wants == .Count) != (row.id == Changed) {
+		return stop(v, "it wants the rows of SQL in a type that cannot cross")
+	}
+	values := make([]any, len(about.values))
+	for value, i in about.values {
+		type := crossing_type(value.type)
+		if type == nil {
+			return stop(v, fmt.aprintf("it gives SQL a value $%d of a type that cannot cross", i + 1))
+		}
+		at := new_value(type)
+		copy_out(v, memory, value.at, type, at, 0) or_return
+		values[i] = {at, type.id}
+	}
+	answer, goes_on := ask_with_sql(v.turn, about.query, row, about.wants, values)
+	switch {
+	case !goes_on:
+		return stop(v, STOPPED)
+	case len(answer.rows) == 0:
+		return true
+	}
+	return prepare(v, {type = row, values = answer.rows, is_list = true})
+}
+
+// crossing_type is the type that a typeid of the module names, when this program has it and its values can
+// be copied in and out as they are.
+@(private = "file")
+crossing_type :: proc(id: u64) -> ^runtime.Type_Info {
+	type := type_info_of(transmute(typeid)id)
+	if type == nil || transmute(u64)type.id != id || not_plain_alone(type) != "" {
+		return nil
+	}
+	return type
 }
 
 // What stops a module whose turn ends at a question: Turn.stop says why.

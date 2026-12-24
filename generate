@@ -1,5 +1,5 @@
 #!/bin/sh
-# Turns the contract.tsp of an app into contract.gen.odin and openapi.json next to it.
+# Turns the contract.tsp of an app into contract.gen.odin and openapi.json next to it, and writes queries.txt.
 #
 #   ./generate [app]     default notes
 #
@@ -9,3 +9,5 @@ cd "$(dirname "$0")"
 app=${1:-notes}
 [ -e node_modules/runik-tsp ] || npm ci --no-fund --no-audit
 node_modules/.bin/tsp compile "$app/contract.tsp" --emit runik-tsp --option "runik-tsp.emitter-output-dir=$PWD/$app"
+# What each query does can only be said by the program of the app, so queries.txt needs an app that compiles.
+./check --write-queries "$app"

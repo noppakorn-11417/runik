@@ -1,0 +1,16 @@
+The SQL stands in the handler, where nobody checks it.
+
+expect: lint FAILED, queries FAILED, stories FAILED
+shows: notes/notes.odin:6: the text of a query is a file of its own
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -3,7 +3,7 @@
+ import "../runik"
+ 
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
+-	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
++	return runik.query(&caps.sql, "select id, title, body from notes where id > $2 and position($1 in title) > 0 order by id limit $3", Note, input.q, input.after.? or_else 0, input.limit)
+ }
+ 
+ notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {

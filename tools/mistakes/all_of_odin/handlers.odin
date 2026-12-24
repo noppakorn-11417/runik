@@ -217,3 +217,13 @@ sum :: proc(caps: ^Sum_Caps, input: Sum_Request) -> (answer: Sum_Answer) {
 	}
 	return
 }
+
+// SQL is made wrong as well, one word at a time.
+cheap :: proc(caps: ^Cheap_Caps, input: Cheap_Request) -> []string {
+	return runik.query(&caps.sql, #load("queries/cheap.sql", string), string, input.below, input.limit)
+}
+
+count :: proc(caps: ^Count_Caps, input: Count_Request) -> (answer: Count_Answer) {
+	answer.count, _ = runik.query_one(&caps.sql, #load("queries/count.sql", string), i64, nil, input.upto)
+	return
+}

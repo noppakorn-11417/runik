@@ -4,6 +4,7 @@ package runik
 import "core:fmt"
 import "core:nbio"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -83,6 +84,9 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 		if seen[fmt.tprintf("%s ok", r.pattern)] == 0 {
 			fmt.eprintfln("%s: no story shows %s succeeding", dir, r.pattern)
 			problems += 1
+		} else if r.page != nil && seen[fmt.tprintf("%s page", r.pattern)] == 0 {
+			fmt.eprintfln("%s: no story shows the whole page of %s: write it as one text into the answer of a line", dir, r.pattern)
+			problems += 1
 		}
 		kinds := make([dynamic]Failure_Kind)
 		append(&kinds, ..r.failures[:])
@@ -100,7 +104,79 @@ stories :: proc(contract: proc(app: ^App), dir: string) -> (problems: int) {
 			}
 		}
 	}
+	// A query that no story runs could give anything, also columns that do not fit.
+	unasked: [dynamic]string
+	for _, query in app.queries {
+		if query.wrong == 0 && query.asked == 0 {
+			append(&unasked, query.name)
+		}
+	}
+	slice.sort(unasked[:])
+	for name in unasked {
+		fmt.eprintfln("%s/queries/%s: no story runs it", filepath.dir(strings.trim_right(dir, "/")), name)
+		problems += 1
+	}
 	return
+}
+
+// describe_queries prints what the database says about each pair of an operation and a query in a file, as
+// JSON. A line of the file is the pattern of the operation, a tab, and the name of the query. ./check puts
+// this next to what it reads in the handlers.
+@(private)
+describe_queries :: proc(contract: proc(app: ^App), path: string) -> (exit_code: int) {
+	text, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintfln("cannot read %s: %v", path, err)
+		return 1
+	}
+	app: App
+	if problem := open_to_try(&app, contract, nil); problem != "" {
+		fmt.eprintln(problem)
+		return 1
+	}
+	defer close(&app)
+	Described :: struct {
+		route:   string,
+		query:   string,
+		refused: string,
+		touches: []Touch,
+		remarks: []string,
+	}
+	list: [dynamic]Described
+	rest := string(text)
+	for number := 1; rest != ""; number += 1 {
+		line, _ := strings.split_lines_iterator(&rest)
+		if line == "" {
+			continue
+		}
+		pattern, _, name := strings.partition(line, "\t")
+		route: ^Route
+		for &r in app.routes {
+			if r.pattern == pattern {
+				route = &r
+			}
+		}
+		query: ^Query
+		for _, q in app.queries {
+			if q.name == name && q.wrong == 0 {
+				query = q
+			}
+		}
+		switch {
+		case route == nil:
+			fmt.eprintfln("%s:%d: the contract has no operation %s", path, number, pattern)
+			return 1
+		case query == nil:
+			fmt.eprintfln("%s:%d: the app has no query %s", path, number, name)
+			return 1
+		}
+		about := app.adapter.describe(&app, route, query)
+		append(&list, Described{pattern, name, about.refused, about.touches, about.remarks})
+	}
+	described := list[:]
+	json, _ := to_json(described)
+	fmt.println(json)
+	return 0
 }
 
 // A handler that never ends would hang ./check, and nobody would learn which one. So a second thread

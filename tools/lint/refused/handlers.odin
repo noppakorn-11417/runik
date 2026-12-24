@@ -26,6 +26,8 @@ One_Caps :: struct {
 
 counter: int //! a handler has no global variables: state lives in tables
 
+ROWS :: #load("queries/rows.sql", string) //! #load is only for the text of a query, right where it is asked: runik.query(&caps.sql, #load("queries/list.sql", string), Note, ...)
+
 @(private)
 helper :: proc() {} //! a handler has no attributes
 
@@ -55,6 +57,17 @@ rows_nobody_uses :: proc(caps: ^One_Caps, id: runik.Id) -> (err: Not_Found) {
 	runik.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: runik.exists says whether it is there
 	_ = runik.exists(&caps.rows, id) //! nobody uses what runik.exists says
 	return
+}
+
+queries :: proc(caps: ^One_Caps, other: ^One_Caps) -> int {
+	rows := runik.query(&caps.sql, #load("queries/rows.sql", string), Row)
+	plain := runik.query(&caps.sql, "select id, kind from rows", Row) //! the text of a query is a file of its own: put it in queries/<name>.sql next to the handlers, and write #load("queries/<name>.sql", string) here
+	named := runik.query(&caps.sql, ROWS, Row) //! the text of a query is a file of its own: put it in queries/<name>.sql next to the handlers, and write #load("queries/<name>.sql", string) here
+	secret := runik.query(&caps.sql, #load("../secret.txt", string), Row) //! a query is a file in the folder queries of the app, loaded as text: #load("queries/<name>.sql", string)
+	deeper, _ := runik.query_one(&caps.sql, #load("queries/old/rows.sql", string), Row, nil) //! a query is a file in the folder queries of the app, loaded as text: #load("queries/<name>.sql", string)
+	bytes := runik.query(&caps.sql, #load("queries/rows.sql"), Row) //! a query is a file in the folder queries of the app, loaded as text: #load("queries/<name>.sql", string)
+	changed := runik.execute(&other.sql, #load("queries/forget.sql", string)) //! a query goes through the caps of its operation: runik.execute(&caps.sql, ...)
+	return len(rows) + len(plain) + len(named) + len(secret) + int(deeper.id) + len(bytes) + changed
 }
 
 maps :: proc(names: []string) -> string {

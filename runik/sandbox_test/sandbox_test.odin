@@ -5,6 +5,7 @@ import "../../runik"
 import "../wasmtime"
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -214,9 +215,9 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 8) (local.get $table))
 			(call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
 		(func (export "turn")
-			(call $ask_for (i64.const 5) (i64.const 0) (i64.const 0)) (call $take (i32.const 128))
+			(call $ask_for (i64.const 6) (i64.const 0) (i64.const 0)) (call $take (i32.const 128))
 			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
-				(then (call $ask_for (i64.const 9) (i64.const 0) (i64.const %d)) (return)))
+				(then (call $ask_for (i64.const 10) (i64.const 0) (i64.const %d)) (return)))
 			%s))`
 
 	cases := []struct {
@@ -236,19 +237,19 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.
-		{`(call $ask_for (i64.const 5) (i64.const 0) (i64.const 0)) (call $take (i32.const 65528))`, "list: it wants the answer where there is no room for it"},
-		{`(call $ask_for (i64.const 5) (i64.const 0) (i64.const 0)) (call $take (i32.const 129))`, "list: it wants the answer where there is no room for it"},
+		{`(call $ask_for (i64.const 6) (i64.const 0) (i64.const 0)) (call $take (i32.const 65528))`, "list: it wants the answer where there is no room for it"},
+		{`(call $ask_for (i64.const 6) (i64.const 0) (i64.const 0)) (call $take (i32.const 129))`, "list: it wants the answer where there is no room for it"},
 		{`(call $take (i32.const 128))`, "list: it takes an answer that is not there"},
 		{`(call $ask_for (i64.const 0) (i64.const 0) (i64.const 0)) (call $take (i32.const 128))`, "list: it takes an answer that is not there"},
-		{`(call $put (i32.const 264) (i64.const 1)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it failed in a way the contract does not have"},
-		{`(call $put (i32.const 264) (i64.const -1)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it failed in a way the contract does not have"},
+		{`(call $put (i32.const 264) (i64.const 1)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it failed in a way the contract does not have"},
+		{`(call $put (i32.const 264) (i64.const -1)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it failed in a way the contract does not have"},
 		// Lists of things that are longer than the memory, shorter than nothing, and longer than any memory.
-		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
-		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const -1)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
-		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const 0x7fffffffffffffff)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
+		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
+		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const -1)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
+		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 520) (i64.const 0x7fffffffffffffff)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it points outside its memory"},
 		// One thing whose size, a Maybe, is neither there nor missing.
-		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 512) (i64.const 1024)) (call $put (i32.const 520) (i64.const 1)) (call $put (i32.const 1072) (i64.const 7)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: it has a value that is neither there nor missing"},
-		{`(call $ask_for (i64.const 7) (i64.const 0) (i64.const 256)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`, "list: "},
+		{`(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 512) (i64.const 1024)) (call $put (i32.const 520) (i64.const 1)) (call $put (i32.const 1072) (i64.const 7)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: it has a value that is neither there nor missing"},
+		{`(call $ask_for (i64.const 8) (i64.const 0) (i64.const 256)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`, "list: "},
 	}
 	print: u64
 	{
@@ -269,7 +270,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 	// The last case finished once in good order: an empty list. A single time is an answer.
 	{
 		app: runik.App
-		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), `(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 296) (i64.const 65536)) (call $ask_for (i64.const 7) (i64.const 0) (i64.const 256))`))
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), `(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 296) (i64.const 65536)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`))
 		testing.expect_value(t, runik.open(&app, contract, module = module), "")
 		out, _ := runik.call(&app, "GET", "/things", "")
 		testing.expect_value(t, out.response, "[]")
@@ -312,4 +313,85 @@ assemble :: proc(t: ^testing.T, text: string) -> []byte {
 		testing.expectf(t, false, "%s\n%s", string(message.data[:message.size]), text)
 	}
 	return bytes.data[:bytes.size]
+}
+
+// SQL gives the same in the sandbox as natively: every kind of value goes out, and rows come back.
+@(test)
+sql_is_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	THING :: `{"id":4,"name":"ไข่","tags":["a",""],"size":2.5,"last":"look"}`
+	answers: [2]string
+	for module, i in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "POST", "/sql", THING)
+		testing.expect_value(t, out.fault, "")
+		answers[i] = out.response
+		runik.close(&app)
+	}
+	testing.expect_value(t, answers[0], `[{"id":4,"name":"ไข่","tags":["a",""],"size":2.5,"last":"look"},{"id":4,"name":"ไข่","tags":["a",""],"size":5.0,"last":"look"}]`)
+	testing.expect_value(t, answers[1], answers[0])
+}
+
+// A question with SQL from a module is checked like every other: what it points at, and every type it names.
+// A handler that asks something else when it starts again is at fault.
+@(test)
+sql_from_a_module_is_not_trusted :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	IMPORTS :: `(import "runik" "ask" (func $ask (param i32) (result i64))) (import "runik" "take" (func $take (param i32)))`
+	// As in a_module_is_not_trusted, with a counter that the memory does not wipe. The Sql_Question is at 1024:
+	// query, row, values (address and length), wants, used. Its one value is described at 1100: type, address.
+	MODULE :: `(module %s (memory (export "memory") 1) (global (export "__stack_pointer") (mut i32) (i32.const 0)) (global $n (mut i64) (i64.const 0))
+		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
+		(func $ask_for (param $verb i64) (param $table i64) (param $value i64)
+			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 8) (local.get $table))
+			(call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
+		(func $ask_sql (param $query i64) (param $row i64) (param $values i64) (param $count i64) (param $wants i64) (param $type i64) (param $at i64)
+			(call $put (i32.const 1024) (local.get $query)) (call $put (i32.const 1032) (local.get $row))
+			(call $put (i32.const 1040) (local.get $values)) (call $put (i32.const 1048) (local.get $count))
+			(call $put (i32.const 1056) (local.get $wants)) (call $put (i32.const 1064) (i64.const 65536))
+			(call $put (i32.const 1100) (local.get $type)) (call $put (i32.const 1108) (local.get $at))
+			(call $put (i32.const 1200) (global.get $n)) (global.set $n (i64.add (global.get $n) (i64.const 1)))
+			(call $ask_for (i64.const 5) (i64.const 0) (i64.const 1024)))
+		(func (export "turn")
+			(call $ask_for (i64.const 6) (i64.const 0) (i64.const 0)) (call $take (i32.const 128))
+			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
+				(then (call $ask_for (i64.const 10) (i64.const 0) (i64.const %d)) (return)))
+			%s))`
+	print: u64
+	{
+		app: runik.App
+		expect_open(t, &app)
+		print = app.fingerprint
+		runik.close(&app)
+	}
+	echo := i64(hash.fnv64a(transmute([]byte)string(ECHO)))
+	thing, number, pointer := transmute(i64)typeid_of(Thing), transmute(i64)typeid_of(i64), transmute(i64)typeid_of(rawptr)
+	sql :: proc(query, row, values, count, wants, type, at: i64) -> string {
+		return fmt.aprintf("(call $ask_sql (i64.const %d) (i64.const %d) (i64.const %d) (i64.const %d) (i64.const %d) (i64.const %d) (i64.const %d))", query, row, values, count, wants, type, at)
+	}
+	cases := []struct {
+		target, turn, fault: string,
+	} {
+		{"/sql", `(call $ask_for (i64.const 5) (i64.const 0) (i64.const 65530))`, "echo_sql: it points outside its memory"},
+		{"/sql", sql(echo, thing, 60000, 9000, 0, number, 1200), "echo_sql: it points outside its memory"},
+		{"/sql", sql(echo, thing, 1100, 1, 0, number, 70000), "echo_sql: it points outside its memory"},
+		{"/sql", sql(echo, thing, 1100, 1, 9, number, 1200), "echo_sql: it wants something of SQL that does not exist"},
+		{"/sql", sql(echo, 12345, 1100, 1, 0, number, 1200), "echo_sql: it wants the rows of SQL in a type that cannot cross"},
+		{"/sql", sql(echo, pointer, 1100, 1, 0, number, 1200), "echo_sql: it wants the rows of SQL in a type that cannot cross"},
+		{"/sql", sql(echo, thing, 1100, 1, 3, number, 1200), "echo_sql: it wants the rows of SQL in a type that cannot cross"},
+		{"/sql", sql(echo, thing, 1100, 1, 0, pointer, 1200), "echo_sql: it gives SQL a value $1 of a type that cannot cross"},
+		{"/sql", sql(echo + 1, thing, 1100, 1, 0, number, 1200), "echo_sql: it runs SQL that is not a file in the folder queries of this app"},
+		{"/things", sql(echo, thing, 1100, 1, 0, number, 1200), "list: it runs queries/echo.sql, and its operation has no SQL"},
+		// The first time it gives 0, and when it starts again after the answer, 1.
+		{"/sql", sql(echo, thing, 1100, 1, 0, number, 1200), "echo_sql: it asked something else when it started again"},
+	}
+	for c in cases {
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), c.turn))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "POST" if c.target == "/sql" else "GET", c.target, `{"id":1,"name":"","tags":[],"last":"none"}` if c.target == "/sql" else "")
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
+		runik.close(&app)
+	}
 }

@@ -5,7 +5,7 @@ shows: these differences appear only the second time it runs
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -26,8 +26,11 @@
+@@ -10,8 +10,11 @@
  	return runik.read(&caps.notes, input.id, Not_Found{"no such note"})
  }
  
@@ -14,7 +14,7 @@ shows: these differences appear only the second time it runs
  notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {
 -	return runik.create(&caps.notes, Note{title = input.title, body = input.body})
 +	created += 1
-+	return runik.create(&caps.notes, Note{title = input.title, body = "many" if created == 52 else input.body})
++	return runik.create(&caps.notes, Note{title = input.title, body = "many" if created == 60 else input.body})
  }
  
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {

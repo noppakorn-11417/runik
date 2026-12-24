@@ -1,25 +1,9 @@
 package notes
 
 import "../runik"
-import "core:strings"
 
 notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
-	after := input.after.? or_else 0
-	limit := int(input.limit)
-	found: [dynamic]Note
-	for len(found) < limit {
-		page := runik.find(&caps.notes, after = after, limit = limit)
-		for note in page {
-			after = note.id
-			if len(found) < limit && strings.contains(note.title, input.q) {
-				append(&found, note)
-			}
-		}
-		if len(page) < limit {
-			break
-		}
-	}
-	return found[:]
+	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
 }
 
 notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {

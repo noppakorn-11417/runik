@@ -91,6 +91,20 @@ search :: proc(entries: []Entry, id: runik.Id) -> (int, bool) {
 
 rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	context.allocator = runik.memory_of(t)
+	if q.verb == .Query {
+		// This adapter has no SQL. It gives back every value that is of the type of a row, and counts them all.
+		rows: [dynamic]rawptr
+		for value in q.values {
+			if value.id == q.row.id {
+				append(&rows, value.data)
+			}
+		}
+		q.rows, q.changed = rows[:], i64(len(q.values))
+		nbio.next_tick_poly(t, proc(_: ^nbio.Operation, t: ^runik.Turn) {
+			runik.went_on(t, .Done)
+		})
+		return .Waits
+	}
 	kept := (^Kept)(t.app.held)
 	changes := (^Changes)(t.held)
 	n := q.table.number
@@ -111,7 +125,7 @@ rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	#partial switch q.verb {
 	case .Read:
 		if json := seen(kept, changes, n, q.id); json != "" {
-			row, _ := runik.from_json(json, type)
+			row, _ := runik.from_json(strings.clone(json), type) // what is kept can change once the lock is let go
 			append(&rows, row)
 		}
 	case .Find:
@@ -139,7 +153,7 @@ rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 			if !beyond || json == "" || len(rows) >= q.limit {
 				continue
 			}
-			row, _ := runik.from_json(json, type)
+			row, _ := runik.from_json(strings.clone(json), type) // what is kept can change once the lock is let go
 			if q.field != runik.EVERY_ROW {
 				value, _ := runik.to_json({rawptr(uintptr(row) + fields.offsets[q.field]), fields.types[q.field].id})
 				if value != wanted {

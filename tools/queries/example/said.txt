@@ -1,0 +1,3 @@
+tools/queries/example/example.odin:40: this procedure has to take the caps of an operation, as in `caps: ^Orders_Pay_Caps`, so that it is known which one asks this query
+tools/queries/example/queries/send.sql:2: POST /orders/send (example.odin:31) is refused: permission denied for table orders
+tools/queries/example/queries/old.sql:1: no handler asks it: give it to runik.query, query_one or execute as #load("queries/old.sql", string), or delete it

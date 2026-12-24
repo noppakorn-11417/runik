@@ -26,3 +26,8 @@ sum: `0` is `-1`
 sum: `answer.sum = 0` is left out
 sum: `0` is `1`, the second of 2
     The sum is never below zero.
+cheap.sql: `id` is left out
+    Two items at one price then come in the order that Postgres picks. Here that is the order of their ids,
+    and a request can show the difference only by luck.
+count.sql: `union all` is `union`
+    Each round counts one higher, so no two rows are the same.

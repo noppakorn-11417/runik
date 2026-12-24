@@ -1,0 +1,5 @@
+# Mistakes that no request can show, and why. ./check compares this with what it finds, and ./accept asks a
+# human about it.
+
+arena_fortunes: `a.message < b.message` is `a.message <= b.message`
+    Only two fortunes with the same text could change places, and nobody says which of them comes first.

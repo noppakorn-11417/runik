@@ -1,0 +1,12 @@
+Somebody changed what a handler gives to a query, and did not write queries.txt again.
+
+expect: queries FAILED, accepted WAITS
+shows: notes/queries.txt:2: this is not what the handlers and the database say about the queries now: run ./generate
+
+--- a/notes/queries.txt
++++ b/notes/queries.txt
+@@ -1,3 +1,3 @@
+ list.sql    GET /notes, in notes_list
+-    $1 is input.q, $2 is input.after.? or_else 0, $3 is input.limit
++    $1 is input.q, $2 is input.after.? or_else 1, $3 is input.limit
+     reads notes (all columns)

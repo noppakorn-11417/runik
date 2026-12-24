@@ -1,0 +1,14 @@
+# Four items are there, which cost 41, 288, 328 and 457.
+2026-12-24T09:00:00Z	-	-	-	-	-	[["put","items",{"id":1,"name":"Prime Gear 1","category":"home","price":328,"quantity":115,"active":false,"tags":["heavy-duty","wireless","fast"],"rating_score":44,"rating_count":380}],["put","items",{"id":2,"name":"Nano Gadget 2","category":"books","price":457,"quantity":559,"active":false,"tags":["compact"],"rating_score":39,"rating_count":14}],["put","items",{"id":3,"name":"Alpha Widget 3","category":"office","price":288,"quantity":204,"active":true,"tags":[],"rating_score":11,"rating_count":358}],["put","items",{"id":4,"name":"Prime Gear 7","category":"auto","price":41,"quantity":876,"active":false,"tags":["popular"],"rating_score":41,"rating_count":428}]]
+
+# From 200 to 400 there are two. What the table has in two columns is one rating here.
+2026-12-24T09:00:01Z	-	GET /async-db	{"min":200,"max":400}	200	{"items":[{"id":1,"name":"Prime Gear 1","category":"home","price":328,"quantity":115,"active":false,"tags":["heavy-duty","wireless","fast"],"rating":{"score":44,"count":380}},{"id":3,"name":"Alpha Widget 3","category":"office","price":288,"quantity":204,"active":true,"tags":[],"rating":{"score":11,"count":358}}],"count":2}	-
+# The ends of the range are a part of it.
+2026-12-24T09:00:02Z	-	GET /async-db	{"min":288,"max":328}	200	{"items":[{"id":1,"name":"Prime Gear 1","category":"home","price":328,"quantity":115,"active":false,"tags":["heavy-duty","wireless","fast"],"rating":{"score":44,"count":380}},{"id":3,"name":"Alpha Widget 3","category":"office","price":288,"quantity":204,"active":true,"tags":[],"rating":{"score":11,"count":358}}],"count":2}	-
+# At most as many as somebody asks for, but never none.
+2026-12-24T09:00:03Z	-	GET /async-db	{"min":0,"max":1000,"limit":3}	200	{"items":[{"id":1,"name":"Prime Gear 1","category":"home","price":328,"quantity":115,"active":false,"tags":["heavy-duty","wireless","fast"],"rating":{"score":44,"count":380}},{"id":2,"name":"Nano Gadget 2","category":"books","price":457,"quantity":559,"active":false,"tags":["compact"],"rating":{"score":39,"count":14}},{"id":3,"name":"Alpha Widget 3","category":"office","price":288,"quantity":204,"active":true,"tags":[],"rating":{"score":11,"count":358}}],"count":3}	-
+2026-12-24T09:00:04Z	-	GET /async-db	{"min":0,"max":1000,"limit":0}	200	{"items":[{"id":1,"name":"Prime Gear 1","category":"home","price":328,"quantity":115,"active":false,"tags":["heavy-duty","wireless","fast"],"rating":{"score":44,"count":380}}],"count":1}	-
+# Without a range: from 10 to 50.
+2026-12-24T09:00:05Z	-	GET /async-db	{}	200	{"items":[{"id":4,"name":"Prime Gear 7","category":"auto","price":41,"quantity":876,"active":false,"tags":["popular"],"rating":{"score":41,"count":428}}],"count":1}	-
+# Nothing costs that much.
+2026-12-24T09:00:06Z	-	GET /async-db	{"min":9999,"max":9999}	200	{"items":[],"count":0}	-

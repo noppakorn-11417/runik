@@ -24,6 +24,7 @@ Verb :: enum {
 	Create,
 	Update,
 	Drop,
+	Query,
 	// The rest is between guest.odin and sandbox.odin.
 	Start,
 	Input,
@@ -36,6 +37,37 @@ Verb :: enum {
 }
 
 EVERY_ROW :: -1
+
+// Sql_Question is the value of a Query. The module does not have the text of the SQL, only its hash.
+@(private)
+Sql_Question :: struct {
+	query:  u64,
+	row:    u64, // a typeid, which is the same number on both sides
+	values: []Sql_Value,
+	wants:  Wants,
+	used:   u64, // the end of the memory that was handed out, in case the turn ends here
+}
+
+@(private)
+Sql_Value :: struct {
+	type: u64, // a typeid
+	at:   u64,
+}
+
+// Wants is what a word wants of the rows of SQL.
+@(private)
+Wants :: enum u8 {
+	Rows,
+	One, // one row or none
+	Only_One, // one row, and none is a fault
+	Count, // how many rows it changed, and no rows
+}
+
+// Changed is the answer of SQL that counts.
+@(private)
+Changed :: struct {
+	rows: i64,
+}
 
 // MISTAKES is for ./check, which tries the stories on handlers that are wrong: see caught.odin. The program
 // that ./release builds has nothing of it inside.

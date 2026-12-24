@@ -1,0 +1,15 @@
+A query asks the clock, which gives another answer every time.
+
+expect: queries FAILED, stories FAILED
+shows: now() is another value every time. Give the query caps.now
+
+--- a/notes/queries/list.sql
++++ b/notes/queries/list.sql
+@@ -1,6 +1,6 @@
+ -- Notes after $2 whose title contains $1, in the order they were made. At most $3.
+ select id, title, body
+ from notes
+-where id > $2 and position($1 in title) > 0
++where now() > to_timestamp(0) and id > $2 and position($1 in title) > 0
+ order by id
+ limit $3

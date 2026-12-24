@@ -1,0 +1,2 @@
+# A query that counts. Some of its mistakes never end, and the database stops them.
+2026-12-23T09:00:00Z	-	GET /count/:upto	{"upto":3}	200	{"count":3}	-

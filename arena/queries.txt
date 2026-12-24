@@ -1,0 +1,9 @@
+fortunes.sql    GET /fortunes, in arena_fortunes
+    reads fortune (all columns)
+    goes through all of fortune
+
+items.sql    GET /async-db, in arena_items
+    $1 is input.min, $2 is input.max, $3 is clamp(input.limit, 1, 50)
+    reads items (all columns)
+    has a limit but no order: which rows it gives can change
+    goes through all of items

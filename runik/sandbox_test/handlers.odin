@@ -55,11 +55,36 @@ List_Caps :: struct {
 	things: runik.Cap(Thing, runik.Id, {.Read}, runik.No_Failure),
 }
 
+// The adapter of these tests answers all SQL alike, see rows.odin.
+ECHO :: "every value that is a row"
+
+Echo_Sql :: #type proc(caps: ^Echo_Sql_Caps, input: Thing) -> []Thing
+Echo_Sql_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, runik.Id, {.Read, .Update}, runik.No_Failure),
+	sql:    runik.Sql({.Read, .Update}, runik.No_Failure),
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "things", Thing)
 	runik.route(app, "GET /things", List, list)
 	runik.route(app, "POST /wrong", Go_Wrong, go_wrong)
 	runik.route(app, "POST /words", Use_Words, use_words)
+	runik.route(app, "POST /sql", Echo_Sql, echo_sql)
+	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
+}
+
+// echo_sql gives SQL values of every kind, and returns the rows that come back.
+echo_sql :: proc(caps: ^Echo_Sql_Caps, input: Thing) -> []Thing {
+	counted := runik.execute(&caps.sql, ECHO, input, input.name, input.tags, input.size, input.last)
+	found := runik.query(&caps.sql, ECHO, Thing, i64(counted), input)
+	one: Thing
+	one, _ = runik.query_one(&caps.sql, ECHO, Thing, nil, input)
+	one.size = f64(counted)
+	things := make([]Thing, len(found) + 1)
+	copy(things, found)
+	things[len(found)] = one
+	return things
 }
 
 when ODIN_OS == .Freestanding {

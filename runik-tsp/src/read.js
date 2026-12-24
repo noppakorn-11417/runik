@@ -60,7 +60,7 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes",
+    "@reads", "@creates", "@updates", "@deletes", "@page",
   ],
   Model: [...DOCS, "@table", "@index"],
   Enum: DOCS,
@@ -68,7 +68,7 @@ const KNOWN = {
   Scalar: DOCS,
   ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
 };
-const LATER = { "@owner": "phase 2", "@calls": "phase 2", "@useAuth": "phase 2", "@secret": "phase 2" };
+const LATER = ["@owner", "@calls", "@useAuth", "@secret"];
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const BODILESS = ["get", "delete", "head"];
@@ -92,6 +92,7 @@ export function readContract(program, lib) {
   const rights = program.stateMap(lib.stateKeys.rights);
   const indexes = program.stateMap(lib.stateKeys.indexes);
   const uniques = program.stateMap(lib.stateKeys.uniques);
+  const pages = program.stateMap(lib.stateKeys.pages);
   const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
@@ -109,7 +110,7 @@ export function readContract(program, lib) {
       const name = definition?.name ?? `@${decorator.name.replace(/^\$/, "")}`;
       if (KNOWN[type.kind]?.includes(name)) continue;
       if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
-      else refuse(node ?? type, LATER[name] ? `${name} comes with ${LATER[name]} of the plan` : `the framework cannot do ${name}`);
+      else refuse(node ?? type, LATER.includes(name) ? `${name} is planned, and not there yet` : `the framework cannot do ${name}`);
     }
   };
 
@@ -268,7 +269,7 @@ export function readContract(program, lib) {
   };
   visit(namespace);
 
-  const contract = { package: snake(namespace.name), scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
+  const contract = { package: snake(namespace.name), namespace, scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
 
   // A type of its own for a number or a text, so that a price is not a count.
   for (const [type, name] of scalars) {
@@ -316,7 +317,8 @@ export function readContract(program, lib) {
       refuse(type, "a table belongs in the namespace of the service");
       continue;
     }
-    if (!isPlain(table) || KEYWORDS.has(table) || table === "now") refuse(type, `${table} cannot be the name of a table`);
+    // now and sql are fields of the caps of an operation, next to its tables.
+    if (!isPlain(table) || KEYWORDS.has(table) || table === "now" || table === "sql") refuse(type, `${table} cannot be the name of a table`);
     if ([...tables.values()].includes(table)) contradict(type, `two models are stored in the table ${table}`);
     const id = type.properties.get("id");
     if (!id || id.optional || !isId(id.type)) {
@@ -397,6 +399,12 @@ export function readContract(program, lib) {
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
 
     const caps = readCaps(op, verb);
+    const answers = readAnswers(op, caps);
+    const page = pages.get(op);
+    if (page !== undefined) {
+      if (!/^pages\/[A-Za-z0-9_-]+\.html$/.test(page)) contradict(op, 'a page is a file in the folder pages, as in @page("pages/note.html")');
+      if (!contract.models.some((model) => model.name === answers.data)) contradict(op, "what goes into a page is a model, so that its values have names");
+    }
     return {
       name,
       handler,
@@ -404,7 +412,8 @@ export function readContract(program, lib) {
       docs: docs(op),
       caps,
       input: readInput(http),
-      ...readAnswers(op, caps),
+      page,
+      ...answers,
     };
   }
 

@@ -8,6 +8,11 @@
 //
 //	notes/notes.odin	15	notes_list	`len(found) < limit` is `len(found) <= limit`, the second of 2
 //
+// The mistakes in the queries of the app come after those of its handlers. Each wrong query is a file of its
+// own in <dir>/wrong_queries, and the name of the query stands where the handler does:
+//
+//	shop/queries/orders.sql	14	orders.sql	`limit $5` is left out
+//
 // Lines of the copy have the same numbers as in the app. Not made are mistakes that another one covers: who
 // notices that a condition is always true and that it is always false also notices that it is turned around.
 package mistakes
@@ -100,7 +105,20 @@ main :: proc() {
 			fail("cannot write to %s: %v", dir, write_err)
 		}
 	}
+	add_queries(&c, app, dir)
+	copy_pages(app, dir)
 	print_mistakes(c.mistakes[:])
+}
+
+// copy_pages gives the copy the pages of the app as they are: a story shows each of them whole.
+copy_pages :: proc(app, dir: string) {
+	from, to := fmt.aprintf("%s/pages", app), fmt.aprintf("%s/pages", dir)
+	if !os.exists(from) {
+		return
+	}
+	if err := os.copy_directory_all(to, from); err != nil {
+		fail("cannot copy %s to %s: %v", from, to, err)
+	}
 }
 
 fail :: proc(format: string, args: ..any) -> ! {

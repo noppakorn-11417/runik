@@ -26,6 +26,8 @@ USAGE :: `usage:
   stories <dir>         run every story in a directory, and check that together they show every way an
                         operation can end
   database              print which database this app was built for
+  queries <file>        print as JSON what the database says about each line of the file: the pattern of an
+                        operation, a tab, and a query that it asks. For ./check
 
 With the module of the handlers inside, stories runs them both natively and in the sandbox, and replay in
 the sandbox. Without it both run them natively. Stories, replay and a record use a store of their own,
@@ -61,8 +63,8 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	}
 
 	when MISTAKES {
-		if name == "caught" && len(args) == 4 {
-			return caught(contract, args[1], args[2], args[3])
+		if name == "caught" && len(args) == 5 {
+			return caught(contract, args[1], args[2], args[3], args[4])
 		}
 	}
 	problem := USAGE
@@ -82,6 +84,8 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			defer close(&app)
 			return 0 if replay(&app, argument, string(text), native) == 0 else 1
 		}
+	case name == "queries" && argument != "":
+		return describe_queries(contract, argument)
 	case name == "database":
 		fmt.println(the_adapter.name if the_adapter != nil else "none")
 		return 0

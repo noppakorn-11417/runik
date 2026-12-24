@@ -35,6 +35,14 @@ Cap :: struct($Row, $Key: typeid, $Allowed: Rights, $Error: typeid) where intrin
 	_allowed: [0][transmute(u8)Allowed]byte,
 }
 
+// Sql is what an operation may do with all of its tables together, in the SQL of its database. Error has
+// every way the operation can fail. The database holds a query to the rights of each table.
+Sql :: struct($Allowed: Rights, $Error: typeid) {
+	_turn:        ^Turn,
+	// This holds no data. It puts the rights where type info shows them.
+	_sql_allowed: [0][transmute(u8)Allowed]byte,
+}
+
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
@@ -68,8 +76,9 @@ unique_or_fault :: proc(app: ^App, $Row: typeid, $field: string, loc := #caller_
 }
 
 // route ties an operation to its handler. H is the type of the operation, so a handler that does not fit
-// its contract does not compile. `taken` are the failures of `unique` that the operation may answer with.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
+// `page` is the file of the HTML that its answer goes into.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	N :: intrinsics.type_proc_parameter_count(H)
 	M :: intrinsics.type_proc_return_count(H)
 	#assert(N == 1 || N == 2, "a handler takes its caps, and its input when there is any")
@@ -79,6 +88,7 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typei
 		name    = name,
 		handler = rawptr(handler),
 		caps    = intrinsics.type_elem_type(intrinsics.type_proc_parameter_type(H, 0)),
+		file    = page,
 		loc     = loc,
 	}
 	for type in taken {
@@ -128,11 +138,14 @@ Route :: struct {
 	caps:     typeid,
 	input:    typeid, // nil when the operation takes nothing
 	data:     typeid, // nil when it answers without a body
+	file:     string, // of the page that its answer goes into, "" when it answers with JSON
+	page:     ^Page, // what is in there
 	failures: [dynamic]Failure_Kind, // that the handler can return
 	taken:    [dynamic]typeid, // the failures that the framework finds itself, for a value that is not unique
 	grants:   [dynamic]Grant,
 	writes:   bool, // it may change rows
 	stores:   bool, // it has a table, so it needs the database
+	sql:      Rights, // of its SQL, empty when it has none
 	strained: bool, // somebody was told that it comes close to a limit
 	loc:      runtime.Source_Code_Location,
 }
@@ -146,8 +159,9 @@ Failure_Kind :: struct {
 // Grant is a field of the caps that the framework fills in for every turn.
 Grant :: struct {
 	at:     uintptr,
-	table:  ^Table, // nil for the time
+	table:  ^Table, // nil for the time and for SQL
 	rights: Rights,
+	is_sql: bool,
 }
 
 @(private)

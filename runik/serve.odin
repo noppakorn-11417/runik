@@ -146,6 +146,7 @@ run_native :: proc(front: ^Front) {
 				out := Outcome {
 					status   = job.turn.out.status,
 					response = strings.clone(job.turn.out.response, context.temp_allocator),
+					page     = strings.clone(job.turn.out.page, context.temp_allocator),
 				}
 				free_memory(&job.memory)
 				send(job.ctx, out)
@@ -177,10 +178,11 @@ send :: proc(ctx: ^http.Ctx, out: Outcome) {
 	if out.allow != "" {
 		http.set_header(ctx, "Allow", out.allow)
 	}
-	if out.response == "" {
+	body := out.page if out.page != "" else out.response
+	if body == "" {
 		http.respond(ctx)
 		return
 	}
-	http.set_header(ctx, "Content-Type", "application/json")
-	http.respond_bytes(ctx, transmute([]byte)out.response)
+	http.set_header(ctx, "Content-Type", "text/html; charset=utf-8" if out.page != "" else "application/json")
+	http.respond_bytes(ctx, transmute([]byte)body)
 }

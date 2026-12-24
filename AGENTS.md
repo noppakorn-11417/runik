@@ -14,12 +14,13 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `lint` | handlers use only what is allowed below |
 | `contract` | the generated files are what `contract.tsp` says |
 | `compile` | every operation has a handler that fits the contract |
+| `queries` | the database takes every query, a handler asks each, and `queries.txt` says what they do |
 | `test` | the framework itself, nothing of yours. It may say that Postgres is not there |
 | `stories` | every story gets its answers from the database of the app, natively and in the sandbox, and nothing reads or writes outside its memory. When it says that there is no database, run `./serve` once |
-| `caught` | the stories would notice a mistake: it makes your handlers wrong in one place at a time, and with each mistake some story has to get another answer |
+| `caught` | the stories would notice a mistake: it makes your handlers and queries wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -51,6 +52,9 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
 | `runik.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
 | `runik.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
+| `runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q) -> []Note` | the rows that a query of yours gives. See below |
+| `runik.query_one(&caps.sql, #load("queries/one.sql", string), Note, Not_Found{"no such note"}, input.id) -> (Note, failure)` | for one row. When there is none, `or_return` answers with the failure. With `nil` there it has to be one row |
+| `runik.execute(&caps.sql, #load("queries/clear.sql", string), input.id) -> int` | for SQL that changes rows and gives none. It says how many it changed, and you have to look at that |
 | `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * 60 * 1_000_000` is "more than a day ago" |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
@@ -62,9 +66,37 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - The framework has checked the input against the contract before your handler runs: types, lengths, limits, missing and unknown fields. Do not check them again.
 - An operation that takes nothing has only `caps`.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
-- Do not walk through a table that can grow if you can find by a field or take a page with `limit`. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range or another order does need a walk through `find(&caps.notes)`.
-- To delete rows that belong to another row, find them and drop them one by one, in the same handler.
+- Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
 - A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
+
+## Queries
+
+A query is a file of its own in `notes/queries/`, in the SQL of Postgres, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on.
+
+```sql
+-- Notes after $2 whose title contains $1, in the order they were made. At most $3.
+select id, title, body
+from notes
+where id > $2 and position($1 in title) > 0
+order by id
+limit $3
+```
+
+- Use a word of the framework where it is enough. `read` and `update` say what they do, and nobody has to read SQL for them.
+- Every column goes into the field with its name, and every field needs a column. `rating_score` goes into `score` of the field `rating`. For one column, the row can be a plain type: `Note_Id`, `i64`, `string`.
+- A sum of `bigint` is a `numeric` in Postgres: write `sum(total)::bigint`. A list or a struct goes in as `jsonb`, and an empty `Maybe(T)` is null.
+- A query may do what the contract lets its operation do, and no more. It cannot ask the clock or for a random value. Give it `caps.now`.
+- Say the order when it matters, down to the last one: `order by placed, id`. Text is in the order of its bytes. For names of people write `order by name collate th`.
+- A change that finds no row is no failure for the database. Look at what `execute` says.
+- `queries.txt` says what each query does. When `./check` says that it is old, run `./generate`, and look at the difference: a human will.
+
+## Pages
+
+An operation with `@page("pages/list.html")` in the contract answers with that page. The handler returns the values, and the page says where they go, in Mustache: `{{title}}`, `{{#notes}} ... {{/notes}}` for each of a list or when something is there, `{{^notes}} ... {{/notes}}` when there is nothing, and `{{! a remark }}`.
+
+- The names are those of the JSON. In a list a name that the row does not have comes from around it, and `{{.}}` is the row itself.
+- Every value is escaped. It may stand between tags and between the quotes of an attribute, but not in a script, in a style, in `onclick`, or at the beginning of an address. Write `href="/notes/{{id}}"`.
+- Money, dates and the like are written by the handler: give the page a text.
 
 ## Stories
 
@@ -82,15 +114,18 @@ time	caller	operation	input	status	response	writes
 - `operation` is the pattern in `contract.gen.odin`, and `input` is one JSON object with the path, query and body together. A story does not go through a URL. The framework picks the operation for one, and there `/notes/overdue` wins over `/notes/:id`.
 - `response` is JSON, or `-` when there is none. An error is `{"error":"<the failure in lower case>","message":"<your text>"}`.
 - `writes` is `?` when it does not matter, `-` for nothing, or every row that was written, once, in the order in which they were first written: a `put` with the whole row as it is at the end, also after an update that changes nothing, and a `drop` with the id of a row that is gone.
+- For an operation with a page, `response` is what goes into the page. When it is one text, it is the whole page, and every such operation needs a line like that. `./check` prints the page that it got, to copy after you have looked at it.
+- The first table of the contract counts its ids from 1, the second from 1001, the third from 2001.
+- A line with `-` for operation, input, status and response only has rows in the last column. They are there without any request. Use it for a table that no operation writes.
 - Lines that start with `#` and empty lines are for the reader.
 
 Write down what the feature should answer before you run it. Together the stories have to show every operation succeed and every failure in its `_Error`; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
 
-`caught` names every mistake that no story notices, such as "no story notices when `len(found) < limit` is `len(found) <= limit`". Think of a request that gets another answer with that mistake, and add it to a story. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
+`caught` names every mistake that no story notices, such as "no story notices when `order by id` is left out". Think of a request that gets another answer with that mistake, and add it to a story. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
 
 ```
-notes_list: `limit = limit` is left out
-    More notes are read than the page needs, and none of them is used. The answer is the same.
+order.sql: `join` is `left join`
+    Every order has its customer: orders_create looks for it, and no operation deletes a customer.
 ```
 
 When a story disagrees with your handler, find out which of them is wrong. Do not change a story that was there before to make it agree.
@@ -108,4 +143,4 @@ Not available: other pointers, global variables (constants are fine), `context`,
 
 `SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
 
-After a change in `runik/`, `runik-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in twenty ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `runik-tsp/`, run `./generate`.
+`./check` looks at `notes`, and `./check shop` at another app. After a change in `runik/`, `runik-tsp/` or `tools/`, check `notes`, `shop`, `arena` and `hello`, and run `./gate/run`: it breaks the app in one way after the other and shows that `./check` notices each at the right step. After a change of a `contract.tsp` or of `runik-tsp/`, run `./generate` for the app.

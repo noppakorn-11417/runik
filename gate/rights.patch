@@ -1,15 +1,15 @@
 A handler changes a table that its contract only lets it read.
 
 expect: compile FAILED
-shows: notes/notes.odin:13: the contract does not let this operation update Note
+shows: notes/notes.odin:6: the contract does not let this operation delete Note
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -10,6 +10,7 @@
- 	for len(found) < limit {
- 		page := runik.find(&caps.notes, after = after, limit = limit)
- 		for note in page {
-+			runik.update(&caps.notes, note)
- 			after = note.id
- 			if len(found) < limit && strings.contains(note.title, input.q) {
- 				append(&found, note)
+@@ -3,6 +3,7 @@
+ import "../runik"
+ 
+ notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
++	runik.drop(&caps.notes, 1)
+ 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
+ }
+ 
