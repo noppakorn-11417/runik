@@ -1,167 +1,167 @@
-# Spec ของ turn
+# What a turn is
 
-หนึ่ง request คือหนึ่ง turn และผ่านรอยต่อเดียว ไม่ว่าจะมาจาก HTTP, test, story หรือ replay:
+One request is one turn, and it goes through one seam, whether it comes from HTTP, a test, a story or a replay:
 
 ```
-(ข้อมูล, now, operation, input) -> (status, response, writes)
+(data, now, operation, input) -> (status, response, writes)
 ```
 
-## แกนกับ adapter
+## The core and the adapters
 
-- `runik/` คือแกน รู้จัก request, handler, contract และ story แต่ไม่เอ่ยชื่อฐานข้อมูลไหนเลย มีเทสต์อ่านทุกไฟล์แล้วไม่ยอมให้ผ่านถ้ามีชื่อโผล่มา
-- `runik/postgres` คือ adapter ตัวแรก รอยต่อระหว่างแกนกับ adapter มีเท่าที่เขียนใน `runik/adapter.odin` และทุก adapter ต้องผ่านชุดเทสต์เดียวกันใน `runik/suite`
-- แอปเลือกฐานข้อมูลด้วย `@database("postgres")` ใน contract แอปที่ไม่มี `@table` ไม่ต้องมีฐานข้อมูล
-- ตัวอย่างในโปรเจกต์: `notes/` แอปเล็กที่ใช้ทุกคำ, `shop/` แอปที่ต้องใช้ SQL จริง, `arena/` แอปที่ตอบเป็นหน้า HTML และอ่านตารางที่คนอื่นสร้าง, `hello/` แอปที่ไม่มีฐานข้อมูล
-- ข้อมูลอยู่ในฐานข้อมูลที่เดียว แอปไม่เก็บสำเนาไว้ใน memory
+- `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
+- `runik/postgres` is the first adapter. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
+- An app picks its database with `@database("postgres")` in the contract. An app without a `@table` needs no database.
+- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `hello/`, an app without a database.
+- The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
-แยกแบบนี้เพื่อให้แอปใช้ SQL ของฐานข้อมูลที่เลือกได้เต็มที่ โดยแกนไม่ต้องจำกัดอยู่แค่คำสั่งที่ทุกฐานข้อมูลมีเหมือนกัน
+They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
 
 ## Contract
 
-`contract.tsp` คือสิ่งที่คนอนุมัติ `./generate` แปลงเป็น `contract.gen.odin`, `openapi.json` และ `database.gen.odin` (เฉพาะแอปที่มีฐานข้อมูล) ทั้งหมดถูก commit ไว้ แอปจึง build และรันได้โดยไม่มี Node
+`contract.tsp` is what a human approves. `./generate` turns it into `contract.gen.odin`, `openapi.json` and `database.gen.odin` (only for an app with a database). All of them are committed, so an app builds and runs without Node.
 
-- ทุก operation มี type ของตัวเอง handler ที่ไม่ตรง type, ใช้สิทธิ์เกิน หรือคืน failure ที่ไม่ได้ประกาศจะ compile ไม่ผ่าน
-- id ของแต่ละตารางเป็นคนละ type (`Note_Id`) ใช้ผิดตารางจะ compile ไม่ผ่าน ใน contract เขียนว่า `Note.id` ส่วน `Id` เฉย ๆ ใช้ได้เฉพาะ field `id` ของตารางเอง
-- `@unique(TitleTaken) title` คือห้ามมีสอง row ที่ค่านี้ซ้ำกัน ฐานข้อมูลเป็นคนดูแล ใครมาทีหลังได้ failure ที่ระบุไว้ โดย handler ไม่ต้องทำอะไร ถ้า operation ไม่ได้ประกาศ failure นั้นถือว่าเป็นความผิดของมัน ตอบ 500
-- `@index("customer", "placed")` บอกว่าจะค้นด้วย field ไหน `find` ด้วย field ที่ไม่มี index จะไล่ดูทั้งตาราง
-- ตัวแปลงปฏิเสธทุกอย่างที่ framework ยังทำตามไม่ได้ พร้อมบรรทัดใน `contract.tsp` ดูรายการทั้งหมดใน `runik-tsp/test/refused.tsp`
-- `accepted.txt` เก็บ hash ของ contract กับ story ที่คนยอมรับแล้ว `./check` จะบอกถ้าไฟล์ไหนเปลี่ยนไปจากนั้น
+- Every operation has types of its own. A handler that does not fit them, uses a right it does not have, or returns a failure that is not declared does not compile.
+- The id of each table is a type of its own (`Note_Id`), and using it for another table does not compile. In the contract it is written `Note.id`. `Id` alone is only for the field `id` of the table itself.
+- `@unique(TitleTaken) title` means that no two rows may have the same value here. The database sees to that. Whoever comes later gets the failure that is named, and the handler does not have to do anything. If the operation does not declare that failure, the operation is at fault, and the answer is 500.
+- `@index("customer", "placed")` says which fields rows are found by. `find` by a field without an index goes through the whole table.
+- The generator refuses everything that the framework cannot do yet, with the line in `contract.tsp`. The whole list is in `runik-tsp/test/refused.tsp`.
+- `accepted.txt` keeps the hashes of the contract and the stories that a human has accepted. `./check` says when a file has changed since then.
 
-## ลำดับ
+## The order of things
 
-1. **Match** หา operation จาก method กับ path ถ้าเข้าได้สองตัว ตัวที่มี segment คงที่ก่อนชนะ parameter ไม่พบตอบ 404, path ถูกแต่ method ผิดตอบ 405
-2. **Bind** สร้าง input จากที่เดียวต่อหนึ่ง field: path ถ้า pattern มีชื่อนั้น นอกนั้นมาจาก body ของ POST, PUT, PATCH หรือจาก query ของ GET กับ DELETE ค่าต้องตรงกับ type พอดี (`5.0` นับเป็นจำนวนเต็ม 5 เพราะ JSON มีเลขแบบเดียว) field ที่ client ไม่ได้ส่งแต่มีค่าเริ่มต้นใน contract (`limit?: int32 = 50`) ได้ค่านั้น handler, record และ replay จึงเห็นค่าที่ใช้จริง ตอบ 400 และจบโดยไม่บันทึกอะไรเมื่อ field ขาด (ยกเว้น `Maybe`), ส่งซ้ำ, ไม่รู้จัก, เป็น `null`, type ผิด, เลขเกินช่วง หรือผิด `rule`
-3. **Handler** รันใน sandbox ที่ไม่มีอะไรเหลือจาก turn ก่อน และถามฐานข้อมูลด้วยคำของ framework: `read`, `exists`, `find`, `create`, `update`, `drop` หรือด้วย SQL ของแอปผ่าน `query`, `query_one`, `execute` เห็นสิ่งที่ตัวเองเพิ่งเขียน ส่วน turn อื่นยังไม่เห็น ถ้าคืน failure ทุกอย่างที่เขียนถูกยกเลิก
-4. **Save** ฐานข้อมูลบันทึกให้เสร็จก่อน แล้วจึงส่ง response ถ้าบันทึกไม่สำเร็จตอบ 503
+1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
+2. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
+3. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
+4. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
 
-**Handler เริ่มใหม่ได้** ถ้าคำตอบจากฐานข้อมูลยังไม่มา การรันครั้งนั้นจบลงตรงนั้น พอคำตอบมา handler เริ่มใหม่จากบรรทัดแรก และได้คำตอบที่เคยถามไปแล้วทันที เวลา, input และคำตอบเหมือนเดิมทุกครั้ง มันจึงทำเหมือนเดิมทุกครั้ง ระหว่างรอไม่มี thread ไหนหยุดรอ และแอปไม่ถืออะไรไว้ handler ที่ถามไม่เหมือนเดิมตอนเริ่มใหม่ได้ 500
+**A handler can start again.** When the answer of the database is not there yet, that run of the handler ends right there. Once the answer comes, the handler starts again from its first line, and gets the answers to what it has asked before at once. The time, the input and the answers are the same every time, so it does the same every time. While it waits, no thread stands still, and the app holds on to nothing. A handler that asks something else when it starts again gets a 500.
 
-**สอง turn ที่แตะ row เดียวกัน** ฐานข้อมูลเป็นคนตัดสิน ผลของ turn ที่เขียนเหมือนทำทีละตัวเสมอ ตัวที่แพ้เริ่มใหม่ทั้ง turn โดยไม่เหลืออะไรจากรอบก่อน แพ้ครบ 8 ครั้งจะได้ทำคนเดียว เกิน 64 ครั้งตอบ 503
+**Two turns that touch the same row.** The database decides. Turns that write always give the same result as if they had gone one at a time. The one that loses starts the whole turn again, with nothing left of the round before. After it has lost 8 times it gets to run alone, and after more than 64 the answer is 503.
 
-## SQL ของแอป
+## The SQL of an app
 
-SQL หนึ่งคำสั่งคือหนึ่งไฟล์ใน `<app>/queries/` เป็น SQL ของฐานข้อมูลที่แอปเลือก ใช้ได้เต็มที่ handler ส่งแค่ค่าของ `$1`, `$2` ไปกับมัน จึงไม่มีทางที่ข้อความจาก client จะกลายเป็น SQL
+One SQL statement is one file in `<app>/queries/`. It is the SQL of the database that the app picked, all of it. The handler only sends the values of `$1`, `$2` and so on along with it, so a text from a client can never become SQL.
 
-- **ใครทำอะไรได้** query ทำได้เท่าที่ contract ให้ operation นั้น กันสองชั้น: Postgres อ่าน query ทุกตัวก่อนเปิดแอป และตอนรันใช้ role ของ operation query ที่แตะตารางนอก contract, เรียกนาฬิกาหรือค่าสุ่ม (`now()`, `random()`) หรือถามเรื่องภายในของ Postgres ทำให้แอปไม่ยอมเปิด พร้อมบอกไฟล์และบรรทัด
-- **คอลัมน์ลง field ชื่อเดียวกัน** ทุกคอลัมน์ต้องมี field และทุก field ต้องมีคอลัมน์ คอลัมน์ `rating_score` ลงที่ `score` ข้างใน `rating` ได้ถ้าไม่มี field ที่ชื่อตรงทั้งคำ
-- **`queries.txt`** บอกว่าแต่ละ query ถูกเรียกจาก operation ไหน ค่าแต่ละตัวมาจากไหน แตะตารางกับคอลัมน์อะไร และมีอะไรที่ควรรู้ เช่นไล่ดูทั้งตาราง `./generate` เขียนให้ `./check` เทียบ และคนรับด้วย `./accept`
-- **เพดาน** query ที่นานเกิน 5 วินาทีถูกหยุดและตอบ 500 รอ lock ได้ครึ่งวินาทีแล้วเริ่มทั้ง turn ใหม่ คำตอบใหญ่ได้ 16 MB
-- **ลำดับของข้อความ** คอลัมน์ข้อความที่แอปสร้างเรียงตาม byte เหมือนกันทุกเครื่อง ถ้าจะเรียงแบบไทยเขียน `order by name collate th`
+- **Who may do what.** A query may do what the contract lets its operation do, and no more. There are two guards: Postgres reads every query before the app opens, and at run time the query uses the role of the operation. A query that touches a table outside the contract, asks for the clock or a random value (`now()`, `random()`), or asks about the insides of Postgres keeps the app from opening, with the file and the line.
+- **A column goes into the field with its name.** Every column needs a field, and every field needs a column. The column `rating_score` can go into `score` inside of `rating`, when no field has the whole name.
+- **`queries.txt`** says which operation asks each query, where each value comes from, which tables and columns it touches, and what is worth knowing, such as that it goes through a whole table. `./generate` writes it, `./check` compares it, and a human accepts it with `./accept`.
+- **Limits.** A query that takes longer than 5 seconds is stopped, and the answer is 500. A query waits at most half a second for a lock. When it does not get it by then, the whole turn starts again. An answer can be up to 16 MB.
+- **The order of text.** Text columns that the app makes are sorted by their bytes, the same on every machine. For the order of a language, such as Thai, write `order by name collate th`.
 
-## หน้า HTML
+## HTML pages
 
-`@page("pages/note.html")` บน operation ทำให้ client ได้หน้า HTML แทน JSON หน้าเขียนด้วย Mustache: `{{ชื่อ}}`, `{{#list}}...{{/list}}`, `{{^list}}...{{/list}}` เมื่อไม่มี และ `{{! หมายเหตุ }}` ส่วน failure ยังตอบเป็น JSON
+With `@page("pages/note.html")` on an operation, the client gets an HTML page instead of JSON. A page is written in Mustache: `{{name}}`, `{{#list}}...{{/list}}`, `{{^list}}...{{/list}}` for when there is nothing, and `{{! a remark }}`. A failure is still answered as JSON.
 
-- ค่าทุกตัวถูก escape และปิดไม่ได้ ที่ที่ escape แล้วยังไม่ปลอดภัย (ใน script, style, `onclick`, นอกเครื่องหมายคำพูด, ต้นที่อยู่ใน `href`) ใส่ค่าไม่ได้เลย แอปจะไม่ยอมเปิด
-- ชื่อที่คำตอบไม่มี หรือหน้าที่ไม่มี operation ไหนใช้ ก็ทำให้แอปไม่ยอมเปิด
-- หน้าใหญ่ได้ 16 MB
+- Every value is escaped, and that cannot be switched off. Where escaping is not enough to be safe (in a script, in a style, in `onclick`, outside of quotes, at the beginning of an address in `href`), a value is not allowed at all, and the app does not open.
+- A name that the answer does not have, or a page that no operation uses, also keeps the app from opening.
+- A page can be up to 16 MB.
 
 ## Sandbox
 
-`./release` compile handler เป็น module ของ WebAssembly แล้วฝังไว้ในโปรแกรม handler รันอยู่ในนั้น ส่วนโปรแกรมที่ build ธรรมดารัน handler ตรง ๆ มีไว้ debug กับใช้ AddressSanitizer ไฟล์ handler เป็นไฟล์เดียวกัน และ `./check` รันทุก story ทั้งสองแบบ ต่างกันแม้ช่องเดียวคือไม่ผ่าน
+`./release` compiles the handlers into a WebAssembly module and puts it inside the program, and the handlers run in there. A program that is built the ordinary way runs the handlers directly, for debugging and for AddressSanitizer. The handler files are the same ones. `./check` runs every story both ways, and a difference in a single column is a failure.
 
-- Instance ถูกใช้ซ้ำ แต่หลังจบทุก turn แอปคืน memory ให้เหมือนตอนเปิดใหม่: stack, ข้อมูลของ module และทุก byte ที่แจกให้ turn นั้น ตัวแปร global จึงไม่ข้าม request ส่วน instance ที่ turn พัง หรือแจกไปเกิน 1 MB ถูกทิ้ง
-- ที่ไม่ได้ล้างคือ memory ที่ไม่เคยแจก handler ที่ผ่าน lint เขียนลงไปไม่ได้ แต่ module ที่สร้างเองทำได้ จึงใช้เฉพาะ module จาก `./release`
-- Module ติดต่อข้างนอกได้สองทาง คือ `ask` ถามหรือสั่งฐานข้อมูล กับ `take` รับคำตอบ จึงเปิดไฟล์ ต่อ network หรืออ่านนาฬิกาเองไม่ได้ module ที่ขออย่างอื่นจะเปิดไม่ขึ้น
-- ทุกคำถามถูกเทียบกับสิทธิ์ใน contract อีกครั้งตอนรัน และทุก pointer ที่ออกมาต้องชี้อยู่ใน memory ของ module
-- ตอนเปิด แอปเทียบ contract ของตัวเองกับของ module (table, operation และการวาง type ใน memory) ถ้าไม่ตรงจะไม่ยอมเปิด
+- An instance is used again, but after every turn the app makes its memory what it was when it was new: the stack, the data of the module, and every byte that was handed out to that turn. So a global variable does not get from one request to the next. An instance where a turn broke, or that handed out more than 1 MB, is thrown away.
+- What is not wiped is memory that was never handed out. A handler that passes the lint cannot write there, but a module that somebody made by hand can, so use only modules from `./release`.
+- A module reaches the outside in two ways: `ask`, to ask the database or tell it to do something, and `take`, to receive the answer. So it cannot open a file, use the network or read the clock by itself. A module that wants anything else does not start.
+- Every question is compared with the rights in the contract again at run time, and every pointer that comes out has to point inside the memory of the module.
+- When the app opens, it compares its own contract with that of the module (tables, operations and how types lie in memory). When they differ, it does not open.
 
-เพดานของหนึ่ง turn ถ้าเกินได้ 500 และเมื่อ operation ไหนใช้เกินครึ่งของเพดานเป็นครั้งแรก แอปจะเตือนทาง stderr:
+These are the limits of one turn. Going over one gives a 500. The first time that an operation uses more than half of a limit, the app warns on stderr:
 
-| อะไร | เท่าไร |
+| What | How much |
 |---|---|
-| งาน | 200 ล้านคำสั่ง (ราว 0.1 วินาที) และการถามฐานข้อมูลคิดเพิ่ม 200 ต่อคำถาม, 2,000 ต่อการเขียน, 1 ต่อ 8 byte ที่ได้มา |
-| คำถาม | 1,000 ครั้ง รวมการเขียน |
-| Memory | 16 MB รวม stack 64 KB |
-| ข้อมูลที่อ่าน | 16 MB |
-| ข้อมูลที่เขียนรวมกับคำตอบ | 16 MB |
+| Work | 200 million instructions (about 0.1 seconds). Asking the database costs 200 more for each question, 2,000 for each write, and 1 for every 8 bytes that come back |
+| Questions | 1,000, writes included |
+| Memory | 16 MB, with a stack of 64 KB in it |
+| Data that is read | 16 MB |
+| Data that is written, together with the answer | 16 MB |
 
-ตอนนี้เลือกความปลอดภัยก่อนความเร็ว ต่อไปตั้งใจจะทำแบบ Odin ล้วนที่กันได้เท่ากันโดยไม่ต้องมี WebAssembly
+For now, safety comes before speed. The plan is a way in Odin alone that protects as well, without WebAssembly.
 
 ## Postgres
 
-`DATABASE_URL` บอกว่าฐานข้อมูลอยู่ที่ไหน ผู้ใช้ในนั้นต้องเป็นเจ้าของตารางและสร้าง role ได้ แอปคุยกับ Postgres ผ่าน `libpq`
+`DATABASE_URL` says where the database is. The user in it has to own the tables and be able to create roles. The app talks to Postgres through `libpq`.
 
-**ตาราง**
+**Tables**
 
-- `@table` ละหนึ่งตาราง field ละหนึ่ง column ใช้ชื่อเดียวกับใน JSON ส่วน list กับ model ข้างในเป็น `jsonb` เวลาเป็น `timestamptz` และ Postgres เป็นคนนับ `id`
-- Field ใหม่ที่ไม่บังคับ (`?`) ได้ column ใหม่เอง อะไรที่อาจทำให้ข้อมูลหาย เช่น เปลี่ยน type หรือเพิ่ม field บังคับในตารางที่มี row แล้ว แอปจะไม่ยอมเปิดและบอกทุก column ที่ไม่ตรง จนกว่าคนจะจัดการ
-- ใช้ตารางที่มีอยู่ก่อนแล้วได้ ถ้าแต่ละ column เข้ากับ field ของมัน column ที่ contract ไม่รู้จักถูกปล่อยไว้
-- ถ้าเพิ่ม `@unique` แล้วในตารางมีค่าซ้ำอยู่ แอปไม่ยอมเปิด
-- ตารางจากรุ่นก่อนใช้ต่อได้เลย id นับต่อจากเดิม ส่วน `hetianxia_ids` กับ `hetianxia_journal` ไม่ถูกใช้อีกและไม่ถูกลบ
-- แก้ข้อมูลตรง ๆ ระหว่างแอปเปิดอยู่ได้ แอปเห็นทันที
+- Each `@table` is one table and each field one column, with the same names as in the JSON. A list or a model inside is `jsonb`, a time is `timestamptz`, and Postgres counts the `id`.
+- A new field that is optional (`?`) gets its column by itself. For anything that could lose data, such as another type, or a new required field in a table that has rows, the app does not open. It names every column that does not fit, until a human has dealt with it.
+- A table that was there before can be used, when each column fits its field. Columns that the contract does not know are left alone.
+- When `@unique` is added and the table already has a value twice, the app does not open.
+- Tables from an earlier version still work, and the ids count on from where they were. `hetianxia_ids` and `hetianxia_journal` are no longer used, and are not deleted.
+- Data can be changed directly while the app is open. The app sees it at once.
 
-**ตารางของคนอื่น** ถ้าไม่มี operation ไหนเขียนตารางนั้น แอปอ่านอย่างเดียวและไม่แก้อะไรในตารางเลย
+**Tables of somebody else.** When no operation writes a table, the app only reads it and changes nothing about it.
 
-**สิทธิ์** ทุก operation รันด้วย role ที่มีเฉพาะสิทธิ์ใน contract (`runik_<ตัวเลข>`) ถ้าแกนหรือ adapter ผิดพลาด Postgres ก็ยังปฏิเสธสิ่งที่เกินสิทธิ์
+**Rights.** Every operation runs with a role that has only the rights in the contract (`runik_<number>`). Should the core or the adapter make a mistake, Postgres still refuses what goes beyond them.
 
-**Connection** ต่อเมื่อต้องใช้ แต่ละ thread มีได้ 2 ถึง 8 เส้น รวมกันไม่เกินครึ่งของ `max_connections` หรือเท่าที่ `DATABASE_CONNECTIONS` บอก turn ที่ไม่มีเส้นว่างรอคิว ถ้าเส้นหลุดระหว่างรอคำตอบ turn นั้นได้ 503 และ request ถัดไปต่อใหม่ หลายโปรแกรมใช้ database เดียวกันพร้อมกันได้
+**Connections** are made when they are needed. Each thread can have 2 to 8, and all together no more than half of `max_connections`, or what `DATABASE_CONNECTIONS` says. A turn that finds no free connection waits in line. When a connection breaks while a turn waits for its answer, that turn gets a 503, and the next request connects again. Several programs can use the same database at the same time.
 
-## การรับประกัน
+## What is guaranteed
 
-| เรื่อง | ความหมาย |
+| What | What it means |
 |---|---|
-| Atomicity | สิ่งที่ turn เขียนลงทั้งหมดหรือไม่ลงเลย |
-| Isolation | turn ที่เขียนให้ผลเหมือนทำทีละตัว turn ที่อ่านอย่างเดียวเห็นข้อมูลของขณะเดียวกันทั้งหมด ไม่มีใครเห็นงานครึ่งเดียว และการอ่านไม่ต้องรอการเขียน |
-| Durability | ตอบ 200 แล้วแปลว่าฐานข้อมูลบันทึกแล้ว แอปตายไม่เสีย |
-| Id | id ของ row ที่เคยบันทึกไม่ถูกใช้ซ้ำ แม้ row นั้นถูกลบ เลขข้ามได้ |
-| Replay | input, เวลา และข้อมูลเดิมทำให้ handler เดิมตอบเหมือนเดิม |
+| Atomicity | All of what a turn writes is saved, or none of it |
+| Isolation | Turns that write give the same result as one at a time. A turn that only reads sees all data as of the same moment. Nobody sees work that is half done, and reading does not wait for writing |
+| Durability | An answer of 200 means that the database has saved it. It is not lost when the app dies |
+| Id | The id of a row that was once saved is never used again, even when the row is deleted. Numbers can be skipped |
+| Replay | With the same input, time and data, the same handler gives the same answer |
 
-## Handler ที่ทำผิดกติกา
+## A handler that breaks the rules
 
-ตอบ 500 และทิ้งทุกอย่างที่เขียน เมื่อ `runik.update` row ที่ไม่มี, ค่าที่เขียนแล้วอ่านกลับไม่ได้ (NaN, เวลาหลังปี 9999, enum ที่ไม่มีชื่อ, ข้อความที่ไม่ใช่ UTF-8 หรือมีอักขระศูนย์) หรือ response มี slice ที่ชี้เข้า stack ของ handler เอง
+The answer is 500, and everything it wrote is thrown away, when it calls `runik.update` for a row that is not there, when it writes a value that could not be read back (NaN, a time after the year 9999, an enum value without a name, a text that is not UTF-8 or has a zero character in it), or when the response has a slice that points into the handler's own stack.
 
-ใน sandbox เรื่องต่อไปนี้ก็ได้ 500 แบบเดียวกัน และ request อื่นไม่กระทบ: index เกินขอบเขต, หารด้วยศูนย์, loop ไม่จบ, เรียกตัวเองไม่จบ และใช้เกินเพดาน สาเหตุกับที่เกิดเหตุออกทาง stderr
+In the sandbox the following also give a 500, and no other request is affected: an index out of bounds, a division by zero, a loop that never ends, a procedure that calls itself without end, and going over a limit. The cause and the place are written to stderr.
 
-ถ้าไม่มี sandbox index เกินขอบเขตทำให้ process ตาย เพราะ Odin ไม่มี recover แต่ฐานข้อมูลยกเลิกงานที่ค้าง และถ้าเปิดด้วย `--record` ไฟล์ได้บรรทัดที่มี status 500 ก่อน `replay` จึงทำให้พังซ้ำได้
+Without the sandbox an index out of bounds kills the process, because Odin has no recover. The database still undoes the work that was not finished. With `--record`, the file gets a line with status 500 first, so `replay` can make it crash again.
 
-## Story, record และ replay
+## Stories, records and replay
 
-หนึ่งบรรทัดต่อ turn เจ็ดช่อง คั่นด้วย tab **story** คือไฟล์ที่คนเขียนว่าต้องเกิดอะไร ส่วน **record** คือไฟล์ที่ `serve --record <file>` จดว่าเกิดอะไรขึ้นจริงระหว่างที่คนลองแอป ทั้งสองแบบใช้รูปแบบเดียวกัน และ `replay` เล่นได้ทั้งคู่:
+One line for each turn, in seven columns with a tab between them. A **story** is a file where a human writes what has to happen. A **record** is a file where `serve --record <file>` writes down what really happened while somebody tried the app. Both have the same form, and `replay` plays either:
 
 ```
 time  caller  operation  input  status  response  writes
 2026-12-23T09:00:02.000Z  -  PATCH /notes/:id  {"id":2,"title":"six eggs"}  200  {"id":2,...}  [["put","notes",{"id":2,...}]]
 ```
 
-- ช่องที่ไม่มีอะไรเป็น `-` ตอนนี้ยังไม่มี login ช่อง caller จึงเป็น `-` เสมอ
-- `writes` คือ row ที่เปลี่ยน ตัวละหนึ่งครั้งตามที่เป็นหลังจบ turn เรียงตามลำดับที่ถูกแตะครั้งแรก: `["put", ตาราง, row]` หรือ `["drop", ตาราง, id]`
-- Story, replay และ record ใช้ที่ลองของตัวเองในฐานข้อมูลที่ `DATABASE_URL` บอก (schema ชื่อ `runik_try_<ตัวเลข>`) เริ่มจากว่าง ไม่แตะ row ของแอป และหายไปเมื่อจบ ถ้าโปรแกรมตายกลางทาง ครั้งถัดไปเป็นคนลบให้
-- ถ้าไฟล์ของ `--record` มีอยู่แล้ว แอปเริ่มจาก row ตามที่ไฟล์บอก และจดต่อท้าย
-- `replay` ลงตามที่ไฟล์บอกหลังจบแต่ละบรรทัด จุดที่ต่างหนึ่งจุดจึงไม่ทำให้บรรทัดหลัง ๆ ต่างไปด้วย
-- ใน story ใส่ `?` ในช่อง `writes` ได้ถ้าไม่ต้องการระบุ และมีบรรทัดว่างกับบรรทัดที่ขึ้นต้นด้วย `#` ได้
-- JSON ใน story จะมีช่องว่างหรือเรียง field แบบไหนก็ได้
-- Operation ที่ตอบเป็นหน้า HTML: ช่อง `response` คือข้อมูลที่ใส่ลงในหน้า หรือถ้าเขียนเป็นข้อความเดียว (`"<!DOCTYPE html>..."`) คือทั้งหน้าตามที่ client ได้ แต่ละ operation ต้องมีอย่างน้อยหนึ่งบรรทัดที่แสดงทั้งหน้า
-- บรรทัดที่ช่อง operation เป็น `-` มีแค่ช่อง `writes` ใช้ใส่ row ที่มีอยู่ก่อนโดยไม่ผ่าน request เช่นตารางที่แอปอ่านอย่างเดียว
-- ใน story id ของแต่ละตารางเริ่มห่างกัน: ตารางแรกเริ่มที่ 1 ตารางที่สองที่ 1001 ไปเรื่อย ๆ ถ้า handler หรือ query หยิบ id ผิดตาราง จะไม่เจอ row และ story จะไม่ผ่าน
+- A column with nothing in it is `-`. There is no login yet, so the caller is always `-`.
+- `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`.
+- Stories, replays and records use a place of their own in the database that `DATABASE_URL` names (a schema called `runik_try_<number>`). It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
+- When the file of `--record` is there already, the app starts from the rows that the file tells of, and adds its lines at the end.
+- After each line, `replay` makes the rows what the file says. So one difference does not make the later lines differ too.
+- A story can have `?` in the column `writes` when it does not matter. It can also have empty lines, and lines that start with `#`.
+- The JSON in a story can have any spaces, and its fields in any order.
+- For an operation that answers with an HTML page, `response` is the data that goes into the page. When it is written as one text (`"<!DOCTYPE html>..."`), it is the whole page as the client gets it. Each such operation needs at least one line that shows the whole page.
+- A line with `-` as its operation has only the column `writes`. It puts rows there that exist without any request, such as those of a table that the app only reads.
+- In a story the ids of the tables start apart: the first table at 1, the second at 1001, and so on. When a handler or a query takes the id of the wrong table, it finds no row, and the story fails.
 
-ขั้น `caught` ของ `./check` ดูว่า story จับ handler ที่ผิดได้ไหม: เขียนสำเนาของ handler และ SQL ที่มีความผิดเล็กๆ ทุกแบบที่ทำได้ เปิดทีละข้อ แล้วรัน story ข้อที่ไม่มี story ไหนจับได้ต้องมี story เพิ่ม หรือมีเหตุผลอยู่ใน `<app>/uncaught.txt` ซึ่งคนต้องยอมรับด้วย `./accept` สำเนานี้ไม่อยู่ในโปรแกรมที่ `./release` สร้าง
+The step `caught` of `./check` looks at whether the stories notice a handler that is wrong. It writes a copy of the handlers and the SQL that has every small mistake it can make, switches them on one at a time, and runs the stories. A mistake that no story notices needs another story, or a reason in `<app>/uncaught.txt`, which a human has to accept with `./accept`. This copy is not in the program that `./release` builds.
 
-## คำสั่ง
+## Commands
 
 ```
-./setup                          build compiler ที่ล็อกไว้ และโหลด wasmtime (ครั้งแรกครั้งเดียว)
-./serve [app] [port]             เปิดแอปที่ 127.0.0.1 (default notes 8080) พร้อม Postgres ถ้าแอปใช้
-./release [app]                  build โปรแกรมสำหรับ production ที่รัน handler ใน sandbox
-./generate [app]                 แปลง contract.tsp และเขียน queries.txt (ต้องมี Node)
-./check [--json] [app]           ตรวจทั้งหมด 8 ขั้น
-./accept [app]                   คนยอมรับ contract, story และ queries.txt ที่ check รออยู่
-build/notes_release serve [port] เปิดแอปอย่างเดียว ใช้ฐานข้อมูลที่ DATABASE_URL บอก
-    --record <file>              ลองแอปในที่ลองของตัวเอง และจดทุก request เป็นบรรทัดของ story
-build/notes replay <file>        รัน handler ปัจจุบันกับ record หรือ story แล้วบอกจุดที่ต่าง
-build/notes stories <dir>        รันทุก story และบอกว่าทางไหนยังไม่มี story
-./gate/run                       ทำแอปให้พังทีละแบบ แล้วดูว่า check จับได้ถูกขั้น
-./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปใน sandbox แล้ว replay แบบไม่มี sandbox (ต้องมี uv)
+./setup                          builds the pinned compiler and downloads wasmtime (once, the first time)
+./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it
+./release [app]                  builds the program for production, which runs the handlers in the sandbox
+./generate [app]                 turns contract.tsp into code and writes queries.txt (needs Node)
+./check [--json] [app]           checks everything, in 8 steps
+./accept [app]                   a human accepts the contract, stories and queries.txt that check waits for
+build/notes_release serve [port] opens only the app, with the database that DATABASE_URL names
+    --record <file>              tries the app in a place of its own, and writes every request as a line of a story
+build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs
+build/notes stories <dir>        runs every story, and says which outcomes have no story yet
+./gate/run                       breaks the app in one way after the other, and sees that check notices at the right step
+./fuzz                           sends requests made from openapi.json to an app in the sandbox, then replays them without it (needs uv)
 ```
 
-`build/notes` ที่ `./check` สร้างไว้ไม่มี sandbox จึงไม่ยอม `serve` นอกจากจะสั่งตรงๆ ว่า `serve --native` ซึ่งมีไว้วัดความเร็วหรือ debug ส่วน `build/notes_release` ที่ `./release` สร้างมี sandbox คำสั่งอื่นใช้ได้เหมือนกันทั้งคู่
+`build/notes`, which `./check` makes, has no sandbox. So it refuses to `serve`, unless it is told to with `serve --native`, which is for measuring speed and for debugging. `build/notes_release`, which `./release` makes, has the sandbox. The other commands work the same in both.
 
-`./check`, story และ `./fuzz` ของแอปที่มีฐานข้อมูลใช้ `runik_test` ใน Postgres ของ `compose.yaml` หรือที่ `RUNIK_TEST_DATABASE` บอก
+For an app with a database, `./check`, the stories and `./fuzz` use `runik_test` in the Postgres of `compose.yaml`, or what `RUNIK_TEST_DATABASE` names.
 
-## สิ่งที่ยังไม่รับประกัน
+## What is not guaranteed yet
 
-- Sandbox กันได้แค่ handler ถ้า framework เองมี bug แอปยังดับได้
-- Operation ที่อ่านทั้งตารางเริ่มได้ 500 เมื่อข้อมูลโตเกินเพดาน ต้องแบ่งหน้าใน contract
-- Record เก็บ input กับ response เป็น text รวมถึงความลับ จึงมีไว้ลองแอป ไม่ใช่เปิดใน production
-- เลข `id` ไม่ได้บอกว่าใครถูกบันทึกก่อน client ที่ขอเฉพาะ "ใหม่กว่า id ล่าสุดที่เคยเห็น" อาจพลาด row ที่บันทึกช้ากว่า ให้ขอย้อนเผื่อไว้หน่อย
-- Query ที่กินที่บนดิสก์ของฐานข้อมูลมาก ๆ ยังไม่มีเพดาน มีแค่เวลา 5 วินาที
+- The sandbox only protects against handlers. A bug in the framework itself can still bring the app down.
+- An operation that reads a whole table starts to give 500 when the data outgrows the limit. The contract has to split it into pages.
+- A record keeps inputs and responses as text, secrets included. So it is for trying an app, and not for production.
+- An `id` does not say which row was saved first. A client that asks only for what is "newer than the last id I saw" may miss a row that was saved later. Let it ask for a few from before that as well.
+- There is no limit yet on a query that takes a lot of disk space in the database, only the 5 seconds.
