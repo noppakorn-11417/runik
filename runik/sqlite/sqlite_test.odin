@@ -1397,6 +1397,34 @@ a_file_that_is_held :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 1 2")
 }
 
+// A statement that is read for the first time when the time of its question is over is stopped, which says
+// nothing about the statement: it is read again the next time.
+@(test)
+a_statement_read_when_the_time_is_over :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("read_late")
+	defer remove_files(path)
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	// Enough tables that reading what is in the file takes more than a thousand steps of SQLite.
+	b := strings.builder_make()
+	for i in 0 ..< 400 {
+		fmt.sbprintf(&b, "create table more_%d (a);", i)
+	}
+	look(t, path, strings.to_string(b))
+	conn: Conn
+	testing.expect_value(t, open_conn(&conn, (^Store)(app.held), false), "")
+	defer close_conn(&conn)
+	READ :: "select name from rows"
+	conn.until = time.tick_add(time.tick_now(), -time.Second)
+	found, _ := prepared(&conn, nil, 0, statement_of(READ), nil)
+	testing.expect(t, found == nil && conn.stopped, "a statement that was stopped is remembered")
+	conn.until, conn.stopped = {}, false
+	found, _ = prepared(&conn, nil, 0, statement_of(READ), nil)
+	testing.expect(t, found != nil && found.problem == "", found.problem if found != nil else "")
+}
+
 // A connection that cannot read the file for a moment, here because another program holds all of it, says
 // that nobody is at fault, and remembers nothing of it: the statement is read once the file is there again.
 @(test)

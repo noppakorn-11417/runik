@@ -385,7 +385,8 @@ prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, qu
 		}
 	}
 	conn.role = role
-	if problem != "" && is_lost(sq.errcode(conn.db)) {
+	// A statement that was stopped because the time of the question was over is not wrong either.
+	if problem != "" && (is_lost(sq.errcode(conn.db)) || sq.errcode(conn.db) == .INTERRUPT) {
 		return nil, fmt.aprintf("%s: %s", conn.store.path, sq.message(conn.db))
 	}
 	context.allocator = heap()
