@@ -24,7 +24,7 @@ done
 	cd "$whole" || exit 1
 	.odin/odin build tools/lint -out:build/lint || exit 1
 	build/lint words >vocabulary.txt
-	for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/uncaught.txt notes/queries.txt 2>/dev/null) notes/stories/*; do
+	for file in notes/contract.tsp notes/contract.gen.odin $(ls notes/database.gen.odin notes/uncaught.txt notes/queries.txt 2>/dev/null) notes/stories/*; do
 		echo "$(git hash-object "$file") $file"
 	done >notes/accepted.txt
 )

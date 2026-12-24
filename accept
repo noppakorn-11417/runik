@@ -22,12 +22,12 @@ case $? in
 	;;
 esac
 
-files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/uncaught.txt "$app"/queries.txt 2>/dev/null) $(ls "$app"/stories/*)"
+files="$app/contract.tsp $app/contract.gen.odin $(ls "$app"/database.gen.odin "$app"/uncaught.txt "$app"/queries.txt 2>/dev/null) $(ls "$app"/stories/*)"
 for file in $files; do
 	before=$(sed -n "s|^\([0-9a-f]*\) $file\$|\1|p" "$app/accepted.txt" 2>/dev/null)
 	[ "$before" = "$(git hash-object "$file")" ] && continue
-	# contract.gen.odin only repeats what contract.tsp says, and ./check has compared the two.
-	[ "$file" = "$app/contract.gen.odin" ] && continue
+	# The .gen.odin files only repeat what contract.tsp says, and ./check has compared them.
+	case $file in *.gen.odin) continue ;; esac
 	printf '\n== %s\n' "$file"
 	if [ -n "$before" ] && git cat-file -e "$before" 2>/dev/null; then
 		git cat-file -p "$before" | diff -U2 -L before -L now - "$file"

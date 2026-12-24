@@ -735,7 +735,8 @@ name_of :: proc(dir: string) -> string {
 }
 
 // accepted.txt has the git hash of every file that a human has to agree with. The contract is one, a story
-// is what the app promises to do with it, and vocabulary.txt is what a handler can reach.
+// is what the app promises to do with it, and vocabulary.txt is what a handler can reach. The two .gen.odin
+// files are compiled into the app, and without Node nothing else compares them with the contract.
 accepted :: proc() -> Step {
 	problems: [dynamic]Problem
 	words, _ := run({"build/lint", "words"})
@@ -745,7 +746,7 @@ accepted :: proc() -> Step {
 
 	files: [dynamic]string
 	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
-	for name in ([]string{"uncaught.txt", "queries.txt"}) {
+	for name in ([]string{"database.gen.odin", "uncaught.txt", "queries.txt"}) {
 		if os.exists(in_app(name)) {
 			append(&files, in_app(name))
 		}

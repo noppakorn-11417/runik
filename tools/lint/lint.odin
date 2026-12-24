@@ -245,8 +245,9 @@ check_package :: proc(l: ^Lint, dir: string) {
 		ast.walk(&collector, file)
 	}
 
+	check_names(l, dir, is_app = true)
 	for file in files {
-		if strings.has_suffix(file.fullpath, ".gen.odin") {
+		if slice.contains(GENERATED, file.fullpath[strings.last_index_byte(file.fullpath, '/') + 1:]) {
 			continue
 		}
 		clear(&l.imports)
@@ -255,6 +256,25 @@ check_package :: proc(l: ^Lint, dir: string) {
 		}
 		for decl in file.decls {
 			check_decl(l, decl)
+		}
+	}
+}
+
+// GENERATED are the files that ./generate writes into the folder of an app. Every tool skips them, so a file that
+// only looks like one would be a way around all of them.
+GENERATED :: []string{"contract.gen.odin", "database.gen.odin"}
+
+// check_names refuses any other file that ends in .gen.odin, in the folder of the app and in those below it.
+check_names :: proc(l: ^Lint, dir: string, is_app: bool) {
+	infos, _ := os.read_all_directory_by_path(dir, context.allocator)
+	slice.sort_by(infos, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+	for info in infos {
+		path := fmt.aprintf("%s/%s", dir, info.name)
+		if info.type == .Directory {
+			check_names(l, path, is_app = false)
+		} else if strings.has_suffix(info.name, ".gen.odin") && !(is_app && slice.contains(GENERATED, info.name)) {
+			l.errors += 1
+			fmt.eprintfln("%s: only the generator writes a file that ends in .gen.odin, and it writes two: contract.gen.odin and database.gen.odin. Give this one another name", path)
 		}
 	}
 }

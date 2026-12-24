@@ -20,7 +20,7 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `caught` | the stories would notice a mistake: it makes your handlers and queries wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -138,6 +138,8 @@ Plain Odin over values: `if`, `for`, `switch`, `defer`, `or_return`, structs, en
 - A `switch` over an enum names every value. No `#partial`, and no `case:` for the rest, so that whoever adds a value sees where it is missing.
 
 Not available: other pointers, global variables (constants are fine), `context`, `using`, `matrix`, `when`, casts other than `T(x)`, attributes, other directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
+
+A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there are two: `contract.gen.odin` and `database.gen.odin`. Give your own files other names.
 
 # Working on the framework
 
