@@ -58,6 +58,22 @@ export const $decorators = {
   },
 };
 
+// The folders of web that have files, at any depth, in the order of their names. A name that starts with a dot is
+// not for browsers.
+async function webFolders(app) {
+  const folders = [];
+  const look = async (folder) => {
+    const entries = await readdir(join(app, folder), { withFileTypes: true }).catch(() => []);
+    const visible = entries.filter((entry) => !entry.name.startsWith(".")).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    if (visible.some((entry) => entry.isFile())) folders.push(folder);
+    for (const entry of visible) {
+      if (entry.isDirectory()) await look(`${folder}/${entry.name}`);
+    }
+  };
+  await look("web");
+  return folders;
+}
+
 export async function $onEmit({ program, emitterOutputDir, options }) {
   const contract = readContract(program, $lib);
   if (!contract || program.hasError()) return;
@@ -67,7 +83,8 @@ export async function $onEmit({ program, emitterOutputDir, options }) {
   // The SQL of an app is in the folder queries next to its contract, wherever the files are written.
   const folder = join(dirname(getSourceLocation(contract.namespace).file.path), "queries");
   const queries = (await readdir(folder).catch(() => [])).some((file) => file.endsWith(".sql"));
-  await emitFile(program, { path: resolvePath(emitterOutputDir, "contract.gen.odin"), content: writeOdin(contract, runik, queries) });
+  const web = await webFolders(dirname(folder));
+  await emitFile(program, { path: resolvePath(emitterOutputDir, "contract.gen.odin"), content: writeOdin(contract, runik, queries, web) });
   // The one line that picks the database is in a file of its own, which the sandbox is built without.
   if (contract.database !== undefined) {
     await emitFile(program, { path: resolvePath(emitterOutputDir, "database.gen.odin"), content: writeDatabase(contract, runik) });

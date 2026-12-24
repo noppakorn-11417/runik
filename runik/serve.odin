@@ -93,6 +93,12 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	}
 	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body))
 	if !fits {
+		if out.status == 404 && answer_with_file(app, ctx) {
+			if !app.quiet {
+				request_line(now, id, method, nil, int(ctx.res.status), since, 0)
+			}
+			return
+		}
 		refused(app, ctx, out, now, id, method, route, since)
 		return
 	}

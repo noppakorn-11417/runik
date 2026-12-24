@@ -248,6 +248,11 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)
 	runik.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
 	runik.queries(app, #load_directory("queries"))
+	when ODIN_OS != .Freestanding {
+		runik.web(app, "web", #load_directory("web"))
+		runik.web(app, "web/empty/deeper", #load_directory("web/empty/deeper"))
+		runik.web(app, "web/img", #load_directory("web/img"))
+	}
 }
 
 main :: proc() {

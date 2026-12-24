@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hello</title>
+</head>
+<body>
+<form id="greet">
+	<label>Your name <input name="name" maxlength="40" autofocus></label>
+	<button>Greet me</button>
+</form>
+<p id="answer"></p>
+<script>
+// Asks GET /hello, as openapi.json describes it, and shows what comes back.
+const answer = document.getElementById("answer");
+document.getElementById("greet").addEventListener("submit", async (event) => {
+	event.preventDefault();
+	const name = new FormData(event.target).get("name").trim();
+	const response = await fetch("/hello" + (name === "" ? "" : "?name=" + encodeURIComponent(name)));
+	const body = await response.json();
+	answer.textContent = response.ok ? body.text : body.message;
+});
+</script>
+</body>
+</html>

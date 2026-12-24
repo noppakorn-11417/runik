@@ -39,6 +39,9 @@ Hello_Sum_Request :: struct {
 contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /hello", Hello_Greet, hello_greet)
 	runik.route(app, "POST /hello/sum", Hello_Sum, hello_sum)
+	when ODIN_OS != .Freestanding {
+		runik.web(app, "web", #load_directory("web"))
+	}
 }
 
 main :: proc() {

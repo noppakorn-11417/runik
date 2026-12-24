@@ -245,6 +245,12 @@ search.sql    GET /items/search, in items_search
 
 Every value is escaped. Where that would not be enough, such as in a script, the app does not start and says why.
 
+### Files for the browser
+
+* What is in `todo/web/` goes to a browser as it is. `todo/web/index.html` answers `GET /`, `todo/web/app.js` answers `GET /app.js`.
+* The files are inside the program, so there is still one file to deploy. A browser that has a file already gets 304 Not Modified.
+* A file with the path of an operation keeps the app from starting, and it says which two are in each other's way. [`hello/web/index.html`](hello/web/index.html) is a page that calls its operation by hand.
+
 ### Write to the log, and take a chance
 
 A handler uses `core:log` and `core:math/rand` as any Odin code does:
@@ -274,7 +280,7 @@ The random numbers of a request come from the machine, and nobody outside can wo
 | [`notes/`](notes) | A small app that uses each word of the framework |
 | [`shop/`](shop) | Eleven harder queries: joins, sums, a tree of comments, prices and a stock |
 | [`arena/`](arena) | Pages, and tables that somebody else made |
-| [`hello/`](hello) | An app without a database |
+| [`hello/`](hello) | An app without a database, and a page in `web/` that calls it |
 
 ## What it cannot do yet
 

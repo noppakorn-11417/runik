@@ -20,7 +20,7 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `caught` | the stories would notice a mistake: it makes your handlers and queries wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` or `memory.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, queries, pages, files of `web/`, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` or `memory.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -100,6 +100,14 @@ An operation with `@page("pages/list.html")` in the contract answers with that p
 - The names are those of the JSON. In a list a name that the row does not have comes from around it, and `{{.}}` is the row itself.
 - Every value is escaped. It may stand between tags and between the quotes of an attribute, but not in a script, in a style, in `onclick`, or at the beginning of an address. Write `href="/notes/{{id}}"`.
 - Money, dates and the like are written by the handler: give the page a text.
+
+## Files for the browser
+
+What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /app.js`, and `web/index.html` also answers `GET /`. The files are inside the program, each with an ETag, and a browser that has a file hears 304.
+
+- A file cannot have the path of an operation: the app does not open, and says which two are in the way of each other.
+- After a new folder below `web/`, run `./generate`. A new file in a folder that is there needs nothing.
+- A page that fetches an operation uses the paths of `openapi.json`, without a library.
 
 ## Stories
 

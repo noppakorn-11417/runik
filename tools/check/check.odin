@@ -358,7 +358,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* hello/web/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -625,7 +625,7 @@ write_memory :: proc(compiles: bool) -> (reason: string) {
 said_by_program :: proc(dir, output: string) -> []Problem {
 	problems := problems_in(output)
 	for &problem in problems {
-		if strings.has_prefix(problem.file, "queries/") || strings.has_prefix(problem.file, "pages/") {
+		if strings.has_prefix(problem.file, "queries/") || strings.has_prefix(problem.file, "pages/") || strings.has_prefix(problem.file, "web/") {
 			problem.file = fmt.aprintf("%s/%s", dir, problem.file)
 		}
 	}
@@ -952,6 +952,10 @@ problems_in :: proc(output: string, only_places := false) -> []Problem {
 }
 
 split_place :: proc(line: string) -> (file: string, number: int, message: string, ok: bool) {
+	// A file of web has any name, and the place of the whole file: "web/site.css:1: GET /site.css has ...".
+	if at := strings.index(line, ":1: "); strings.has_prefix(line, "web/") && at > 0 && !strings.contains_any(line[:at], " \t") {
+		return line[:at], 1, line[at + 4:], true
+	}
 	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
 	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js", ".sql", ".html"}) {
 		at := strings.index(line, suffix)

@@ -539,6 +539,99 @@ another_address :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, "8080", "record.tsv", false, "0.0.0.0"), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
 }
 
+// A file of web comes with its type and ETag, and a browser that has it hears 304. Nothing else is a file.
+@(test)
+files_of_web :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	expect_open(t, &running.app, proc(app: ^App) {
+		test_contract(app)
+		web(app, "web", {{"index.html", transmute([]byte)string("<p>hello</p>")}, {".DS_Store", {1, 2}}, {"logo.svg", transmute([]byte)string("<svg/>")}})
+		web(app, "web/css", {{"site.css", transmute([]byte)string("p {}")}})
+	})
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	ask :: proc(request: string) -> string {
+		socket, err := net.dial_tcp(net.IP4_Loopback, running.server.endpoint.port)
+		fmt.assertf(err == nil, "%v", err)
+		defer net.close(socket)
+		line, _, more := strings.partition(request, "\r\n")
+		net.send_tcp(socket, transmute([]byte)fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
+		answer := make([dynamic]byte, context.temp_allocator)
+		room: [1024]byte
+		for {
+			n, recv_err := net.recv_tcp(socket, room[:])
+			if n == 0 || recv_err != nil {
+				break
+			}
+			append(&answer, ..room[:n])
+		}
+		return string(answer[:])
+	}
+	header :: proc(answer, name: string) -> string {
+		at := strings.index(answer, fmt.tprintf("\r\n%s: ", name))
+		if at < 0 {
+			return ""
+		}
+		value := answer[at + len(name) + 4:]
+		return value[:strings.index(value, "\r\n")]
+	}
+
+	index := ask("GET /")
+	testing.expect(t, strings.has_prefix(index, "HTTP/1.1 200"), index)
+	testing.expect(t, strings.has_suffix(index, "<p>hello</p>"), index)
+	testing.expect_value(t, header(index, "Content-Type"), "text/html; charset=utf-8")
+	etag := header(index, "ETag")
+	testing.expect_value(t, header(ask("GET /index.html"), "ETag"), etag)
+	again := ask(fmt.tprintf("GET /\r\nIf-None-Match: %s", etag))
+	testing.expect(t, strings.has_prefix(again, "HTTP/1.1 304") && strings.has_suffix(again, "\r\n\r\n"), again)
+	testing.expect(t, strings.has_prefix(ask("GET /index.html?v=2\r\nIf-None-Match: \"0000000000000000\""), "HTTP/1.1 200"))
+	head := ask("HEAD /logo.svg")
+	testing.expect_value(t, header(head, "Content-Type"), "image/svg+xml")
+	testing.expect(t, strings.has_suffix(head, "\r\n\r\n"), head)
+	testing.expect_value(t, header(ask("GET /css/site.css"), "Content-Type"), "text/css; charset=utf-8")
+	testing.expect_value(t, header(ask("GET /css/site.css"), "Cache-Control"), "no-cache")
+	for nothing in ([]string{"GET /.DS_Store", "GET /../runik/web.odin", "GET /%2e%2e/runik/web.odin", "GET /css/../index.html", "GET /css", "POST /index.html", "GET //index.html"}) {
+		answer := ask(nothing)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 404"), "%s answers %q", nothing, answer)
+	}
+	// The operations stay where they are.
+	testing.expect(t, strings.has_prefix(ask("GET /search/fixed"), "HTTP/1.1 200"))
+
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+	free_all(context.temp_allocator)
+}
+
+// A file and an operation cannot have the same path.
+@(test)
+a_file_in_the_way :: proc(t: ^testing.T) {
+	app: App
+	defer close(&app)
+	testing.expect_value(t, open(&app, proc(app: ^App) {
+		test_contract(app)
+		web(app, "web/items", {{"7", transmute([]byte)string("seven")}})
+	}), "web/items/7:1: GET /items/:id has the same path as this file, so one of the two has to move")
+	other: App
+	defer close(&other)
+	testing.expect_value(t, open(&other, proc(app: ^App) {
+		web(app, "web", {{"index.html", nil}})
+		route(app, "GET /", type_of(fixed), fixed)
+	}), "web/index.html:1: GET / has the same path as this file, so one of the two has to move")
+}
+
 @(test)
 replay_finds_the_line :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator

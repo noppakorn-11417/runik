@@ -17,6 +17,7 @@ App :: struct {
 	tables:      [dynamic]^Table,
 	queries:     map[u64]^Query, // the SQL of the app, by the hash of its text
 	pages:       []runtime.Load_Directory_File,
+	web:         map[string]^Web_File, // by path, see web.odin
 	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
 	threads:     int, // that answer requests at most. 0 is one for each processor, and an adapter may make it fewer
 	problem:     string, // the first thing that is wrong with the contract
@@ -139,6 +140,9 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 	if app.problem == "" {
 		app.problem = unused_page(app)
 	}
+	if app.problem == "" {
+		app.problem = web_in_the_way(app)
+	}
 	if app.problem != "" {
 		return app.problem
 	}
@@ -193,6 +197,7 @@ close :: proc(app: ^App) {
 		free(query)
 	}
 	delete(app.queries)
+	close_web(app)
 	delete(app.waiting)
 	delete(app.problem)
 	when MODULE != "" {

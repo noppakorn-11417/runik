@@ -22,8 +22,9 @@ const struct = (name, fields) => {
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
-// `queries` says whether the app has a folder queries with SQL in it.
-export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, runik, queries) {
+// `queries` says whether the app has a folder queries with SQL in it, and `web` names the folders of web that have
+// files.
+export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, runik, queries, web = []) {
   const blocks = [
     ["// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.", `package ${name}`],
     [`import "${runik}"`],
@@ -78,6 +79,10 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
     ...operations.map(({ pattern, name, handler, taken, page }) =>
       `\trunik.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""}${page === undefined ? "" : `, page = "${page}"`})`),
     ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
+    // In the sandbox the files would only be copied before every turn.
+    ...(web.length > 0
+      ? ["\twhen ODIN_OS != .Freestanding {", ...web.map((folder) => `\t\trunik.web(app, ${JSON.stringify(folder)}, #load_directory(${JSON.stringify(folder)}))`), "\t}"]
+      : []),
     "}",
   ]);
   blocks.push(["main :: proc() {", "\trunik.run(contract)", "}"]);

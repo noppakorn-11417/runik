@@ -1,0 +1,21 @@
+A file of web has the path of an operation, so a browser could never get it.
+
+expect: queries FAILED, stories FAILED, accepted WAITS
+shows: notes/web/notes/style.css:1: GET /notes/:id has the same path as this file, so one of the two has to move
+
+--- a/notes/contract.gen.odin
++++ b/notes/contract.gen.odin
+@@ -90,6 +90,9 @@
+ 	runik.route(app, "PATCH /notes/:id", Notes_Rename, notes_rename, taken = {Title_Taken})
+ 	runik.route(app, "DELETE /notes/:id", Notes_Delete, notes_delete)
+ 	runik.queries(app, #load_directory("queries"))
++	when ODIN_OS != .Freestanding {
++		runik.web(app, "web/notes", #load_directory("web/notes"))
++	}
+ }
+ 
+ main :: proc() {
+--- a/notes/web/notes/style.css
++++ b/notes/web/notes/style.css
+@@ -0,0 +1 @@
++body { font-family: sans-serif; }
