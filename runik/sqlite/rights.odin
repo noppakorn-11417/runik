@@ -226,6 +226,9 @@ authorize :: proc "c" (user: rawptr, action: sq.Action, a, b, db_name, via: cstr
 			return deny(conn, name, "it makes, changes or drops a table, an index, a view or a trigger: a query is one select, insert, update or delete")
 		}
 		if !ours {
+			if action == .READ && whole && rights.keys[{name, column}] {
+				return .OK // a foreign key looks for the row that it points at. What it changes there needs a right
+			}
 			if action == .READ && !rights.others[name] && !strings.has_prefix(name, "sqlite_") && !strings.has_prefix(name, "pragma_") {
 				return .OK // a name that the query gives itself, such as of a CTE. What is read through it is asked one by one
 			}

@@ -10,6 +10,10 @@ update customers set name = ?2 where id = ?1 returning id
 -- touches: deletes stock (); reads stock (id)
 delete from stock where id = ?1
 
+-- note Notes.create: a note of an owner, whom a table that is no table of the contract has
+-- touches: creates notes (body, code, owner, title)
+insert into notes (owner, title, body, code) values (?1, ?2, ?3, ?4)
+
 -- reply Notes.reply: a reply to a note: the foreign key looks at notes, which the operation may not read
 -- touches: creates replies (note, owner, text)
 insert into replies (owner, note, text) values (?1, ?2, ?3)

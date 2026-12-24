@@ -26,6 +26,10 @@ insert into customers (name) values (?1) returning id, name
 -- says: it reads replies, and Notes.reply has no @reads(Reply)
 insert into replies (owner, note, text) values (?1, ?2, ?3) returning id, note
 
+-- tags_go_too Every: a note, and with it its tags, in a table that is no table of the contract
+-- says: it uses note_tags, which is no table of the contract
+delete from notes where id = ?1
+
 -- now Orders.list: the clock, in a constant
 -- says: 'now' is the clock, another value every time. Give the query caps.now
 select id from orders where placed < unixepoch('NOW') * 1000000 order by id
