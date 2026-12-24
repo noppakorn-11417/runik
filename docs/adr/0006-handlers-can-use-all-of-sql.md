@@ -1,6 +1,6 @@
 # 6. An app picks its database, and its handlers can use all of its SQL
 
-Proposed on 2026-12-24. Task 2.0 of the plan. Nothing of this is built yet. This is the second version: the first one tied the whole framework to Postgres. The numbers come from trials outside this repository. In one of them a core and two adapters ran two apps, with the same handlers and the same stories on both databases. The checks that read a query before it runs, and hiding the rows of others, were tried apart from that. For Postgres that was a small Python program that talks to it as the app would. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them.
+Accepted on 2026-12-24. Task 2.0 of the plan. Nothing of this is in this repository yet, step 1 of [the order below](#in-which-order) comes next. This is the second version: the first one tied the whole framework to Postgres. The numbers come from trials outside this repository. In one of them a core and two adapters ran two apps, with the same handlers and the same stories on both databases. The checks that read a query before it runs, and hiding the rows of others, were tried apart from that. For Postgres that was a small Python program that talks to it as the app would. The handlers look the way [ADR 5](0005-a-handler-is-ordinary-odin.md) makes them.
 
 ## Why
 

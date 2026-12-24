@@ -79,8 +79,8 @@ To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afte
 | 0 | Handlers, the journal, `./check` and Postgres | Done |
 | 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
 | 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Done |
-| 4 | Reviews that take less time: `./check` tries the stories on handlers that are wrong ([how](docs/adr/0004-stories-are-tried-on-wrong-handlers.md)), and handlers are shorter, with fewer places to get wrong ([how](docs/adr/0005-a-handler-is-ordinary-odin.md)) | Now |
-| 2 | A choice of databases, with all of their SQL ([proposal](docs/adr/0006-handlers-can-use-all-of-sql.md)). Then users, ownership of data and calls to other services | Next |
+| 4 | Reviews that take less time: `./check` tries the stories on handlers that are wrong ([how](docs/adr/0004-stories-are-tried-on-wrong-handlers.md)), and handlers are shorter, with fewer places to get wrong ([how](docs/adr/0005-a-handler-is-ordinary-odin.md)) | First half done |
+| 2 | A choice of databases, with all of their SQL ([how](docs/adr/0006-handlers-can-use-all-of-sql.md)), Postgres first. Then users, ownership of data and calls to other services | Now |
 | Later | The same protection for handlers in plain Odin, without the cost of WebAssembly. For now, safety comes before speed ([why](docs/adr/0001-handlers-in-webassembly.md)) | Planned |
 
 Beta is when phase 2 is done. These are worked out and put aside until then or later:
