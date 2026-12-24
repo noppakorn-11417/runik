@@ -180,7 +180,7 @@ tables_of_somebody_else :: proc(t: ^testing.T) {
 	testing.expect_value(t, opens(path, doubled), `two rows of table notes have the same "title", and the contract says that it is unique. Change one of them first: tea is there twice`)
 
 	// A column that operations would have to fill, and cannot.
-	look(t, path, "alter table notes add column due integer not null default 0; create table other (id bigint primary key, title text not null, body text not null, at integer not null)")
+	look(t, path, "alter table notes add column due integer not null default 0; create table other (code integer primary key, id integer not null, title text not null, body text not null, at integer not null)")
 	other :: proc(app: ^runik.App) {
 		runik.table(app, "other", Note)
 		runik.route(app, "POST /notes", type_of(create_note), create_note)
@@ -508,6 +508,24 @@ columns_in_other_capitals :: proc(t: ^testing.T) {
 	look(t, other, "create table Rows (ID integer primary key autoincrement, name text not null)")
 	testing.expect_value(t, opens(other, rows_contract), `table rows, column ID: the contract calls it id. Rename it with: alter table "Rows" rename column "ID" to "id"`)
 	testing.expect_value(t, look(t, other, "select group_concat(name, ' ') from pragma_table_info('Rows')"), "ID name")
+}
+
+// A key that SQLite does not take for the number of the row: `desc`, `int` for `integer`, or one over more columns.
+// SQLite then gives a new row no id, so the app does not open, and says how to make the table again.
+@(test)
+keys_that_are_no_number_of_the_row :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	keys := [?]string {
+		"create table rows (id integer primary key desc, name text not null)",
+		"create table rows (id int primary key, name text not null)",
+		"create table rows (id integer not null, name text not null, primary key (id, name))",
+	}
+	for key, i in keys {
+		path := file_for(fmt.tprintf("keys_%d", i))
+		look(t, path, key)
+		testing.expect_value(t, opens(path, rows_contract), `table rows has a primary key that SQLite does not take for the number of the row, so it gives a new row no id: make the table again with "id" integer primary key autoincrement, and copy the rows over`)
+		remove_files(path)
+	}
 }
 
 // A table that somebody made is found whatever its capitals, and one `without rowid` keeps the app from opening.

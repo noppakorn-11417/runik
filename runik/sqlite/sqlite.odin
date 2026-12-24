@@ -411,6 +411,17 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 	if is_there && there_as[0][1] == "1" {
 		return fmt.aprintf("table %s was made `without rowid`, so SQLite gives a new row no id, and the framework cannot tell which rows a request changed: make it again without those words, and copy the rows over", table.name)
 	}
+	// SQLite makes an index for a primary key, unless that key is the number of the row: only `integer primary
+	// key` is, and not `desc`, `int`, or a key over more columns.
+	if is_there {
+		keys: [][]string
+		if keys, problem = rows(conn, "select 1 from pragma_index_list(?1) where origin = 'pk'", name); problem != "" {
+			return
+		}
+		if len(keys) > 0 {
+			return fmt.aprintf(`table %s has a primary key that SQLite does not take for the number of the row, so it gives a new row no id: make the table again with "id" integer primary key autoincrement, and copy the rows over`, table.name)
+		}
+	}
 	// name, type, notnull, dflt_value, pk, hidden: a column that is generated is hidden.
 	existing: [][]string
 	existing, problem = rows(conn, `select name, type, "notnull", dflt_value is not null, pk, hidden, (select count(*) from pragma_table_xinfo(?1) where pk > 0) from pragma_table_xinfo(?1)`, name)
