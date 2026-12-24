@@ -1152,3 +1152,32 @@ unique_holds_whatever_is_there :: proc(t: ^testing.T) {
 		pq.finish(admin.conn)
 	}
 }
+
+// When the connection of the owner of a store to try things in is gone, a turn that needs it hears 503, and
+// the program goes on. A query that it could not read is not refused for it.
+@(test)
+a_try_whose_owner_is_gone :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "try_gone", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		tries = true,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	end_owner(t, &admin, &app)
+	ticks(100 * time.Millisecond)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 503)
+
+	// A wrong query that the stories add while they run is learned late, by the owner.
+	query := runik.Query{key = 4711, name = "count.sql", text = "select count(*) + 1 from rows", wrong = 1}
+	turn: runik.Turn
+	turn.app, turn.route, turn.memory = &app, &app.routes[1], context.allocator
+	begin(&turn)
+	q := runik.Ask{verb = .Query, query = &query, row = type_info_of(i64)}
+	testing.expect_value(t, ask(&turn, &q), runik.Step.Lost)
+	testing.expect_value(t, query.refused, "")
+}

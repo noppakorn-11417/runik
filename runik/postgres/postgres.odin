@@ -569,7 +569,7 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 			return ""
 		}
 		shape: ^Shape
-		if shape, problem = shape_of(store, statement, nil); problem != "" {
+		if shape, problem, _ = shape_of(store, statement, nil); problem != "" {
 			return
 		}
 		store.shapes[statement.key] = shape
@@ -584,12 +584,15 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 			continue
 		}
 		// A query that is wrong on purpose has the parameters of the right one, and the database may refuse it.
-		shape: ^Shape
-		if shape, query.refused = shape_of(store, {query.key, query.text}, right_one(store, query)); query.refused == "" {
+		shape, refused, lost := shape_of(store, {query.key, query.text}, right_one(store, query))
+		switch {
+		case lost:
+			return fmt.aprintf("%s: %s", name_of(query), refused)
+		case refused == "":
 			store.shapes[query.key] = shape
 			append(&store.shape_list, shape)
-		} else {
-			query.refused = strings.clone(query.refused, store.app.memory)
+		case:
+			query.refused = strings.clone(refused, store.app.memory)
 		}
 	}
 	for text in ([]string{WRITES, READS, TAKE_PART, TAKE_ALL, "commit", "rollback", "reset role", GONE}) {
@@ -637,7 +640,7 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 
 // shape_of prepares a statement on the owner and asks what goes in and what comes out. With a shape to follow,
 // its parameters have the types of that one.
-shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape: ^Shape, problem: string) {
+shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape: ^Shape, problem: string, lost: bool) {
 	db := &store.owner
 	context.allocator = store.app.memory
 	name := fmt.caprintf("s%x", statement.key)
@@ -645,12 +648,14 @@ shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape:
 	result := pq.prepare(db.conn, name, strings.clone_to_cstring(statement.text, context.temp_allocator), c.int(len(types)), raw_data(types))
 	defer pq.clear(result)
 	if pq.resultStatus(result) != COMMAND_OK {
-		return nil, result_fault(db.conn, result).message
+		fault := result_fault(db.conn, result)
+		// Postgres that could not answer said nothing about the statement.
+		return nil, fault.message, broken(db) != "" || not_asked(fault.state)
 	}
 	about := pq.describePrepared(db.conn, name)
 	defer pq.clear(about)
 	if pq.nparams(about) > MOST_VALUES {
-		return nil, fmt.aprintf("it has more than %d parameters", MOST_VALUES)
+		return nil, fmt.aprintf("it has more than %d parameters", MOST_VALUES), false
 	}
 	shape = new(Shape)
 	shape^ = {
@@ -684,11 +689,11 @@ right_one :: proc(store: ^Store, wrong: ^runik.Query) -> ^Shape {
 // learn_late learns a query that was not there when the app opened: a wrong one that caught.odin adds while it
 // tries the stories. A connection prepares it when it needs it first.
 @(private = "file")
-learn_late :: proc(store: ^Store, query: ^runik.Query) -> (problem: string) {
+learn_late :: proc(store: ^Store, query: ^runik.Query) -> (problem: string, lost: bool) {
 	sync.guard(&store.reading)
 	sync.guard(&store.lock)
 	if query.key in store.late {
-		return ""
+		return "", false
 	}
 	follow: ^Shape
 	for _, other in store.app.queries {
@@ -697,12 +702,12 @@ learn_late :: proc(store: ^Store, query: ^runik.Query) -> (problem: string) {
 		}
 	}
 	shape: ^Shape
-	if shape, problem = shape_of(store, {query.key, query.text}, follow); problem != "" {
+	if shape, problem, lost = shape_of(store, {query.key, query.text}, follow); problem != "" {
 		return
 	}
 	sql(&store.owner, fmt.tprintf("deallocate %s", shape.name))
 	store.late[query.key] = shape
-	return ""
+	return "", false
 }
 
 close :: proc(app: ^runik.App) {
@@ -1269,7 +1274,11 @@ begin :: proc(t: ^runik.Turn) -> runik.Step {
 	h.mode = .Write if t.route.writes else .Snapshot if t.native || sync.atomic_load(&role.asks_more) else .Alone
 	h.asked, h.ending, h.again, h.fault = 0, .No, false, {}
 	if store.tries && t.route.writes {
-		h.before = ids_now(store)
+		lost: string
+		if h.before, lost = ids_now(store); lost != "" {
+			runik.say_lost(lost)
+			return .Lost
+		}
 	}
 	return .Done
 }
@@ -1287,7 +1296,10 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 			q.problem = "it was not read when the app opened"
 			return .Refused
 		case !known:
-			if problem := learn_late(store, q.query); problem != "" {
+			if problem, lost := learn_late(store, q.query); lost {
+				q.problem = problem
+				return .Lost
+			} else if problem != "" {
 				q.query.refused = strings.clone(problem, store.app.memory)
 				q.problem = q.query.refused
 				return .Refused
@@ -1549,24 +1561,26 @@ changed :: proc(t: ^runik.Turn) -> []runik.Write {
 	return writes
 }
 
-// ids_now says where the next id of every table is.
+// ids_now says where the next id of every table is. The owner asks, and its connection may be gone.
 @(private = "file")
-ids_now :: proc(store: ^Store) -> string {
+ids_now :: proc(store: ^Store) -> (ids: string, lost: string) {
 	rows, err := sql(&store.owner, store.sequences)
-	fmt.assertf(err.message == "", "%s", err.message)
+	if err.message != "" {
+		return "", err.message
+	}
 	b := strings.builder_make()
 	for row in rows {
 		fmt.sbprintf(&b, "%s %s;", row[0], row[1])
 	}
-	return strings.to_string(b)
+	return strings.to_string(b), ""
 }
 
 // put_ids_back makes the next ids what they were before a turn that is undone. A sequence of Postgres does
 // not go back by itself.
 put_ids_back :: proc(h: ^Held) {
 	store := h.store
-	if ids_now(store) == h.before {
-		return
+	if ids, lost := ids_now(store); lost != "" || ids == h.before {
+		return // without the owner they cannot go back, and the next turn hears that the database is lost
 	}
 	b := strings.builder_make()
 	strings.write_string(&b, "select ")
@@ -1576,8 +1590,7 @@ put_ids_back :: proc(h: ^Held) {
 		value, _, called := strings.partition(one, " ")
 		fmt.sbprintf(&b, `%ssetval('"%s"."%s_id_seq"', %s, %s)`, ", " if n > 0 else "", store.schema, table.name, value, "true" if called == "t" else "false")
 	}
-	_, err := sql(&store.owner, strings.to_string(b))
-	fmt.assertf(err.message == "", "%s", err.message)
+	sql(&store.owner, strings.to_string(b))
 }
 
 apply :: proc(app: ^runik.App, writes: []runik.Write) -> (problem: string) {
