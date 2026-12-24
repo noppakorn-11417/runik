@@ -4,7 +4,13 @@
 # complain, no more and no fewer, and a text a reader of the output must see.
 #
 #   ./gate/run [gate/page.patch ...]     default all of them
+#   ./gate/run 2/4                       the second of four parts, as CI runs them next to each other
 cd "$(dirname "$0")/.." || exit 1
+case "${1:-}" in
+[1-9]/[1-9])
+	set -- $(ls gate/*.patch | awk -v part="${1%/*}" -v parts="${1#*/}" 'NR % parts == part % parts')
+	;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0

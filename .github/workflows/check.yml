@@ -1,5 +1,6 @@
-# Every push runs ./check for the four apps. When something changed that they are made with, it also runs
-# ./gate/run, which breaks an app in every way that ./check promises to find, and ./fuzz.
+# Every push runs ./check for the four apps. When something changed that they are made with, it also runs ./fuzz,
+# and ./gate/run, which breaks an app in every way that ./check promises to find. That takes long, so four
+# machines do a part of it each.
 #
 # A step that ./check had to skip counts as failed here (--strict). When only ./accept is missing, a push to
 # main fails and a push to another branch does not: what is on main has been accepted by a human.
@@ -22,8 +23,10 @@ jobs:
     # A pull request from a branch of this repository had its run when it was pushed.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    services:
+    timeout-minutes: 45
+    outputs:
+      framework: ${{ steps.changed.outputs.framework }}
+    services: &services
       postgres:
         image: postgres:18.7
         env:
@@ -35,16 +38,18 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U ci -d runik_test"
           --health-interval 2s --health-timeout 3s --health-retries 15
-    env:
+    env: &env
       RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
       LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false # the code of a pull request runs in this job
           fetch-depth: 0 # to see what changed since the last push
 
-      - name: Install LLVM 18 with lld and the AddressSanitizer runtime, and libpq
+      - &llvm
+        name: Install LLVM 18 with lld and the AddressSanitizer runtime, and libpq
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends llvm-18-dev lld-18 libclang-rt-18-dev libpq5
@@ -53,17 +58,20 @@ jobs:
 
       # Building the compiler takes minutes, so it is kept between runs. Another pin in ./setup, or another LLVM,
       # gives another key, and the first run with it builds the compiler again.
-      - name: Read the pins of ./setup
+      - &pins
+        name: Read the pins of ./setup
         id: pins
         run: |
           echo "key=odin-${{ hashFiles('setup') }}-llvm-$("$LLVM_CONFIG" --version)-${{ runner.arch }}" >>"$GITHUB_OUTPUT"
-      - name: Take the compiler of an earlier run
+      - &odin
+        name: Take the compiler of an earlier run
         id: odin
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .odin
           key: ${{ steps.pins.outputs.key }}
-      - run: ./setup
+      - &setup
+        run: ./setup
       - name: Keep the compiler for later runs, also when ./check fails
         if: steps.odin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -71,7 +79,8 @@ jobs:
           path: .odin
           key: ${{ steps.pins.outputs.key }}
 
-      - run: npm ci --no-fund --no-audit
+      - &npm
+        run: npm ci --no-fund --no-audit
 
       - name: ./check
         run: |
@@ -105,8 +114,6 @@ jobs:
           if grep -qE '^(runik|runik-tsp|tools|gate|notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
             echo "framework=yes" >>"$GITHUB_OUTPUT"
           fi
-      - run: ./gate/run
-        if: steps.changed.outputs.framework == 'yes'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: steps.changed.outputs.framework == 'yes'
         with:
@@ -114,3 +121,23 @@ jobs:
           enable-cache: false
       - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
         if: steps.changed.outputs.framework == 'yes'
+
+  gate:
+    needs: check
+    if: needs.check.outputs.framework == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false # what one part finds says nothing about the others
+      matrix:
+        part: [1, 2, 3, 4]
+    services: *services
+    env: *env
+    steps:
+      - *checkout
+      - *llvm
+      - *pins
+      - *odin
+      - *setup
+      - *npm
+      - run: ./gate/run ${{ matrix.part }}/4
