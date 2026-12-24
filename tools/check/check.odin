@@ -511,6 +511,9 @@ stories :: proc() -> Step {
 	if exit_code != 0 {
 		return {name = NAME, status = .failed, problems = said_by_program(app, output)}
 	}
+	if !os.exists(in_app("memory.txt")) {
+		return passed(NAME, "./generate writes memory.txt, which says how much memory each operation takes")
+	}
 	if problems := more_memory(); len(problems) > 0 {
 		return {name = NAME, status = .failed, problems = problems}
 	}
@@ -570,9 +573,6 @@ kb_for :: proc(bytes: int) -> int {
 
 more_memory :: proc() -> []Problem {
 	txt := in_app("memory.txt")
-	if !os.exists(txt) {
-		return slice.clone([]Problem{{txt, 0, "it is not there yet: run ./generate"}})
-	}
 	sizes := read_memory()
 	problems: [dynamic]Problem
 	for m in read_measured() {

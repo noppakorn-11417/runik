@@ -16,11 +16,11 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `compile` | every operation has a handler that fits the contract |
 | `queries` | the database takes every query, a handler asks each, and `queries.txt` says what they do |
 | `test` | the framework itself, nothing of yours. It may say that Postgres is not there |
-| `stories` | every story gets its answers from the database of the app, natively and in the sandbox, and nothing reads or writes outside its memory. When it says that there is no database, run `./serve` once |
+| `stories` | every story gets its answers from the database of the app, natively and in the sandbox, with the same lines of the log, and nothing reads or writes outside its memory. No operation needs more memory than `memory.txt` says. When it says that there is no database, run `./serve` once |
 | `caught` | the stories would notice a mistake: it makes your handlers and queries wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, queries, pages, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` or `memory.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -67,6 +67,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - An operation that takes nothing has only `caps`.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
+- `log.infof("note %d has %d words", i64(note.id), count)` writes a line to the log, and so do `log.debugf`, `log.warnf` and `log.errorf`. The lines of a request come out when it is over, each once, with its id, its operation and its status. A line is for whoever runs the app, and no answer depends on it.
+- `rand.int_max(6)`, `rand.float64()`, `rand.choice(names)` and `rand.shuffle(names)` of `core:math/rand` give random numbers. In a story they come from the line, so it gets the same ones every time. Write down what the story answers after you have looked at it once. A random number is no secret: a record has the seed.
 - A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. What a handler does again when it starts again counts again, and all its starts together may use 1,000 million: so ask for much at once, and calculate after the last question. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
 
 ## Queries
@@ -89,6 +91,7 @@ limit $3
 - Say the order when it matters, down to the last one: `order by placed, id`. Text is in the order of its bytes. For names of people write `order by name collate th`.
 - A change that finds no row is no failure for the database. Look at what `execute` says.
 - `queries.txt` says what each query does. When `./check` says that it is old, run `./generate`, and look at the difference: a human will.
+- `memory.txt` says how much memory one request of each operation takes in the stories, rounded up to a power of two. When an operation needs more, `./check` says so, and after `./generate` a human sees it in the difference. Look for what takes the memory first: a page that is too long, or rows that nobody uses.
 
 ## Pages
 
@@ -118,6 +121,8 @@ time	caller	operation	input	status	response	writes
 - The first table of the contract counts its ids from 1, the second from 1001, the third from 2001.
 - A line with `-` for operation, input, status and response only has rows in the last column. They are there without any request. Use it for a table that no operation writes.
 - Lines that start with `#` and empty lines are for the reader.
+- A line that `serve --record` wrote can have an eighth column: the seed of the random numbers of its request. A story does not need one.
+- When a line does not answer what it should, `./check` shows the lines of the log that its handler wrote below it.
 
 Write down what the feature should answer before you run it. Together the stories have to show every operation succeed and every failure in its `_Error`; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
 
@@ -138,6 +143,7 @@ Plain Odin over values: `if`, `for`, `switch`, `defer`, `or_return`, structs, en
 
 - A `map` is for looking things up: `counts: map[string]int`, `counts[name] += 1`, `name in counts`, `len(counts)`. It stays in the procedure that has it, and nobody walks through it, because its order is another one each time. Keep a list next to it when you need one.
 - A `switch` over an enum names every value. No `#partial`, and no `case:` for the rest, so that whoever adds a value sees where it is missing.
+- `core:log` and `core:math/rand` work as anywhere, through the logger and the generator that the framework gives each request. `caught` makes no mistakes in a line of the log, because no answer shows it.
 
 Not available: other pointers, global variables (constants are fine), `context`, `using`, `matrix`, `when`, casts other than `T(x)`, attributes, other directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
 

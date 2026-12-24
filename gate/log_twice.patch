@@ -1,0 +1,15 @@
+A handler that starts again writes its lines again. Natively it runs once, so only the sandbox shows it.
+
+expect: test FAILED
+shows: writes another log
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -392,7 +392,6 @@
+ run_handler :: proc(t: ^Turn) {
+ 	t.asked, t.stop = 0, .No
+ 	t.failure, t.out = nil, {}
+-	clear(&t.logged.buf)
+ 	t.chance = nil
+ 	if t.heard.allocator.procedure == nil {
+ 		t.heard.allocator = t.memory
