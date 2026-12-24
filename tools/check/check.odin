@@ -12,8 +12,11 @@
 //	caught    with a mistake anywhere in a handler, some story gets another answer
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
-//	./check [--json] [app]     default notes
+//	./check [--json] [--strict] [app]     default notes
 //	./check --write-queries [app]   for ./generate: write the queries.txt of an app that compiles
+//
+// With --strict a step that did not run, or ran only in part, has failed. CI uses it: there, what did not run
+// must not look like what passed.
 //
 // Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
 package check
@@ -54,6 +57,7 @@ Step :: struct {
 
 app := "notes"
 root: string // of the project, with a slash at the end
+strict: bool
 
 main :: proc() {
 	as_json, writes_queries := false, false
@@ -62,6 +66,8 @@ main :: proc() {
 			as_json = true
 		} else if arg == "--write-queries" {
 			writes_queries = true
+		} else if arg == "--strict" {
+			strict = true
 		} else {
 			app = strings.trim_suffix(arg, "/")
 		}
@@ -79,6 +85,12 @@ main :: proc() {
 
 	steps: [dynamic]Step
 	add :: proc(steps: ^[dynamic]Step, as_json: bool, step: Step) -> Status {
+		step := step
+		if strict && step.status == .skipped {
+			step.status = .failed
+			// The note says what it needed.
+			step.problems = slice.clone([]Problem{{message = "it did not run, and --strict counts that as failed"}})
+		}
 		append(steps, step)
 		if !as_json {
 			print_step(step)
@@ -350,8 +362,14 @@ test :: proc() -> Step {
 		append(&missing, "the emitter (./generate installs it)")
 	}
 	note := fmt.aprintf("without the tests that need %s", strings.join(missing[:], " or ")) if len(missing) > 0 else ""
+	// What passed so far still passed, so the stamp is written as without --strict.
+	outcome := passed(NAME, note)
+	if strict && len(missing) > 0 {
+		outcome.status = .failed
+		outcome.problems = slice.clone([]Problem{{message = "some tests did not run, and --strict counts that as failed"}})
+	}
 	if last, err := os.read_entire_file(STAMP, context.allocator); err == nil && string(last) == fingerprint {
-		return passed(NAME, note)
+		return outcome
 	}
 
 	problems: [dynamic]Problem
@@ -408,7 +426,7 @@ test :: proc() -> Step {
 		return {name = NAME, status = .failed, note = note, problems = problems[:]}
 	}
 	_ = os.write_entire_file(STAMP, fingerprint)
-	return passed(NAME, note)
+	return outcome
 }
 
 OTHERS := []string{"hello", "shop", "arena"}

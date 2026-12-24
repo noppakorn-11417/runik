@@ -5,7 +5,7 @@ The contract comes first. `notes/contract.tsp` says what every operation takes, 
 1. Run `./check`. For every operation without a handler it gives the first line to write.
 2. Write each handler in an `.odin` file in `notes/`, an existing one or a new one that starts with `package notes`.
 3. Show it in a story in `notes/stories/`, an existing one or a new one.
-4. Run `./check` again and fix everything that says `FAILED`. Each problem comes with a file and a line. `./check --json` gives the same as JSON.
+4. Run `./check` again and fix everything that says `FAILED`. Each problem comes with a file and a line. `./check --json` gives the same as JSON. `./check --strict` counts a step that was skipped, or ran only in part, as `FAILED`, as CI does.
 
 You are done when the only step left says `WAITS` (exit code 2; 0 means nothing changed, 1 means something `FAILED`). That one waits for a human to run `./accept`.
 
