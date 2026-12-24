@@ -18,22 +18,38 @@ import "core:unicode/utf8"
 // field for zero. Each of those stores something nobody sent, so reading here is strict: the text holds
 // exactly what the type says, or it is refused. Two kinds of field may be left out: one with a default in the
 // contract, and a Maybe(T), which is left out again when it is written.
+//
+// Reading goes through the text once. The type says what has to come next, and what comes has to be JSON.
+// Only when something is refused does core look at the whole text: whether it is JSON at all is the first thing
+// that somebody has to know, whatever the reader did not like.
 
 @(private)
 Reader :: struct {
-	tokens:  json.Parser,
-	path:    [dynamic]string, // where the reader is, to name a problem: lines, 0, count
+	text:    string,
+	at:      int, // the next byte
+	path:    [dynamic]union {string, int}, // where the reader is, to name a problem: lines, 0, count
 	problem: string,
 }
 
-// from_json reads a value of a type. Everything it returns lives in context.allocator.
+@(private)
+NOT_JSON :: "not valid JSON"
+
+// from_json reads a value of a type. A text in it is a part of `text` where nothing in it was escaped, so
+// `text` has to live as long as the value. Everything else lives in context.allocator.
 from_json :: proc(text: string, type: ^runtime.Type_Info) -> (value: rawptr, problem: string) {
 	r: Reader
+	start_reading(&r, text)
 	value = new_value(type)
-	if start_reading(&r, text) {
-		read_value(&r, type, value)
+	if !read_value(&r, type, value) || !at_end(&r) {
+		problem = r.problem if is_json(text) else NOT_JSON
 	}
-	return value, r.problem
+	return
+}
+
+// start_reading begins with a text. Some programs put a mark in front of one, to say that it is UTF-8.
+@(private)
+start_reading :: proc(r: ^Reader, text: string) {
+	r.text, r.at = text, len("\ufeff") if strings.has_prefix(text, "\ufeff") else 0
 }
 
 @(private)
@@ -42,24 +58,75 @@ new_value :: proc(type: ^runtime.Type_Info) -> rawptr {
 	return value
 }
 
-// start_reading checks the syntax of the whole text, so what follows only has to look at the types.
+// is_json says whether a text is JSON from its first byte to its last.
 @(private)
-start_reading :: proc(r: ^Reader, text: string) -> bool {
+is_json :: proc(text: string) -> bool {
 	// core takes a zero byte at the end for the end of the text, and JSON has none anywhere.
-	if !utf8.valid_string(text) || strings.index_byte(text, 0) >= 0 || !json.is_valid(transmute([]byte)text, .JSON, true) {
-		return wrong(r, "not valid JSON")
-	}
-	r.tokens = json.make_parser(text, .JSON, true)
-	return true
+	return utf8.valid_string(text) && strings.index_byte(text, 0) < 0 && json.is_valid(transmute([]byte)text, .JSON, true)
 }
 
 @(private)
 wrong :: proc(r: ^Reader, what: string) -> bool {
 	r.problem = what
 	if len(r.path) > 0 {
-		r.problem = fmt.aprintf("%s: %s", strings.join(r.path[:], "."), what)
+		b := strings.builder_make()
+		for place, i in r.path {
+			if i > 0 {
+				strings.write_byte(&b, '.')
+			}
+			switch p in place {
+			case string:
+				strings.write_string(&b, p)
+			case int:
+				strings.write_int(&b, p)
+			}
+		}
+		fmt.sbprintf(&b, ": %s", what)
+		r.problem = strings.to_string(b)
 	}
 	return false
+}
+
+// peek moves to the next byte that is not a space, and gives it. It is 0 at the end of the text.
+@(private)
+peek :: proc(r: ^Reader) -> byte {
+	for r.at < len(r.text) {
+		switch c := r.text[r.at]; c {
+		case ' ', '\t', '\n', '\r':
+			r.at += 1
+		case:
+			return c
+		}
+	}
+	return 0
+}
+
+// next moves past a byte when it is the one that comes next.
+@(private)
+next :: proc(r: ^Reader, c: byte) -> bool {
+	if peek(r) != c {
+		return false
+	}
+	r.at += 1
+	return true
+}
+
+@(private)
+at_end :: proc(r: ^Reader) -> bool {
+	return peek(r) == 0 && r.at == len(r.text) || wrong(r, NOT_JSON)
+}
+
+// more goes to the next element of a list or an object, or past its end.
+@(private)
+more :: proc(r: ^Reader, is_first: ^bool, end: byte) -> (is_there, ok: bool) {
+	if next(r, end) {
+		return false, true
+	}
+	if !is_first^ && (!next(r, ',') || peek(r) == end) {
+		return false, wrong(r, NOT_JSON)
+	}
+	is_first^ = false
+	return true, true
 }
 
 @(private)
@@ -77,23 +144,134 @@ read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
 		return read_slice(r, t, out)
 	}
 
-	token := r.tokens.curr_token
-	json.advance_token(&r.tokens)
-	text := token.text
-	#partial switch token.kind {
-	case .String:
-		if has_half_a_pair(text) {
+	switch c := peek(r); c {
+	case '"':
+		text, is_whole := read_text(r) or_return
+		if !is_whole {
 			return wrong(r, "not a text that can be stored")
 		}
-		text, _ = json.unquote_string(token, .JSON)
-	case .Float:
-		if _, wants_integer := runtime.type_info_base(type).variant.(^runtime.Type_Info_Integer); wants_integer {
-			if whole, is_whole := whole_number(text); is_whole {
-				token.kind, text = .Integer, whole
+		return read_scalar(r, .String, text, type, out)
+	case '-', '0' ..= '9':
+		text, is_integer := read_number(r) or_return
+		if !is_integer {
+			if _, wants_integer := runtime.type_info_base(type).variant.(^runtime.Type_Info_Integer); wants_integer {
+				if whole, is_whole := whole_number(text); is_whole {
+					return read_scalar(r, .Integer, whole, type, out)
+				}
 			}
 		}
+		return read_scalar(r, .Integer if is_integer else .Float, text, type, out)
+	case 't':
+		read_word(r, "true") or_return
+		return read_scalar(r, .True, "true", type, out)
+	case 'f':
+		read_word(r, "false") or_return
+		return read_scalar(r, .False, "false", type, out)
 	}
-	return read_scalar(r, token.kind, text, type, out)
+	return wrong(r, "wrong type")
+}
+
+@(private = "file")
+read_word :: proc(r: ^Reader, word: string) -> bool {
+	if !strings.has_prefix(r.text[r.at:], word) {
+		return wrong(r, NOT_JSON)
+	}
+	r.at += len(word)
+	return true
+}
+
+// read_text reads a string. is_whole says that every \ud83e in it has the \udd5a that completes the character.
+@(private)
+read_text :: proc(r: ^Reader) -> (text: string, is_whole, ok: bool) {
+	if !next(r, '"') {
+		return "", false, wrong(r, NOT_JSON)
+	}
+	start := r.at
+	is_escaped, is_ascii := false, true
+	for r.at < len(r.text) {
+		c := r.text[r.at]
+		switch {
+		case c == '"':
+			text = r.text[start:r.at]
+			r.at += 1
+			if !is_ascii && !utf8.valid_string(text) {
+				return "", false, wrong(r, NOT_JSON)
+			}
+			if !is_escaped {
+				return text, true, true
+			}
+			quoted := r.text[start - 1:r.at]
+			is_whole = !has_half_a_pair(quoted)
+			text, _ = json.unquote_string({kind = .String, text = quoted}, .JSON)
+			return text, is_whole, true
+		case c < ' ':
+			return "", false, wrong(r, NOT_JSON)
+		case c == '\\':
+			is_escaped = true
+			switch r.text[r.at + 1] if r.at + 1 < len(r.text) else 0 {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				r.at += 2
+			case 'u':
+				if r.at + 6 > len(r.text) || !is_hex(r.text[r.at + 2:r.at + 6]) {
+					return "", false, wrong(r, NOT_JSON)
+				}
+				r.at += 6
+			case:
+				return "", false, wrong(r, NOT_JSON)
+			}
+		case:
+			is_ascii &&= c < 0x80
+			r.at += 1
+		}
+	}
+	return "", false, wrong(r, NOT_JSON)
+}
+
+@(private = "file")
+is_hex :: proc(digits: string) -> bool {
+	for i in 0 ..< len(digits) {
+		switch digits[i] {
+		case '0' ..= '9', 'a' ..= 'f', 'A' ..= 'F':
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+read_number :: proc(r: ^Reader) -> (text: string, is_integer, ok: bool) {
+	digits :: proc(r: ^Reader) -> (any_there: bool) {
+		for r.at < len(r.text) && r.text[r.at] >= '0' && r.text[r.at] <= '9' {
+			r.at += 1
+			any_there = true
+		}
+		return
+	}
+	is :: proc(r: ^Reader, one, other: byte) -> bool {
+		if r.at < len(r.text) && (r.text[r.at] == one || r.text[r.at] == other) {
+			r.at += 1
+			return true
+		}
+		return false
+	}
+	start := r.at
+	is(r, '-', '-')
+	is_integer = true
+	ok = is(r, '0', '0') || digits(r)
+	if ok && is(r, '.', '.') {
+		is_integer = false
+		ok = digits(r)
+	}
+	if ok && is(r, 'e', 'E') {
+		is_integer = false
+		is(r, '+', '-')
+		ok = digits(r)
+	}
+	if !ok {
+		return "", false, wrong(r, NOT_JSON)
+	}
+	return r.text[start:r.at], is_integer, true
 }
 
 // whole_number writes 5.0 as 5 and 12e1 as 120. JSON has one kind of number, so those are integers too,
@@ -152,25 +330,20 @@ has_half_a_pair :: proc(quoted: string) -> bool {
 
 @(private)
 read_fields :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, out: rawptr, given: []bool) -> bool {
-	if r.tokens.curr_token.kind != .Open_Brace {
+	if !next(r, '{') {
 		return wrong(r, "wrong type")
 	}
-	json.advance_token(&r.tokens)
-	for r.tokens.curr_token.kind != .Close_Brace {
-		name, _ := json.unquote_string(r.tokens.curr_token, .JSON)
-		json.advance_token(&r.tokens) // the name
-		json.advance_token(&r.tokens) // the colon
-
+	is_first := true
+	for (more(r, &is_first, '}') or_return) {
+		name, _ := read_text(r) or_return
+		if !next(r, ':') {
+			return wrong(r, NOT_JSON)
+		}
 		append(&r.path, name)
 		i := claim(r, t, name, given) or_return
 		read_value(r, t.types[i], rawptr(uintptr(out) + t.offsets[i])) or_return
 		pop(&r.path)
-
-		if r.tokens.curr_token.kind == .Comma {
-			json.advance_token(&r.tokens)
-		}
 	}
-	json.advance_token(&r.tokens)
 	return true
 }
 
@@ -209,29 +382,24 @@ nothing_missing :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, out: rawptr, g
 
 @(private = "file")
 read_slice :: proc(r: ^Reader, t: ^runtime.Type_Info_Slice, out: rawptr) -> bool {
-	if r.tokens.curr_token.kind != .Open_Bracket {
+	if !next(r, '[') {
 		return wrong(r, "wrong type")
 	}
-	json.advance_token(&r.tokens)
 	list: runtime.Raw_Slice
 	room := 0
-	for r.tokens.curr_token.kind != .Close_Bracket {
+	is_first := true
+	for (more(r, &is_first, ']') or_return) {
 		if list.len == room {
 			room = max(4, room * 2)
 			data, _ := mem.alloc(room * t.elem_size, t.elem.align)
 			mem.copy(data, list.data, list.len * t.elem_size)
 			list.data = data
 		}
-		append(&r.path, fmt.aprint(list.len))
+		append(&r.path, list.len)
 		read_value(r, t.elem, rawptr(uintptr(list.data) + uintptr(list.len * t.elem_size))) or_return
 		pop(&r.path)
 		list.len += 1
-
-		if r.tokens.curr_token.kind == .Comma {
-			json.advance_token(&r.tokens)
-		}
 	}
-	json.advance_token(&r.tokens)
 	(^runtime.Raw_Slice)(out)^ = list
 	return true
 }
@@ -309,7 +477,16 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 		if len(strings.trim_prefix(text, "-")) > 20 {
 			return wrong(r, "out of range")
 		}
-		number, _ := strconv.parse_i128_of_base(text, 10)
+		number: i128
+		if len(text) <= 18 {
+			small: i64
+			for c in transmute([]byte)strings.trim_prefix(text, "-") {
+				small = small * 10 + i64(c - '0')
+			}
+			number = i128(-small if text[0] == '-' else small)
+		} else {
+			number, _ = strconv.parse_i128_of_base(text, 10)
+		}
 		bits := uint(type.size * 8)
 		lowest, highest := i128(0), i128(1) << bits - 1
 		if t.signed {
@@ -344,9 +521,31 @@ read_scalar :: proc(r: ^Reader, kind: json.Token_Kind, text: string, type: ^runt
 // the year 9999, an enum value without a name, and a text that is not UTF-8 or has a zero in it. If one of
 // these were stored, it could not be read back.
 to_json :: proc(value: any) -> (text: string, ok: bool) {
-	b := strings.builder_make(0, 256)
+	b := strings.builder_make(0, 512)
 	ok = write_json(&b, value.data, type_info_of(value.id))
 	return strings.to_string(b), ok
+}
+
+// room makes sure that so many bytes fit, and says where they go. `took` says how many were used. An answer has
+// thousands of short texts, and adding them one by one takes longer than copying them.
+@(private = "file")
+room :: #force_inline proc(b: ^strings.Builder, size: int) -> [^]byte {
+	at := len(b.buf)
+	if at + size > cap(b.buf) {
+		reserve(&b.buf, max(2 * cap(b.buf), at + size))
+	}
+	return raw_data(b.buf)[at:]
+}
+
+@(private = "file")
+took :: #force_inline proc(b: ^strings.Builder, size: int) {
+	(^runtime.Raw_Dynamic_Array)(&b.buf).len += size
+}
+
+@(private = "file")
+put :: proc(b: ^strings.Builder, text: string) {
+	copy(room(b, len(text))[:len(text)], text)
+	took(b, len(text))
 }
 
 @(private = "file")
@@ -356,60 +555,75 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 		fmt.sbprintf(b, `"%s"`, text)
 		return true
 	}
-	value := any{data, type.id}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		return write_text(b, (^string)(data)^)
 	case ^runtime.Type_Info_Enum:
-		name := reflect.enum_name_from_value_any(value) or_return
+		name := reflect.enum_name_from_value_any({data, type.id}) or_return
 		return write_text(b, name)
 	case ^runtime.Type_Info_Boolean:
-		on, _ := reflect.as_bool(value)
-		strings.write_string(b, "true" if on else "false")
+		put(b, "true" if (^bool)(data)^ else "false")
 		return true
 	case ^runtime.Type_Info_Integer:
-		digits: [32]byte
-		if t.signed {
-			number, _ := reflect.as_i64(value)
-			strings.write_string(b, strconv.write_int(digits[:], number, 10))
-		} else {
-			number, _ := reflect.as_u64(value)
-			strings.write_string(b, strconv.write_uint(digits[:], number, 10))
-		}
+		write_whole(b, whole(data, type), t.signed)
 		return true
 	case ^runtime.Type_Info_Union:
 		return write_json(b, data, t.variants[0])
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(data)
-		strings.write_byte(b, '[')
+		room(b, 1)[0] = '['
+		took(b, 1)
 		for i in 0 ..< elements.len {
 			if i > 0 {
-				strings.write_byte(b, ',')
+				room(b, 1)[0] = ','
+				took(b, 1)
 			}
 			write_json(b, rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem) or_return
 		}
-		strings.write_byte(b, ']')
+		room(b, 1)[0] = ']'
+		took(b, 1)
 		return true
 	case ^runtime.Type_Info_Struct:
-		strings.write_byte(b, '{')
-		is_first := true
+		before := byte('{')
 		for i in 0 ..< t.field_count {
 			field := rawptr(uintptr(data) + t.offsets[i])
 			if is_maybe(t.types[i]) && !has_value(field, t.types[i]) {
 				continue
 			}
-			strings.write_string(b, `"` if is_first else `,"`)
-			strings.write_string(b, json_name(t, i))
-			strings.write_string(b, `":`)
+			name := json_name(t, i)
+			to := room(b, len(name) + 4)
+			to[0], to[1] = before, '"'
+			copy(to[2:][:len(name)], name)
+			to[len(name) + 2], to[len(name) + 3] = '"', ':'
+			took(b, len(name) + 4)
 			write_json(b, field, t.types[i]) or_return
-			is_first = false
+			before = ','
 		}
-		strings.write_byte(b, '}')
+		put(b, "{}" if before == '{' else "}")
 		return true
 	}
-	text, err := json.marshal(value) // a float
-	strings.write_bytes(b, text)
+	text, err := json.marshal(any{data, type.id}) // a float
+	put(b, string(text))
 	return err == nil
+}
+
+@(private = "file")
+write_whole :: proc(b: ^strings.Builder, n: i64, signed: bool) {
+	left := u64(n)
+	to := room(b, 20)
+	at := 0
+	if signed && n < 0 {
+		to[0], at, left = '-', 1, u64(-n)
+	}
+	count := 1
+	for rest := left; rest > 9; rest /= 10 {
+		count += 1
+	}
+	for i := at + count - 1; i >= at; i -= 1 {
+		to[i] = '0' + byte(left % 10)
+		left /= 10
+	}
+	took(b, at + count)
 }
 
 // write_text copies text in runs. Letters of every script stay themselves, and so do combining marks:
@@ -419,7 +633,8 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 @(private)
 write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
 	is_exact = true
-	strings.write_byte(b, '"')
+	room(b, len(text) + 2)[0] = '"'
+	took(b, 1)
 	start := 0
 	for i := 0; i < len(text); {
 		c := text[i]
@@ -435,13 +650,14 @@ write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
 			continue
 		}
 		is_exact &&= c != 0 && (r != utf8.RUNE_ERROR || width > 1)
-		strings.write_string(b, text[start:i])
+		put(b, text[start:i])
 		json.write_json_escaped_rune(strings.to_writer(b), r)
 		i += width
 		start = i
 	}
-	strings.write_string(b, text[start:])
-	strings.write_byte(b, '"')
+	put(b, text[start:])
+	room(b, 1)[0] = '"'
+	took(b, 1)
 	return
 }
 

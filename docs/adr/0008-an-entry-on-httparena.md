@@ -82,6 +82,8 @@ The trial passes every check of HttpArena for both lists, 90 of 90. These are it
 | Compressed JSON | 44.6 | 56.9 | 48.7 | 31.9 | 38.0 | 22.7 | 10.6 | 13.4 | 13.6 |
 | JSON over TLS | 75 | 139 | – | 110 | – | 59 | 50 | – | – |
 
+The first row was measured again on the evening of that day, with the trial of step 2 of [ADR 6](0006-handlers-can-use-all-of-sql.md) and [a faster way to read and write JSON](0013-json-goes-sixteen-bytes-at-a-time.md#what-is-built-already), on a quieter machine: 59.6 against 48.3 for Actix, the middle one of five rounds.
+
 TLS is the weak spot. It takes twice the processor time of Actix. Of a steady load of 50,000 requests a second with 10 KB each, the trial answered 92% and Actix 96%.
 
 And the memory of the server during that, in MB:

@@ -59,10 +59,18 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		if strings.trim_space(body) == "" {
 			return true
 		}
-		if !start_reading(reader, body) || reader.tokens.curr_token.kind != .Open_Brace {
-			return wrong(reader, "the body is not a JSON object")
+		NO_OBJECT :: "the body is not a JSON object"
+		start_reading(reader, body)
+		if peek(reader) != '{' {
+			return wrong(reader, NO_OBJECT)
 		}
-		return read_fields(reader, fields, input, given)
+		if read_fields(reader, fields, input, given) && at_end(reader) {
+			return true
+		}
+		if !is_json(body) {
+			reader.problem = NO_OBJECT
+		}
+		return false
 	}
 	if strings.trim_space(body) != "" {
 		return wrong(reader, "this route takes no body")

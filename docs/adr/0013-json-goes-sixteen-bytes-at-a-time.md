@@ -1,6 +1,6 @@
 # 13. JSON goes sixteen bytes at a time
 
-Postponed on 2026-12-24, until it is measured again with rows from a database ([ADR 6](0006-handlers-can-use-all-of-sql.md)). Task 4.10 of the plan, which asks what SIMD, SOA and `matrix` can do for the server. SIMD is worth it, the other two are not. Nothing of this is built yet. The numbers come from a trial outside this repository.
+Postponed on 2026-12-24, until it is measured again with rows from a database ([ADR 6](0006-handlers-can-use-all-of-sql.md)). Task 4.10 of the plan, which asks what SIMD, SOA and `matrix` can do for the server. SIMD is worth it, the other two are not. The numbers come from a trial outside this repository. The part that needs no SIMD is [built already](#what-is-built-already), since the same day.
 
 ## Why
 
@@ -40,6 +40,23 @@ For one text, in nanoseconds:
 | 2 KB | 1,894 | 177 | 1,332 | 155 |
 | 2 KB of Thai | 2,687 | 604 | 4,766 | 462 |
 
+## What is built already
+
+The trial also tried one pass over a text without SIMD. That and a simpler way to write are in `hetianxia/json.odin` now, because rows from a database are mostly short texts, and SIMD does nothing for those:
+
+- **Reading goes through a text once.** Before it went through it four times: is it UTF-8, is there a zero, is it JSON, and then what does it say.
+- **Writing makes room for a value at once**, and not for each piece of it.
+
+The task of [HttpArena](0008-an-entry-on-httparena.md) that reads 50 rows from Postgres, with its own tools on a Mac, 512 clients, two cores for the server, the middle one of five rounds:
+
+| | Requests per second | Time of a processor for one | 99 of 100 answered within |
+|---|---|---|---|
+| Before | 44,100 | 44 µs | 18 ms |
+| Now | 59,600 | 32 µs | 13 ms |
+| Actix | 48,300 | 41 µs | 23 ms |
+
+34 million random texts, six million of them right, went through the old way and the new one. Both gave the same values, the same JSON and the same messages.
+
 ## What it costs
 
 About 350 lines, and they are not easy to read. Nobody has to read them to review a handler. Whoever changes them has the comparison with the plain way.
@@ -56,7 +73,7 @@ About 350 lines, and they are not easy to read. Nobody has to read them to revie
 
 ## What else there was
 
-- **One pass instead of three, without SIMD.** Easier to read. Sending 2 KB of Thai gets 24% faster, and answers do not get faster at all.
+- **One pass instead of three, without SIMD.** Easier to read. In the trial sending 2 KB of Thai got 24% faster by it. This is what is built already.
 - **The writer of `core:encoding/json`.** It would write Thai vowels as `\u0e49`, and nobody could read a story any more.
 - **Nothing.** With Postgres in every request the network and the database take most of the time. That is true for one small note. A page of 50 still has a third to win.
 
@@ -85,5 +102,5 @@ By column is faster than the index of Postgres up to about 100,000 rows. The ans
 
 ## Before this is picked up again
 
-- Whole requests have to be 10% faster, on ARM and on x86. A page of 50 notes spends less of its time on JSON when its rows come from a database, so the gain may be too small.
+- Whole requests have to be 10% faster than with what is built now, on ARM and on x86. A page of 50 notes spends less of its time on JSON when its rows come from a database, so the gain may be too small.
 - The check for UTF-8 is not sent to Odin until then.

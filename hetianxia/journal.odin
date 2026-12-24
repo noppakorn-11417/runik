@@ -1,7 +1,6 @@
 #+build !freestanding
 package hetianxia
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -110,25 +109,23 @@ read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: strin
 	if text == NOTHING {
 		return
 	}
-	// take moves past one token, which has to be of this kind.
-	take :: proc(r: ^Reader, kind: json.Token_Kind) -> (text: string, ok: bool) {
-		token := r.tokens.curr_token
-		if token.kind != kind {
-			return "", wrong(r, `what a turn wrote looks like [["put","notes",{"id":1}],["drop","notes",2]]`)
-		}
-		json.advance_token(&r.tokens)
-		text = token.text
-		if kind == .String {
-			text, _ = json.unquote_string(token, .JSON)
-		}
-		return text, true
-	}
+	LOOKS_LIKE :: `what a turn wrote looks like [["put","notes",{"id":1}],["drop","notes",2]]`
 	read_one :: proc(app: ^App, r: ^Reader) -> (write: Write, ok: bool) {
-		take(r, .Open_Bracket) or_return
-		verb := take(r, .String) or_return
-		take(r, .Comma) or_return
-		name := take(r, .String) or_return
-		take(r, .Comma) or_return
+		take :: proc(r: ^Reader, c: byte) -> bool {
+			return next(r, c) || wrong(r, LOOKS_LIKE)
+		}
+		read_word :: proc(r: ^Reader) -> (word: string, ok: bool) {
+			if peek(r) != '"' {
+				return "", wrong(r, LOOKS_LIKE)
+			}
+			word, _ = read_text(r) or_return
+			return word, true
+		}
+		take(r, '[') or_return
+		verb := read_word(r) or_return
+		take(r, ',') or_return
+		name := read_word(r) or_return
+		take(r, ',') or_return
 		write.table = table_named(app, name)
 		if write.table == nil {
 			return write, wrong(r, fmt.aprintf("no table is called %s", name))
@@ -145,26 +142,28 @@ read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: strin
 		case:
 			return write, wrong(r, fmt.aprintf("%s is neither put nor drop", verb))
 		}
-		take(r, .Close_Bracket) or_return
+		take(r, ']') or_return
 		return write, true
+	}
+	read_all :: proc(app: ^App, r: ^Reader) -> (writes: []Write, ok: bool) {
+		if !next(r, '[') {
+			return nil, wrong(r, LOOKS_LIKE)
+		}
+		list: [dynamic]Write
+		is_first := true
+		for (more(r, &is_first, ']') or_return) {
+			append(&list, read_one(app, r) or_return)
+		}
+		return list[:], at_end(r)
 	}
 
 	r: Reader
-	if !start_reading(&r, text) {
-		return nil, r.problem
+	start_reading(&r, text)
+	ok: bool
+	if writes, ok = read_all(app, &r); !ok {
+		return nil, r.problem if is_json(text) else NOT_JSON
 	}
-	list: [dynamic]Write
-	take(&r, .Open_Bracket)
-	for r.problem == "" && r.tokens.curr_token.kind != .Close_Bracket {
-		write, ok := read_one(app, &r)
-		if ok {
-			append(&list, write)
-		}
-		if r.tokens.curr_token.kind == .Comma {
-			json.advance_token(&r.tokens)
-		}
-	}
-	return list[:], r.problem
+	return writes, ""
 }
 
 // write_record adds the line of a turn to the record. Turns there come one at a time, so the lines are in the

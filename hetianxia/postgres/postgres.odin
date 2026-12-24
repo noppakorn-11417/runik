@@ -998,7 +998,8 @@ changed :: proc(t: ^hx.Turn) -> []hx.Write {
 	writes := make([]hx.Write, pq.ntuples(result))
 	for &write, i in writes {
 		// Each is ["put", "notes", {...}] or ["drop", "notes", 3].
-		text := string(pq.getvalue(result, c.int(i), 0))
+		// The rows keep parts of this text, and the result is gone before they are.
+		text := strings.clone_from_cstring(pq.getvalue(result, c.int(i), 0))
 		is_put := strings.has_prefix(text, `["put"`)
 		rest := text[strings.index(text, ",") + 1:]
 		name := strings.trim(strings.trim_space(rest[:strings.index(rest, ",")]), `"`)
