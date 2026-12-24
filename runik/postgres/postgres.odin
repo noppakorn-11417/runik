@@ -910,7 +910,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 			if explained || rights & {.Create, .Update} == {} {
 				continue
 			}
-			if row.name == own_index(table.name, row.columns) {
+			if row.name == own_index(table.name, row.columns, true) {
 				// The framework made it for a @unique that is gone. It refuses what the contract now allows.
 				return fmt.aprintf(`table %s has the unique index "%s" on %s, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "%s"."%s"`, table.name, row.name, strings.join(row.columns, ", "), store.schema, row.name)
 			}
@@ -919,9 +919,13 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		}
 	}
 
-	// What the contract says about the fields: rows are found by them, or their value is in one row only.
+	// What the contract says about the fields: rows are found by them, or their value is in one row only. For
+	// finding them any index on exactly these columns in this order does, whatever its name.
 	for &index, n in table.indexes {
 		wanted := contract_columns(fields, &index)
+		for row in there {
+			made[n] ||= !index.unique && row.valid && row.whole && slice.equal(row.columns, wanted)
+		}
 		if made[n] {
 			continue
 		}
@@ -933,7 +937,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		for column, i in wanted {
 			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", column)
 		}
-		label := own_index(table.name, wanted) if index.unique else fmt.aprintf("%s_%s_idx", table.name, strings.join(wanted, "_"))
+		label := own_index(table.name, wanted, index.unique)
 		_, err = sql(db, fmt.aprintf(`create %sindex if not exists "%s" on %s (%s)`, "unique " if index.unique else "", label, name, strings.to_string(columns)))
 		switch {
 		case err.state == UNIQUE_VIOLATION:
@@ -966,7 +970,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		if found || !changes {
 			continue
 		}
-		ours := own_index(table.name, wanted)
+		ours := own_index(table.name, wanted, true)
 		for row in there {
 			if row.name != ours {
 				continue
@@ -1024,11 +1028,12 @@ holds :: proc(row: Index_Row, columns: []string) -> bool {
 // Postgres keeps at most so many bytes of a name.
 MOST_NAME :: 63
 
-// own_index is the name of the unique index that the framework makes for these columns, as Postgres keeps it.
-// Nobody else names an index so, so one with that name and no @unique is one that the framework left.
+// own_index is the name of the index that the framework makes for these columns, as Postgres keeps it. A dot is
+// in no name of a table or a field, so no two tables get the same, and nobody else names an index so: one with
+// that name and no @unique is one that the framework left.
 @(private = "file")
-own_index :: proc(table: string, columns: []string) -> string {
-	name := fmt.aprintf("runik_%s_%s_key", table, strings.join(columns, "_"))
+own_index :: proc(table: string, columns: []string, unique: bool) -> string {
+	name := fmt.aprintf("runik_%s.%s_%s", table, strings.join(columns, ","), "key" if unique else "idx")
 	cut := min(len(name), MOST_NAME)
 	for cut < len(name) && !utf8.rune_start(name[cut]) {
 		cut -= 1
