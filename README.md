@@ -32,11 +32,12 @@ It is young. There is no release yet, nobody runs it in production, and things s
 
 Runik is a thin layer on the work of others:
 
-* [Odin](https://odin-lang.org), with the HTTP server of its core library
+* [Odin](https://odin-lang.org), with the HTTP server of its core library. Runik has a copy of that server, which speaks HTTPS too, until Odin's does
 * [TypeSpec](https://typespec.io), for the contract
 * [wasmtime](https://wasmtime.dev), for the sandbox
 * [Postgres](https://www.postgresql.org) and its library libpq, or [SQLite](https://sqlite.org), for the data. An app with SQL of its own needs version 17 or 18 of Postgres
 * [brotli](https://github.com/google/brotli) and [libdeflate](https://github.com/ebiggers/libdeflate), for answers that go out compressed
+* [OpenSSL 3](https://www.openssl.org), only for an app that answers HTTPS itself
 
 It is tested on macOS with Apple silicon and on Debian 13. You also need Node 22 or newer, to turn a contract into Odin, and Docker, for a Postgres to try things with. An app on SQLite does without Docker.
 
@@ -276,6 +277,14 @@ The random numbers of a request come from the machine, and nobody outside can wo
 
 `./generate` also writes `todo/memory.txt`, which says how much memory a request of each operation takes in your stories. When a change makes one take more, `./check` tells you, and the reviewer sees it.
 
+### More than rows
+
+* **Any JSON**: `unknown` in the contract is a `runik.Json` in the handler, as deep as it comes.
+* **Bytes**: an operation can take and answer them, as in `op mirror(@body picture: bytes): bytes;`.
+* **One value**: an operation that answers with a number, a text, a bool or a time sends just that, as plain text.
+* **Waiting**: with `@waits` in the contract a handler may say `runik.wait(&caps.wait, 250 * runik.MILLISECOND)`. No thread waits with it, so thousands of requests can wait at the same time.
+* **Rows that come with the app**: a model with `@data("languages")` has its rows in `data/languages.json`. Operations read them like a table, and an app with nothing else needs no database.
+
 ### Change it while it runs
 
 ```console
@@ -295,14 +304,14 @@ http://127.0.0.1:8080
 |---|---|
 | [`notes/`](notes) | A small app that uses each word of the framework |
 | [`shop/`](shop) | Eleven harder queries: joins, sums, a tree of comments, prices and a stock |
-| [`arena/`](arena) | Pages, and tables that somebody else made |
-| [`hello/`](hello) | An app without a database, and a page in `web/` that calls it |
+| [`arena/`](arena) | The tasks of [HttpArena](https://http-arena.com): pages, any JSON, bytes, waiting, and tables that somebody else made |
+| [`hello/`](hello) | An app without a database, with rows that come with it, and a page in `web/` that calls it |
 
 ## What it cannot do yet
 
 * Logins, and rows that belong to a user
-* HTTPS. Put a proxy such as Caddy in front
-* Calls to other services, background jobs, uploads and WebSockets
+* HTTP/2 and HTTP/3. A proxy such as Caddy in front of the app speaks both
+* Calls to other services, background jobs, forms with files in them and WebSockets
 * Changing the type of a column by itself. It tells you what does not fit, and you change it
 * Middleware, and reading or setting headers in a handler
 
