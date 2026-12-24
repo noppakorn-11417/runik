@@ -70,17 +70,6 @@ curl 127.0.0.1:8080/notes
 
 To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afterwards.
 
-
-| Proposal | Until |
-|---|---|
-| [The sandbox clears only what a request used](docs/adr/0007-the-sandbox-clears-only-what-was-used.md) | rows no longer live in memory, and the sandbox is what holds requests up |
-| [An entry on HttpArena](docs/adr/0008-an-entry-on-httparena.md) | after the beta |
-| [The old version and the new version answer the same requests](docs/adr/0009-two-versions-answer-the-same-requests.md) | there is a real app whose handlers change often |
-| [Nothing gets into `main` that `./check` does not like](docs/adr/0010-nothing-gets-into-main-that-check-does-not-like.md) | the beta |
-| [Whoever writes a handler waits less](docs/adr/0011-whoever-writes-a-handler-waits-less.md) | `./check` takes more than 5 seconds after one change |
-| [Reviews are timed before they are made faster](docs/adr/0012-reviews-are-timed-first.md) | after the beta |
-| [JSON goes sixteen bytes at a time](docs/adr/0013-json-goes-sixteen-bytes-at-a-time.md) | it is measured again with rows from a database |
-
 ## Documentation
 
 - [SPEC.md](SPEC.md): what happens to a request, and what is guaranteed (in Thai)
