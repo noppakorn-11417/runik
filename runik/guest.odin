@@ -233,6 +233,13 @@ ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Want
 	return rows^ if rows != nil else nil
 }
 
+// ask_to_wait is how runik.wait reaches the host from in here. When the time has not passed yet, the host stops
+// the turn here, and runs it again from the start when it has.
+@(private)
+ask_to_wait :: proc(w: ^Wait, duration: Time) {
+	ask_host(&Question{verb = .Wait, limit = int(duration), used = u64(memory.free)})
+}
+
 // queries and pages do nothing in here: the host has the SQL and the HTML of the app.
 queries :: proc(app: ^App, files: []runtime.Load_Directory_File) {}
 pages :: proc(app: ^App, files: []runtime.Load_Directory_File) {}

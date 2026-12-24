@@ -15,7 +15,8 @@
 //
 // Lines of the copy have the same numbers as in the app. Not made are mistakes that another one covers: who
 // notices that a condition is always true and that it is always false also notices that it is turned around.
-// Nor are mistakes in what a handler writes with core:log, which is no part of any answer.
+// Nor are mistakes in what a handler writes with core:log, which is no part of any answer, or in runik.wait,
+// which a story does not do.
 package mistakes
 
 import "core:fmt"
@@ -50,6 +51,7 @@ Copy :: struct {
 	source:    string,
 	find:      string, // how this file calls runik.find
 	log:       string, // how it calls core:log, if it does
+	wait:      string, // how it calls runik.wait
 	handler:   string,
 	inserts:   [dynamic]Insert,
 	// A condition that is made always true and always false needs no mistake that turns it around.
@@ -183,6 +185,7 @@ with_mistakes :: proc(c: ^Copy, file: ^ast.File, framework: string) -> string {
 	c.file, c.source = file.fullpath, file.src
 	_, name := framework_in(file)
 	c.find = fmt.aprintf("%s.find", name)
+	c.wait = fmt.aprintf("%s.wait", name)
 	c.log = ""
 	for decl in file.decls {
 		if d, ok := decl.derived.(^ast.Import_Decl); ok && d.relpath.text == `"core:log"` {
@@ -293,6 +296,10 @@ statement :: proc(c: ^Copy, node: ^ast.Stmt) {
 	case ^ast.Expr_Stmt:
 		// A line of the log is no part of an answer, so no story could notice a mistake in it.
 		if call, is_call := n.expr.derived.(^ast.Call_Expr); is_call && c.log != "" && strings.has_prefix(text_of(c, call.expr), fmt.tprintf("%s.", c.log)) {
+			break
+		}
+		// The time of a story does not move, so no story could notice that a wait is another one.
+		if call, is_call := n.expr.derived.(^ast.Call_Expr); is_call && text_of(c, call.expr) == c.wait {
 			break
 		}
 		leave_out(c, node)

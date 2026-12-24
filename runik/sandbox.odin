@@ -579,6 +579,15 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		return add_line(t, line.level, line.text, line.file, line.line) || stop(v, "it logs at a level that core:log does not have")
 	case .Seed:
 		return prepare(v, {type = type_info_of(Seed), values = one_value(seed_of(t))})
+	case .Wait:
+		if !t.route.waits {
+			return stop(v, "it waits, and its operation has no @waits")
+		}
+		if q.used > u64(len(memory)) {
+			return stop(v, "it was given more memory than there is")
+		}
+		v.used = int(q.used)
+		return let_time_pass(t, Time(q.limit)) || stop(v, STOPPED)
 	case .Crash:
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
@@ -597,6 +606,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Update   = {.Update},
 		.Drop     = {.Delete},
 		.Query    = {},
+		.Wait     = {},
 		.Start    = {},
 		.Input    = {},
 		.Finish   = {},

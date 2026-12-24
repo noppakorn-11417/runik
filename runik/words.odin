@@ -7,8 +7,13 @@ package runik
 // has its own type for them, so that the id of one table does not fit another.
 Id :: distinct i64
 
-// Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
+// Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z". The time
+// between two moments is a Time too: `caps.now - note.created > 24 * 60 * runik.MINUTE`.
 Time :: distinct i64
+
+MILLISECOND :: Time(1000)
+SECOND :: 1000 * MILLISECOND
+MINUTE :: 60 * SECOND
 
 // Bytes are bytes that mean nothing to the framework, such as a file. In JSON they are base64. A list of small
 // numbers is []u8, and this is not one.
@@ -51,6 +56,13 @@ update :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: Row) where (.Update
 // drop removes a row. Dropping one that is not there succeeds.
 drop :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key) where (.Delete in Allowed) {
 	ask(cap, {verb = .Drop, id = Id(id)})
+}
+
+// wait lets this much time pass, at least: `runik.wait(&caps.wait, 250 * runik.MILLISECOND)`. Nobody waits on a
+// thread meanwhile, and `caps.now` stays what it was. It is only for an operation with @waits, before its first
+// question to the database, and for at most a minute. A story does not wait at all.
+wait :: proc(w: ^Wait, duration: Time) {
+	ask_to_wait(w, duration)
 }
 
 // query runs the SQL of a file in the folder queries, with these values for its parameters: `$1` is the first.

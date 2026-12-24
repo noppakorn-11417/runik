@@ -122,6 +122,11 @@ add_route :: proc(app: ^App, route: Route) {
 			append(&r.grants, Grant{at = fields.offsets[i]})
 			continue
 		}
+		if fields.types[i].id == Wait {
+			append(&r.grants, Grant{at = fields.offsets[i], waits = true})
+			r.waits = true
+			continue
+		}
 		cap, is_struct := runtime.type_info_base(fields.types[i]).variant.(^runtime.Type_Info_Struct)
 		if is_struct && cap.field_count == 2 && cap.names[1] == "_sql_allowed" {
 			allowed := cap.types[1].variant.(^runtime.Type_Info_Array).elem.variant.(^runtime.Type_Info_Array).count

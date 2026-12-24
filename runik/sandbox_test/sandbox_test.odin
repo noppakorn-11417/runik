@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // Run with ./check, which builds this package as a module first.
 HANDLERS :: #load(runik.MODULE)
@@ -269,6 +270,63 @@ a_handler_that_starts_again_logs_once :: proc(t: ^testing.T) {
 	}
 }
 
+// Turns that wait answer when their time has passed, and not before, also when many wait at once with as many
+// times. Each writes its lines once, and none waits after it asked the database.
+@(test)
+a_turn_waits_for_its_time :: proc(t: ^testing.T) {
+	native_app, inside_app: runik.App
+	native, inside := &native_app, &inside_app
+	testing.expect_value(t, runik.open(native, contract), "")
+	defer runik.close(native)
+	expect_open(t, inside)
+	defer runik.close(inside)
+	memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+	defer runtime.arena_destroy(&memory)
+	context.allocator = runtime.arena_allocator(&memory)
+	for app in ([]^runik.App{native, inside}) {
+		out, _ := runik.call(app, "POST", "/pause", `{"us":1000,"late":true,"says":false}`)
+		testing.expectf(t, out.status == 500 && strings.contains(out.fault, "it waits after it has asked the database"), "%d %s", out.status, out.fault)
+	}
+
+	nbio.ensure_thread_event_loop()
+	Waiting :: struct {
+		turn:  runik.Turn,
+		input: Pause_Request,
+		since: time.Tick,
+		took:  time.Duration,
+	}
+	waiting := make([]Waiting, 200)
+	over := 0
+	for &w, i in waiting {
+		w.input = {us = i64(i % 32) * 500, says = i % 32 == 31}
+		w.since = time.tick_now()
+		w.turn = {
+			app    = inside,
+			route  = &inside.routes[5],
+			now    = runik.Time(i),
+			input  = &w.input,
+			memory = runtime.arena_allocator(&memory),
+			ctx    = &over,
+			over   = proc(t: ^runik.Turn) {
+				w := (^Waiting)(t)
+				w.took = time.tick_since(w.since)
+				(^int)(t.ctx)^ += 1
+			},
+		}
+		testing.expect_value(t, w.turn.route.pattern, "POST /pause")
+		runik.start(&w.turn)
+	}
+	for over < len(waiting) {
+		nbio.tick()
+	}
+	for w in waiting {
+		testing.expectf(t, w.turn.out.status == 200, "%d %s", w.turn.out.status, w.turn.out.fault)
+		testing.expectf(t, w.took >= time.Duration(w.input.us) * time.Microsecond, "a wait of %d µs answered after %v", w.input.us, w.took)
+		testing.expectf(t, strings.count(w.turn.out.log, "\n") == (2 if w.input.says else 0), "%s", w.turn.out.log)
+		testing.expect_value(t, w.turn.out.response, fmt.tprintf(`{{"id":0,"name":"%d","tags":[],"last":"none"}}`, w.turn.now))
+	}
+}
+
 @(private = "file")
 without_time :: proc(text: string) -> string {
 	b := strings.builder_make()
@@ -319,6 +377,8 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "list: it asks to Create table 0"},
 		{`(call $ask_for (i64.const 0) (i64.const 1) (i64.const 0))`, "list: it asks to Read table 1"},
 		{`(call $ask_for (i64.const 0) (i64.const -1) (i64.const 0))`, "list: it asks to Read table -1"},
+		// Nor may it let time pass: it has no @waits.
+		{`(call $ask_for (i64.const 13) (i64.const 0) (i64.const 0))`, "list: it waits, and its operation has no @waits"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.
@@ -431,6 +491,7 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 	}
 	FIND :: 1
 	CREATE :: 2
+	WAIT :: 13
 	cases := []struct {
 		verb:    int,
 		changes: string,
@@ -447,15 +508,22 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 		{FIND, `(call $put (i32.const 32) (global.get $n))`, 9, false},
 		{FIND, `(call $put (i32.const 40) (global.get $n))`, 9, false},
 		{FIND, `(call $put (i32.const 24) (i64.const 4)) (call $put (i32.const 512) (global.get $n))`, 9, false},
+		// The time of a wait is in its limit.
+		{WAIT, ``, 9, true},
+		{WAIT, `(call $put (i32.const 32) (i64.add (global.get $n) (i64.const 1)))`, 9, false},
 	}
 	for c in cases {
 		app: runik.App
 		testing.expect_value(t, runik.open(&app, contract, module = assemble(t, fmt.aprintf(MODULE, i64(print), c.changes, c.starts, c.verb))), "")
-		out, _ := runik.call(&app, "POST", "/wrong", `{"way":"none","number":0}`)
+		path, body := "/wrong", `{"way":"none","number":0}`
+		if c.verb == WAIT {
+			path, body = "/pause", `{"us":0,"late":false,"says":false}`
+		}
+		out, _ := runik.call(&app, "POST", path, body)
 		if c.same {
 			testing.expectf(t, out.status == 200, "%d %s\n  gave %d %s", c.verb, c.changes, out.status, out.fault)
 		} else {
-			testing.expectf(t, strings.has_prefix(out.fault, "go_wrong: it asked something else when it started again"), "%d %s\n  gave %d %s %s", c.verb, c.changes, out.status, out.fault, out.response)
+			testing.expectf(t, strings.contains(out.fault, ": it asked something else when it started again"), "%d %s\n  gave %d %s %s", c.verb, c.changes, out.status, out.fault, out.response)
 		}
 		runik.close(&app)
 	}

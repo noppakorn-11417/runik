@@ -82,6 +82,7 @@ everything_count_lines :: proc(caps: ^Everything_Count_Lines_Caps, input: Everyt
 }
 
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
+	runik.wait(&caps.wait, runik.MILLISECOND)
 	return {}
 }
 

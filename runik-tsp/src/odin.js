@@ -42,7 +42,7 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, caps, input, data, errors, taken } of operations) {
+  for (const { name, pattern, docs, caps, input, data, errors, taken, waits } of operations) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
@@ -64,6 +64,7 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
             type: `runik.Sql(${set(RIGHTS.filter((right) => caps.some(({ rights }) => rights.includes(right))))}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
           }]
           : []),
+        ...(waits ? [{ name: "wait", type: "runik.Wait" }] : []),
       ]),
       ...(input.length > 0 ? struct(`${name}_Request`, input) : []),
       ...(errors.length > 0 ? [`${name}_Error :: union {${errors.join(", ")}}`] : []),

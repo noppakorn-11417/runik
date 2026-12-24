@@ -49,7 +49,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 	defer http.server_destroy(&server)
 
 	native: ^thread.Thread
-	if app.sandbox.ready == nil && app.adapter != nil {
+	if app.sandbox.ready == nil {
 		native = thread.create_and_start_with_poly_data(&front, run_native)
 	}
 	defer if native != nil {
@@ -168,7 +168,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			send(ctx, t.out, t.id) // after this the turn may be gone
 		},
 	}
-	if app.sandbox.ready != nil || !route.stores || app.adapter == nil {
+	if app.sandbox.ready != nil || !(route.waits || route.stores && app.adapter != nil) {
 		start(http.context_add(ctx, turn))
 		return
 	}

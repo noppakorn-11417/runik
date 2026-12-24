@@ -105,6 +105,8 @@ Turn :: struct {
 	blocks:   bool, // the handler cannot start again, so its thread waits inside the question
 	step:     Step, // of a question that blocks
 	has_step: bool,
+	until:    time.Tick, // of the time that it lets pass, on the clock that never goes back
+	waited:   bool, // that time has passed, for a handler that blocks
 	anew:     bool, // such a handler starts from nothing, in `play`, where the thread may wait
 	is_over:  bool,
 }
@@ -654,6 +656,76 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 @(private = "file")
 SOMETHING_ELSE :: "it asked something else when it started again. A handler has to do the same every time"
 
+// A handler may let this much time pass at once, and no more.
+@(private)
+MOST_WAIT :: MINUTE
+
+// let_time_pass is runik.wait. It is a question like the others, but for the event loop of the thread of the
+// turn and not for the adapter. The run of the handler ends here, a timer starts it again, and then it has
+// its answer. A turn that lets time pass holds nothing meanwhile: not even a connection to the database,
+// because it may only wait before its first question there. A store to try things in does not wait at all,
+// as the time of a turn there is the one in its line.
+@(private)
+let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
+	if t.stop != .No {
+		return false // only a handler in this program gets this far
+	}
+	q := Ask{verb = .Wait, limit = int(duration)}
+	n := t.asked
+	t.asked += 1
+	if n < len(t.heard) {
+		if !same_question(t.heard[n]^, q) {
+			fail(t, SOMETHING_ELSE)
+			t.stop = .Over
+			return false
+		}
+		return true
+	}
+	switch {
+	case duration < 0 || duration > MOST_WAIT:
+		fail(t, fmt.aprintf("it waits %d microseconds, and a wait is from 0 to a minute", i64(duration)))
+	case n >= MOST_QUESTIONS:
+		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
+	case len(t.heard) > 0 && t.heard[len(t.heard) - 1].verb != .Wait:
+		fail(t, "it waits after it has asked the database, which would keep a connection for nothing: wait first")
+	}
+	if t.out.fault != "" {
+		t.stop = .Over
+		return false
+	}
+	append(&t.heard, new_clone(q, t.memory))
+	if duration == 0 || t.app.tries {
+		return true
+	}
+	t.until = time.tick_add(time.tick_now(), time.Duration(duration) * time.Microsecond)
+	t.waited = false
+	wake_up_later(t)
+	if t.blocks {
+		for !t.waited {
+			nbio.tick()
+		}
+		return true
+	}
+	t.stop = .Waits
+	return false
+}
+
+// wake_up_later starts the handler again when its time has passed. The timer of the system may fire a little
+// early, so it looks at the clock itself, and waits for the rest.
+@(private = "file")
+wake_up_later :: proc(t: ^Turn) {
+	nbio.timeout_poly(time.tick_diff(time.tick_now(), t.until), t, proc(_: ^nbio.Operation, t: ^Turn) {
+		if time.tick_diff(time.tick_now(), t.until) > 0 {
+			wake_up_later(t)
+		} else if t.blocks {
+			t.waited = true // its thread is inside let_time_pass, and looks here
+		} else {
+			context.allocator, context.temp_allocator = t.memory, t.memory
+			run_handler(t) // from its first line, with one answer more
+		}
+	})
+}
+
 // about names a query where somebody can find it.
 @(private)
 about :: proc(query: ^Query) -> string {
@@ -736,7 +808,7 @@ perform :: proc(t: ^Turn) {
 		}
 		at := uintptr(caps) + grant.at
 		switch {
-		case grant.is_sql:
+		case grant.is_sql || grant.waits:
 			(^^Turn)(at)^ = t
 		case grant.table == nil:
 			(^Time)(at)^ = t.now

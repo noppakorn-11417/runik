@@ -103,6 +103,10 @@ model Detailed is Failure<409, "detailed"> { //! a failure has a message and not
 model BadName { //! Bad Name cannot be the name of a table
   id: Id;
 }
+@table("wait")
+model Waiting { //! wait cannot be the name of a table
+  id: Id;
+}
 @table("things")
 model Again { //! two models are stored in the table things
   id: Id;

@@ -72,5 +72,11 @@ extern dec unique(target: ModelProperty, failure?: Model);
  */
 extern dec page(target: Operation, file: valueof string);
 
+/**
+ * The operation may let time pass, with `runik.wait(&caps.wait, 250 * runik.MILLISECOND)`: at most a minute, and
+ * before it asks the database. Nobody waits on a thread meanwhile.
+ */
+extern dec waits(target: Operation);
+
 /** What to ask another service, or a job of our own, once the operation has succeeded. Not supported yet. */
 extern dec calls(target: Operation, ...operations: Operation[]);

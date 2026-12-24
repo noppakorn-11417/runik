@@ -143,9 +143,11 @@ Everything_Count_Lines_Request :: struct {
 }
 
 // GET /ping
+// Answers after a millisecond.
 Admin_Ping :: #type proc(caps: ^Admin_Ping_Caps) -> Empty
 Admin_Ping_Caps :: struct {
-	now: runik.Time,
+	now:  runik.Time,
+	wait: runik.Wait,
 }
 
 // POST /orders

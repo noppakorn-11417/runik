@@ -60,7 +60,7 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits",
   ],
   Model: [...DOCS, "@table", "@index"],
   Enum: DOCS,
@@ -93,6 +93,7 @@ export function readContract(program, lib) {
   const indexes = program.stateMap(lib.stateKeys.indexes);
   const uniques = program.stateMap(lib.stateKeys.uniques);
   const pages = program.stateMap(lib.stateKeys.pages);
+  const waits = program.stateSet(lib.stateKeys.waits);
   const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
@@ -319,7 +320,7 @@ export function readContract(program, lib) {
       continue;
     }
     // now and sql are fields of the caps of an operation, next to its tables.
-    if (!isPlain(table) || KEYWORDS.has(table) || table === "now" || table === "sql") refuse(type, `${table} cannot be the name of a table`);
+    if (!isPlain(table) || KEYWORDS.has(table) || ["now", "sql", "wait"].includes(table)) refuse(type, `${table} cannot be the name of a table`);
     if ([...tables.values()].includes(table)) contradict(type, `two models are stored in the table ${table}`);
     const id = type.properties.get("id");
     if (!id || id.optional || !isId(id.type)) {
@@ -426,6 +427,7 @@ export function readContract(program, lib) {
       caps,
       input: readInput(http),
       page,
+      waits: waits.has(op),
       ...answers,
     };
   }

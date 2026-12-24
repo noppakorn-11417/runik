@@ -72,6 +72,12 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 	return rows_of(Row, answer if goes_on else nil)
 }
 
+// ask_to_wait is how runik.wait reaches the turn of a handler in this program.
+@(private)
+ask_to_wait :: proc(w: ^Wait, duration: Time) {
+	let_time_pass(w._turn, duration)
+}
+
 // ask_sql is how query, query_one and execute reach the adapter from a handler in this program. The values
 // are copied, because the question may have to wait for its answer.
 @(private)

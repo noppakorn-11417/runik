@@ -43,6 +43,11 @@ Sql :: struct($Allowed: Rights, $Error: typeid) {
 	_sql_allowed: [0][transmute(u8)Allowed]byte,
 }
 
+// Wait is how an operation with @waits lets time pass. Without it, runik.wait does not compile.
+Wait :: struct {
+	_turn: ^Turn,
+}
+
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
@@ -146,6 +151,7 @@ Route :: struct {
 	writes:   bool, // it may change rows
 	stores:   bool, // it has a table, so it needs the database
 	sql:      Rights, // of its SQL, empty when it has none
+	waits:    bool, // its handler may let time pass
 	strained: bool, // somebody was told that it comes close to a limit
 	loc:      runtime.Source_Code_Location,
 }
@@ -162,6 +168,7 @@ Grant :: struct {
 	table:  ^Table, // nil for the time and for SQL
 	rights: Rights,
 	is_sql: bool,
+	waits:  bool,
 }
 
 @(private)

@@ -33,6 +33,7 @@ Verb :: enum {
 	Describe,
 	Log,
 	Seed,
+	Wait, // for Question.limit microseconds. The turn lets time pass, and no adapter hears of it
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,

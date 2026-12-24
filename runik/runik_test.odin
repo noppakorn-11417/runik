@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // These tests need no database: an app without tables shows what happens to a request, and what a table
 // does is for runik/suite, which every adapter has to pass.
@@ -162,6 +163,16 @@ size_up :: proc(caps: ^None, input: Sized) -> Tag {
 }
 
 @(private = "file")
+Waits :: struct {now: Time, wait: Wait}
+@(private = "file")
+Pause :: struct {us: i64}
+@(private = "file")
+pause :: proc(caps: ^Waits, input: Pause) -> Far_Away {
+	wait(&caps.wait, Time(input.us))
+	return {at = caps.now}
+}
+
+@(private = "file")
 test_contract :: proc(app: ^App) {
 	route(app, "POST /items", type_of(add_item), add_item)
 	route(app, "GET /items/:id", type_of(get_item), get_item)
@@ -183,6 +194,7 @@ test_contract :: proc(app: ^App) {
 	route(app, "GET /when", type_of(when_now), when_now)
 	route(app, "GET /divide", type_of(divide), divide)
 	route(app, "POST /echo", type_of(echo), echo)
+	route(app, "GET /pause/:us", type_of(pause), pause)
 }
 
 @(private = "file")
@@ -1109,4 +1121,37 @@ a_failure_names_its_request :: proc(t: ^testing.T) {
 	name, _, number := strings.partition(id, "-")
 	testing.expectf(t, strings.has_prefix(failed, "HTTP/1.1 500") && len(name) == 3 && number != "" && strings.trim_left(number, "0123456789") == "", "%s", failed)
 	testing.expectf(t, strings.has_prefix(fine, "HTTP/1.1 200") && !strings.contains(fine, "X-Request-Id"), "%s", fine)
+}
+
+// A handler that waits answers when the whole time has passed, and not before. The time of its turn stays what
+// it was. A story does not wait.
+@(test)
+a_wait_lets_time_pass :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+	for us in ([]i64{0, 1, 999, 20_000}) {
+		since := time.tick_now()
+		out, _ := call(&app, "GET", fmt.tprintf("/pause/%d", us), "")
+		took := time.tick_since(since)
+		testing.expect_value(t, out.status, 200)
+		testing.expectf(t, took >= time.Duration(us) * time.Microsecond, "a wait of %d µs answered after %v", us, took)
+		value, problem := from_json(out.response, type_info_of(Far_Away))
+		testing.expect_value(t, problem, "")
+		testing.expect_value(t, (^Far_Away)(value).at, out.now)
+	}
+	for us in ([]i64{-1, 60_000_001}) {
+		out, _ := call(&app, "GET", fmt.tprintf("/pause/%d", us), "")
+		testing.expect_value(t, out.status, 500)
+		testing.expectf(t, strings.contains(out.fault, "a wait is from 0 to a minute"), "%s", out.fault)
+	}
+
+	trying: App
+	testing.expect_value(t, open_to_try(&trying, test_contract, nil), "")
+	defer close(&trying)
+	since := time.tick_now()
+	story := "2026-12-23T09:00:00Z\t-\tGET /pause/:us\t{\"us\":60000000}\t200\t{\"ratio\":0,\"at\":\"2026-12-23T09:00:00.000Z\"}\t-"
+	testing.expect_value(t, replay(&trying, "story", story), 0)
+	testing.expectf(t, time.tick_since(since) < 10 * time.Second, "a story waited %v", time.tick_since(since))
 }

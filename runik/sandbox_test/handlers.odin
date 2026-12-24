@@ -80,6 +80,18 @@ Throws :: struct {
 	after:  int,
 }
 
+Pause :: #type proc(caps: ^Pause_Caps, input: Pause_Request) -> Thing
+Pause_Caps :: struct {
+	now:    runik.Time,
+	wait:   runik.Wait,
+	things: runik.Cap(Thing, runik.Id, {.Create}, runik.No_Failure),
+}
+Pause_Request :: struct {
+	us:    i64,
+	late:  bool, // it waits after it wrote a row
+	says:  bool, // it writes a line before and after
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "things", Thing)
 	runik.route(app, "GET /things", List, list)
@@ -87,6 +99,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /words", Use_Words, use_words)
 	runik.route(app, "POST /sql", Echo_Sql, echo_sql)
 	runik.route(app, "POST /throw", Throw, throw)
+	runik.route(app, "POST /pause", Pause, pause)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 
@@ -247,4 +260,19 @@ throw :: proc(caps: ^Throw_Caps) -> (throws: Throws) {
 	throws.after = rand.int_max(max(int))
 	log.warnf("%d is done", throws.before)
 	return
+}
+
+// pause lets time pass.
+pause :: proc(caps: ^Pause_Caps, input: Pause_Request) -> Thing {
+	if input.says {
+		log.infof("waits %d", input.us)
+	}
+	if input.late {
+		runik.create(&caps.things, Thing{name = "before the wait"})
+	}
+	runik.wait(&caps.wait, runik.Time(input.us))
+	if input.says {
+		log.infof("waited %d", input.us)
+	}
+	return {name = fmt.aprint(caps.now)}
 }

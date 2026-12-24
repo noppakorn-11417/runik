@@ -174,7 +174,9 @@ op echo(@body data: bytes): bytes;
 op countLines(@body @maxItems(20) lines: OrderLine[]): Sum;
 
 namespace Admin {
+  /** Answers after a millisecond. */
   @route("/ping")
   @get
+  @waits
   op ping(): Empty;
 }
