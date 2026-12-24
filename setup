@@ -2,13 +2,12 @@
 # Builds the pinned Odin compiler into .odin/ and puts what the sandbox needs next to it.
 # Needs git, curl, clang, and LLVM 17 to 22 with lld (macOS: brew install llvm@22 lld@22).
 #
-# The pin is a commit because core:http/server is not in release dev-2026-12:
-# it was merged on 2026-12-05, and two changes of ours to it and to the timers of
-# core:nbio on 2026-12-23. Nightly downloads are deleted after about a week.
+# The pin is release dev-2026-12a, the first one that has core:http/server. It is written as its commit, because a
+# tag can move.
 set -eu
 cd "$(dirname "$0")"
 
-commit=ea0695c9ff2527c45c6af75b998a7c020b777969
+commit=0cb00f88951f916d16aa08739f4550b7a975e555
 # Every twelfth version of wasmtime gets security fixes for two years, the others for two months.
 # So stay on 48 until 60, and move to a new 48.0.x when there is one.
 wasmtime=48.0.12

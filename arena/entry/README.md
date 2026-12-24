@@ -22,7 +22,7 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## Where it is not the documented way
 
-- **Mode `tuned`:** the compiler is a commit of the main branch of Odin. `core:http/server` was merged on 5 December 2026 and is in no release yet. Nothing is patched, and every setting is the default. It becomes `standard` with the first release that has it.
+- **Mode `tuned`:** the framework has no release yet, so the image pins a commit of its main branch. Odin is release dev-2026-12a. Nothing is patched, and every setting is the default. The entry becomes `standard` with the first release of the framework.
 - **When the database cannot be reached** it answers 503 and not the empty list. The framework does this for every operation, because a client could take the empty list for the truth.
 - **It makes roles in the database.** Each operation runs with a role that may do what the contract says and no more. The two tables are only read, and not changed in any way.
 
