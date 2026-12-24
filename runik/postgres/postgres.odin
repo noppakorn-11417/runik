@@ -522,13 +522,16 @@ name_of :: proc(query: ^runik.Query) -> string {
 may_ask :: proc(store: ^Store, route: ^runik.Route, query: ^runik.Query) -> (said: string, lost: bool) {
 	role := store.roles[route.number].name
 	key := [2]u64{role_key(role), query.key}
-	{
+	if !store.tries {
+		// What a live app read when it opened does not change any more, so nobody waits for anybody here.
+		known: bool
+		if said, known = store.read[key]; !known {
+			return "it was not read when the app opened", false
+		}
+	} else {
 		sync.guard(&store.reading)
 		known: bool
 		if said, known = store.read[key]; !known {
-			if store.owner.conn == nil {
-				return "it was not read when the app opened", false
-			}
 			about, problem := read_query(&store.owner, role, OPERATION, name_of(query), query.text, types_of(store, query))
 			if problem != "" {
 				return problem, true
