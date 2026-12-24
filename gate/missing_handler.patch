@@ -5,9 +5,9 @@ shows: this handler is missing: notes_delete :: proc(caps: ^Notes_Delete_Caps, i
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -49,7 +49,3 @@
+@@ -41,7 +41,3 @@
  	hetianxia.update(&caps.notes, note)
- 	return note, nil
+ 	return
  }
 -
 -notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request) {

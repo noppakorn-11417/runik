@@ -25,7 +25,10 @@ model Failure<Status extends int32, Code extends string> {
   message: string;
 }
 
-/** Rows of this model are stored in the table with this name. It needs a field `id: Id`. */
+/**
+ * Rows of this model are stored in the table with this name. It needs a field `id: Id`, and everything
+ * else that holds such an id says whose it is, as in `after?: Note.id`.
+ */
 extern dec table(target: Model, name: valueof string);
 
 /** The operation may read rows of these tables. */

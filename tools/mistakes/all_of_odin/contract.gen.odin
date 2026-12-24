@@ -10,8 +10,10 @@ Kind :: enum {
 	bread,
 }
 
+Item_Id :: distinct hetianxia.Id
+
 Item :: struct {
-	id:    hetianxia.Id,
+	id:    Item_Id,
 	kind:  Kind,
 	name:  string,
 	count: i32,
@@ -26,15 +28,15 @@ Closed :: distinct hetianxia.Failure(409)
 Items :: #type proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error)
 Items_Caps :: struct {
 	now:   hetianxia.Time,
-	items: hetianxia.Cap(Item, {.Read, .Create, .Update, .Delete}),
+	items: hetianxia.Cap(Item, Item_Id, {.Read, .Create, .Update, .Delete}, Items_Error),
 }
 Items_Request :: struct {
-	id:    hetianxia.Id,
+	id:    Item_Id,
 	kind:  Maybe(Kind),
 	names: []string,
 	limit: Maybe(i32),
 	open:  Maybe(bool),
-	after: Maybe(hetianxia.Id),
+	after: Maybe(Item_Id),
 }
 Items_Error :: union {
 	Not_Found,
@@ -61,6 +63,28 @@ Numbers_Answer :: struct {
 	text:   string,
 }
 
+Merge :: #type proc(caps: ^Merge_Caps, input: Merge_Request) -> (Merge_Answer, Merge_Error)
+Merge_Caps :: struct {
+	now:   hetianxia.Time,
+	items: hetianxia.Cap(Item, Item_Id, {.Read}, Merge_Error),
+}
+Merge_Request :: struct {
+	id:     Item_Id,
+	others: []Item_Id,
+	notes:  []string,
+	names:  []string,
+}
+Merge_Answer :: struct {
+	name:  string,
+	sums:  []int,
+	notes: int,
+	words: int,
+}
+Merge_Error :: union {
+	Not_Found,
+	Closed,
+}
+
 Sum :: #type proc(caps: ^Sum_Caps, input: Sum_Request) -> Sum_Answer
 Sum_Caps :: struct {
 	now: hetianxia.Time,
@@ -76,6 +100,7 @@ contract :: proc(app: ^hetianxia.App) {
 	hetianxia.table(app, "items", Item)
 	hetianxia.route(app, "POST /items", Items, items)
 	hetianxia.route(app, "POST /numbers", Numbers, numbers)
+	hetianxia.route(app, "POST /merge", Merge, merge)
 	hetianxia.route(app, "GET /sum/:count", Sum, sum)
 }
 

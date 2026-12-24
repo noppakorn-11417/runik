@@ -3,6 +3,14 @@ package everything
 
 import "../../../hetianxia"
 
+Order_Id :: distinct hetianxia.Id
+Customer_Id :: distinct hetianxia.Id
+
+// An amount in satang, so that it is never a fraction.
+Money :: distinct i64
+
+Post_Code :: distinct string
+
 // Where an order is.
 Order_State :: enum {
 	paying,
@@ -18,19 +26,22 @@ Order_Line :: struct {
 }
 
 Order :: struct {
-	id:        hetianxia.Id,
+	id:        Order_Id,
 	state:     Order_State,
 	// When it was placed.
 	// The client does not choose this.
 	placed_at: hetianxia.Time `json:"placedAt"`,
 	paid_at:   Maybe(hetianxia.Time) `json:"paidAt"`,
 	lines:     []Order_Line `rule:"min=1 max=20"`,
-	post_code: string `json:"postCode"`,
+	total:     Money `rule:"min=0"`,
+	customer:  Maybe(Customer_Id),
+	related:   []Order_Id,
+	post_code: Post_Code `json:"postCode"`,
 	in_:       bool `json:"in"`,
 }
 
 Customer :: struct {
-	id:   hetianxia.Id,
+	id:   Customer_Id,
 	name: string,
 }
 
@@ -48,7 +59,25 @@ Numbers :: struct {
 
 New_Order :: struct {
 	lines:     []Order_Line `rule:"min=1 max=20"`,
-	post_code: Maybe(string) `json:"postCode" rule:"max=10"`,
+	post_code: Post_Code `json:"postCode" rule:"max=10" default:"10110"`,
+	customer:  Maybe(Customer_Id),
+}
+
+// An order with the name of its customer next to it.
+Named_Order :: struct {
+	id:        Order_Id,
+	state:     Order_State,
+	// When it was placed.
+	// The client does not choose this.
+	placed_at: hetianxia.Time `json:"placedAt"`,
+	paid_at:   Maybe(hetianxia.Time) `json:"paidAt"`,
+	lines:     []Order_Line `rule:"min=1 max=20"`,
+	total:     Money `rule:"min=0"`,
+	customer:  Maybe(Customer_Id),
+	related:   []Order_Id,
+	post_code: Post_Code `json:"postCode"`,
+	in_:       bool `json:"in"`,
+	name:      string,
 }
 
 Empty :: struct {}
@@ -89,12 +118,13 @@ Admin_Ping_Caps :: struct {
 Orders_Create :: #type proc(caps: ^Orders_Create_Caps, input: Orders_Create_Request) -> Order
 Orders_Create_Caps :: struct {
 	now:       hetianxia.Time,
-	orders:    hetianxia.Cap(Order, {.Create}),
-	customers: hetianxia.Cap(Customer, {.Read}),
+	orders:    hetianxia.Cap(Order, Order_Id, {.Create}, hetianxia.No_Failure),
+	customers: hetianxia.Cap(Customer, Customer_Id, {.Read}, hetianxia.No_Failure),
 }
 Orders_Create_Request :: struct {
 	lines:     []Order_Line `rule:"min=1 max=20"`,
-	post_code: Maybe(string) `json:"postCode" rule:"max=10"`,
+	post_code: Post_Code `json:"postCode" rule:"max=10" default:"10110"`,
+	customer:  Maybe(Customer_Id),
 }
 
 // GET /orders
@@ -102,22 +132,36 @@ Orders_Create_Request :: struct {
 Orders_List :: #type proc(caps: ^Orders_List_Caps, input: Orders_List_Request) -> []Order
 Orders_List_Caps :: struct {
 	now:    hetianxia.Time,
-	orders: hetianxia.Cap(Order, {.Read}),
+	orders: hetianxia.Cap(Order, Order_Id, {.Read}, hetianxia.No_Failure),
 }
 Orders_List_Request :: struct {
-	state:        Maybe(Order_State),
+	state:        Order_State `default:"paying"`,
 	placed_after: Maybe(hetianxia.Time) `json:"placedAfter"`,
-	limit:        Maybe(i32) `rule:"min=1 max=100"`,
+	limit:        i32 `rule:"min=1 max=100" default:"50"`,
+	discount:     f64 `rule:"min=-1" default:"-0.5"`,
+	q:            string `rule:"max=20" default:"ไข่ 1"`,
 }
+
+// GET /orders/:id
+Orders_Read :: #type proc(caps: ^Orders_Read_Caps, input: Orders_Read_Request) -> (Named_Order, Orders_Read_Error)
+Orders_Read_Caps :: struct {
+	now:       hetianxia.Time,
+	orders:    hetianxia.Cap(Order, Order_Id, {.Read}, Orders_Read_Error),
+	customers: hetianxia.Cap(Customer, Customer_Id, {.Read}, Orders_Read_Error),
+}
+Orders_Read_Request :: struct {
+	id: Order_Id,
+}
+Orders_Read_Error :: union {Not_Found}
 
 // PUT /orders/:id/lines/:lineNumber
 Orders_Set_Line :: #type proc(caps: ^Orders_Set_Line_Caps, input: Orders_Set_Line_Request) -> (Order, Orders_Set_Line_Error)
 Orders_Set_Line_Caps :: struct {
 	now:    hetianxia.Time,
-	orders: hetianxia.Cap(Order, {.Read, .Update}),
+	orders: hetianxia.Cap(Order, Order_Id, {.Read, .Update}, Orders_Set_Line_Error),
 }
 Orders_Set_Line_Request :: struct {
-	id:          hetianxia.Id,
+	id:          Order_Id,
 	line_number: i32 `json:"lineNumber" rule:"min=1"`,
 	item:        string `rule:"min=1"`,
 	count:       i32 `rule:"min=1 max=99"`,
@@ -129,10 +173,10 @@ Orders_Set_Line_Error :: union {Not_Found, Already_Paid}
 Orders_Pay :: #type proc(caps: ^Orders_Pay_Caps, input: Orders_Pay_Request) -> Orders_Pay_Error
 Orders_Pay_Caps :: struct {
 	now:    hetianxia.Time,
-	orders: hetianxia.Cap(Order, {.Read, .Update}),
+	orders: hetianxia.Cap(Order, Order_Id, {.Read, .Update}, Orders_Pay_Error),
 }
 Orders_Pay_Request :: struct {
-	id: hetianxia.Id,
+	id: Order_Id,
 }
 Orders_Pay_Error :: union {Not_Found, Already_Paid}
 
@@ -140,12 +184,12 @@ Orders_Pay_Error :: union {Not_Found, Already_Paid}
 Orders_Remove :: #type proc(caps: ^Orders_Remove_Caps, input: Orders_Remove_Request)
 Orders_Remove_Caps :: struct {
 	now:       hetianxia.Time,
-	orders:    hetianxia.Cap(Order, {.Delete}),
-	customers: hetianxia.Cap(Customer, {.Delete}),
+	orders:    hetianxia.Cap(Order, Order_Id, {.Read, .Delete}, hetianxia.No_Failure),
+	customers: hetianxia.Cap(Customer, Customer_Id, {.Delete}, hetianxia.No_Failure),
 }
 Orders_Remove_Request :: struct {
-	id:            hetianxia.Id,
-	with_customer: Maybe(bool) `json:"with-customer"`,
+	id:            Order_Id,
+	with_customer: bool `json:"with-customer" default:"false"`,
 }
 
 contract :: proc(app: ^hetianxia.App) {
@@ -155,6 +199,7 @@ contract :: proc(app: ^hetianxia.App) {
 	hetianxia.route(app, "GET /ping", Admin_Ping, admin_ping)
 	hetianxia.route(app, "POST /orders", Orders_Create, orders_create)
 	hetianxia.route(app, "GET /orders", Orders_List, orders_list)
+	hetianxia.route(app, "GET /orders/:id", Orders_Read, orders_read)
 	hetianxia.route(app, "PUT /orders/:id/lines/:lineNumber", Orders_Set_Line, orders_set_line)
 	hetianxia.route(app, "POST /orders/:id/pay", Orders_Pay, orders_pay)
 	hetianxia.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)

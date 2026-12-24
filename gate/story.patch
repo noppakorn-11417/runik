@@ -5,14 +5,14 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -45,7 +45,7 @@
+@@ -37,7 +37,7 @@
  			return {}, Title_Taken{"another note has this title"}
  		}
  	}
 -	note.title = input.title
 +	note = Note{id = note.id, title = input.title}
  	hetianxia.update(&caps.notes, note)
- 	return note, nil
+ 	return
  }
 --- a/notes/stories/rename.tsv
 +++ b/notes/stories/rename.tsv

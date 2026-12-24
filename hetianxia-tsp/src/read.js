@@ -65,6 +65,7 @@ const KNOWN = {
   Model: [...DOCS, "@table"],
   Enum: DOCS,
   EnumMember: DOCS,
+  Scalar: DOCS,
   ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems"],
 };
 const LATER = { "@owner": "phase 2", "@unique": "phase 2", "@calls": "phase 2", "@useAuth": "phase 2", "@secret": "phase 2" };
@@ -104,22 +105,42 @@ export function readContract(program, lib) {
     for (const { definition, decorator, node } of type.decorators ?? []) {
       const name = definition?.name ?? `@${decorator.name.replace(/^\$/, "")}`;
       if (KNOWN[type.kind]?.includes(name)) continue;
-      refuse(node ?? type, LATER[name] ? `${name} comes with ${LATER[name]} of the plan` : `the framework cannot do ${name}`);
+      if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
+      else refuse(node ?? type, LATER[name] ? `${name} comes with ${LATER[name]} of the plan` : `the framework cannot do ${name}`);
     }
   };
 
   const isFailure = (type) =>
     type.kind === "Model" && isTemplateInstance(type) && type.name === "Failure" && type.namespace?.name === "Hetianxia";
 
+  const isId = (type) => type.kind === "Scalar" && type.name === "Id" && type.namespace?.name === "Hetianxia";
+
+  // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
+  const idOf = (property) => {
+    for (let at = property; at; at = at.sourceProperty) {
+      if (at.name === "id" && at.model && tableNames.has(at.model) && models.has(at.model)) return `${models.get(at.model)}_Id`;
+    }
+    return undefined;
+  };
+
   // The Odin type of a field, a response or an element. After a mistake it goes on as if it were an int.
   const odinType = (type, target) => {
     switch (type.kind) {
+      case "ModelProperty": // as in `after: Note.id`
+        if (idOf(type)) return idOf(type);
+        refuse(target, `only the id of a table can be named like this, as in Note.id: write the type of ${type.name} itself`);
+        return "int";
       case "Scalar":
-        if (type.namespace?.name === "Hetianxia" && type.name === "Id") return "hetianxia.Id";
+        if (isId(type)) {
+          if (target.kind === "ModelProperty" && idOf(target)) return idOf(target);
+          contradict(target, "say whose id this is, as in Note.id");
+          return "int";
+        }
         if (type.namespace?.name === "TypeSpec" && SCALARS[type.name]) return SCALARS[type.name];
+        if (scalars.has(type)) return scalars.get(type);
         refuse(target, INSTEAD[type.name] && type.namespace?.name === "TypeSpec"
           ? `the framework has no ${type.name}: use ${INSTEAD[type.name]}`
-          : `the framework has no scalars of its own yet: use a scalar of TypeSpec instead of ${type.name}`);
+          : `the framework cannot hold ${type.name}, which is not declared in the service`);
         return "int";
       case "Enum":
         if (enums.has(type)) return enums.get(type);
@@ -169,27 +190,49 @@ export function readContract(program, lib) {
     ].join(" ");
   };
 
-  const readField = (property, wire = property.name) => {
+  // A default is written the way it would stand in a URL, which the framework can read already.
+  const readDefault = (property) => {
+    const { valueKind, value } = property.defaultValue;
+    let text;
+    switch (valueKind) {
+      case "StringValue": text = value; break;
+      case "BooleanValue": text = String(value); break;
+      case "NumericValue": text = value.toString(); break;
+      case "EnumValue": text = value.name; break;
+    }
+    // It ends up in the tag of a field, where Odin does not take anything apart.
+    if (text === undefined || text.includes("`") || JSON.stringify(text) !== `"${text}"`) {
+      refuse(property, "a default is a number, true or false, a word of an enum, or a text without quotes, \\ and line breaks");
+      return "";
+    }
+    const size = valueKind === "StringValue" ? [...value].length : valueKind === "NumericValue" ? value.asNumber() : undefined;
+    const least = getMinLengthAsNumeric(program, property) ?? getMinValueAsNumeric(program, property);
+    const most = getMaxLengthAsNumeric(program, property) ?? getMaxValueAsNumeric(program, property);
+    if (size < least?.asNumber() || size > most?.asNumber()) contradict(property, `the default ${JSON.stringify(text)} breaks the limits of ${property.name}`);
+    return text;
+  };
+
+  const readField = (property, { wire = property.name, isInput = false } = {}) => {
     checkDecorators(property);
     let name = snake(property.name);
     if (KEYWORDS.has(name)) name += "_";
     if (!isPlain(name)) refuse(property, `${property.name} cannot be the name of a field: use letters and digits`);
-    if (property.defaultValue !== undefined) {
-      refuse(property, "the framework does not fill in defaults: make the field optional and choose the value in the handler");
-    }
+    const hasDefault = property.defaultValue !== undefined;
+    if (hasDefault && !isInput) refuse(property, "only what a client sends can have a default");
     const type = odinType(property.type, property);
     if (getMinValueForScalar(program, property) ?? getMaxValueForScalar(program, property)) refuse(property, "the framework cannot limit a time");
     return {
       name,
       wire,
-      type: property.optional ? `Maybe(${type})` : type,
+      type: property.optional && !hasDefault ? `Maybe(${type})` : type,
       rule: rules(property),
+      fallback: hasDefault ? readDefault(property) : undefined,
       docs: docs(property),
     };
   };
 
   const readFields = (model) => {
-    const fields = [...model.properties.values()].map((property) => readField(property));
+    const fields = [...model.properties.values()].map((property) => readField(property, { isInput: bodies.has(model) }));
     const names = new Set();
     for (const [i, property] of [...model.properties.values()].entries()) {
       if (names.has(fields[i].name)) contradict(property, `two fields are called ${fields[i].name} in Odin`);
@@ -199,6 +242,8 @@ export function readContract(program, lib) {
   };
 
   // Names first, because models refer to each other in any order.
+  const bodies = new Set(operations.map(({ parameters }) => parameters.body?.type));
+  const scalars = new Map();
   const enums = new Map();
   const models = new Map();
   const failures = new Map();
@@ -211,15 +256,26 @@ export function readContract(program, lib) {
       if (isTemplateDeclaration(type)) continue;
       if (type.sourceModel && isFailure(type.sourceModel)) failures.set(type, claim(typeName(type.name), type));
       else models.set(type, claim(typeName(type.name), type));
+      if (tableNames.has(type) && models.has(type)) claim(`${models.get(type)}_Id`, type);
     }
     for (const type of space.unions.values()) refuse(type, "the framework has no unions: use an enum for a choice of words");
-    for (const type of space.scalars.values()) refuse(type, "the framework has no scalars of its own yet: use a scalar of TypeSpec");
+    for (const type of space.scalars.values()) scalars.set(type, claim(typeName(type.name), type));
     for (const type of space.interfaces.values()) if (!isTemplateDeclaration(type)) checkDecorators(type);
     for (const child of space.namespaces.values()) visit(child);
   };
   visit(namespace);
 
-  const contract = { package: snake(namespace.name), enums: [], models: [], failures: [], tables: [], operations: [] };
+  const contract = { package: snake(namespace.name), scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
+
+  // A type of its own for a number or a text, so that a price is not a count.
+  for (const [type, name] of scalars) {
+    checkDecorators(type);
+    const base = type.baseScalar;
+    if (!base) refuse(type, `say what ${type.name} is made of, as in: scalar Money extends int64`);
+    else if (isId(base)) contradict(type, "every table has a type for its ids already, as in Note.id");
+    else if (base.name === "utcDateTime") refuse(type, "a time is always a utcDateTime");
+    else contract.scalars.push({ name, docs: docs(type), type: odinType(base, type) });
+  }
 
   for (const [type, name] of enums) {
     checkDecorators(type);
@@ -260,7 +316,7 @@ export function readContract(program, lib) {
     if (!isPlain(table) || KEYWORDS.has(table) || table === "now") refuse(type, `${table} cannot be the name of a table`);
     if ([...tables.values()].includes(table)) contradict(type, `two models are stored in the table ${table}`);
     const id = type.properties.get("id");
-    if (!id || id.optional || id.type.kind !== "Scalar" || id.type.name !== "Id" || id.type.namespace?.name !== "Hetianxia") {
+    if (!id || id.optional || !isId(id.type)) {
       contradict(id ?? type, `the rows of ${table} need a field \`id: Id\``);
     }
     tables.set(type, table);
@@ -323,13 +379,13 @@ export function readContract(program, lib) {
     const fields = [];
     const names = new Map();
     const add = (property, wire, parameter = property) => {
-      const field = readField(property, wire);
+      const field = readField(property, { wire, isInput: true });
       if (names.has(field.name) || [...names.values()].includes(field.wire)) contradict(parameter, `two parts of the input are called ${field.name}`);
       names.set(field.name, field.wire);
       fields.push(field);
     };
     const needsScalar = (property) => {
-      if (property.type.kind !== "Scalar" && property.type.kind !== "Enum") refuse(property, "a part of the URL is one number, text, bool, enum or time");
+      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind)) refuse(property, "a part of the URL is one number, text, bool, enum or time");
     };
 
     for (const property of http.operation.parameters.properties.values()) {
@@ -386,7 +442,7 @@ export function readContract(program, lib) {
       return { data: "", errors };
     }
     // TypeSpec sends a bare value as text/plain, and the framework only sends JSON.
-    if (answers[0].kind === "Scalar" || answers[0].kind === "Enum") refuse(op, "answer with a model or a list: a value on its own has no name and cannot grow");
+    if (["Scalar", "Enum", "ModelProperty"].includes(answers[0].kind)) refuse(op, "answer with a model or a list: a value on its own has no name and cannot grow");
     return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors };
   }
 }

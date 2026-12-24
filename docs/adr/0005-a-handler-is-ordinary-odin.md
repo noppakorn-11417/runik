@@ -1,6 +1,6 @@
 # 5. A handler is ordinary Odin
 
-Accepted on 2026-12-24. Task 4.9 of the plan. Nothing of this is built yet: round 1 waits for ADR 6, which says where words like `read` live. The numbers come from a trial outside this repository. [ADR 6](0006-handlers-can-use-all-of-sql.md) uses the same handlers. Every topic of Odin's own demo and every package of `core` that a web server could use are in [a list of their own](0005-what-of-odin-is-used.md), each with what it is used for, or why not.
+Accepted on 2026-12-24. Task 4.9 of the plan. Round 1 is built. Nothing of round 2 is, and its numbers come from a trial outside this repository. [ADR 6](0006-handlers-can-use-all-of-sql.md) uses the same handlers. Every topic of Odin's own demo and every package of `core` that a web server could use are in [a list of their own](0005-what-of-odin-is-used.md), each with what it is used for, or why not.
 
 ## Why
 
@@ -14,7 +14,7 @@ The framework itself uses a lot of what Odin is good at. What an operation may d
 
 ## Decision
 
-There are two rounds. The first changes what a handler looks like, and is built before ADR 6. The second is inside the framework and the HTTP server.
+There are two rounds. The first changes what a handler looks like. The second is inside the framework and the HTTP server.
 
 Everything has to earn its place: a reviewer reads less, the compiler finds more, or it is measured to be faster.
 
@@ -25,7 +25,7 @@ Everything has to earn its place: a reviewer reads less, the compiler finds more
 | `read` takes the failure, and `or_return` does the rest | Four lines become one |
 | A default stands in the contract: `limit?: int32 = 50` | The handler gets a plain value and has less to get wrong. Clients see it in `openapi.json`, and a change of it shows |
 | Every table has its own type of id | The compiler finds an id of the wrong table |
-| A `switch` over an enum of the contract has to name every value | A new state in the contract stops at every place that forgot it |
+| A `switch` over an enum has to name every value, without `#partial` and without `case:` for the rest | A new state in the contract stops at every place that forgot it |
 | One word asks whether a row is there: `exists`. Its result has to be used | A check that somebody forgot to act on does not compile |
 | A unit can be a type of its own: `scalar Money extends int64;` | Adding a count to a price does not compile |
 | `defer`, `bit_set`, `bit_field`, `#soa`, `#simd`, and `map` for looking things up are allowed | One reason less to write something clumsy |
@@ -94,18 +94,24 @@ Where a missing row is no failure, `note, found := hetianxia.read(&caps.notes, i
 ```odin
 hetianxia.exists(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 ```
- Where a handler has to know that a client left something out, the field has no default and stays a `Maybe`. The stories do not change, not one answer in them.
 
-What the compiler says now, where it said nothing before:
+Where a handler has to know that a client left something out, the field has no default and stays a `Maybe`. Not one line of the stories had to change.
+
+What `./check` says now, where it said nothing before. The compiler finds all three:
 
 ```
-shop/shop.odin(34:33) Error: Cannot assign value 'input.id' of type 'Order_Id' to 'Stock_Id' in a procedure argument
-	hetianxia.exists(&caps.stock, input.id, Not_Found{"no such item"}) or_return
-
-shop/shop.odin(34:2) Unhandled switch case: sent
-
-shop/shop.odin(18:2) Error: 'hetianxia.exists' requires that its results must be handled
+notes/notes.odin:46: the type of this id is Id, and it has to be Note_Id: the id of one table does not fit another
+notes/notes.odin:50: this switch forgets same, letters_only
+notes/notes.odin:34: nobody looks at what hetianxia.exists says: put `or_return` after it, or ask with it in an `if`
 ```
+
+A few things are narrower than they sound, because a promise that the framework cannot keep is worse than none:
+
+- A default is a number, `true` or `false`, a word of an enum, or a text without quotes, backslashes and line breaks. It can only stand where a client sends something, not in a row or an answer.
+- `Id` alone is only for the field `id` of a table. Everywhere else the contract says whose id it is, or `./generate` refuses it.
+- A `scalar` of your own is a number or a text. Its limits stand at each field that uses it.
+- A `map` stays in the procedure that has it. The lint knows no types, so it could not follow one that goes somewhere else.
+- `#simd` is allowed, but there is no use for it yet. A single number only comes out with `core:simd`, which is not in `vocabulary.txt`.
 
 ### Chance
 
@@ -131,15 +137,14 @@ Less, and nothing new to learn: `or_return` is the only word that has not been i
 - whether a state was forgotten
 - whether the result of a check was used
 
-There are fewer places where a handler of `notes` can be wrong, counted as in [ADR 4](0004-stories-are-tried-on-wrong-handlers.md). The plan wants 24 or less:
+There are fewer places where a handler of `notes` can be wrong, as `./check` counts them since [ADR 4](0004-stories-are-tried-on-wrong-handlers.md). A failure that is asked for and then ignored, because `or_return` is missing, is a new kind of mistake and counts as well. The plan wants 24 or less:
 
-| | Places | The stories of today notice |
+| | Places | The stories notice |
 |---|---|---|
-| Today | 28 | 24 |
-| With this | 22 | 18 |
-| With the query of ADR 6 for `notes_list` | 18 | 18 |
+| Before | 28 | 26 |
+| Now | 21 | 19 |
 
-15 of the 22 are in the loop of `notes_list`, which goes through the notes page by page and looks for a word. Odin cannot help there, but SQL can.
+No request can show the two that are left, and `notes/uncaught.txt` says why. 15 of the 21 are in the loop of `notes_list`, which goes through the notes page by page and looks for a word. Odin cannot help there, but SQL can.
 
 ## What the lint still forbids
 
@@ -153,7 +158,8 @@ The sandbox takes care of most harm. What is left has one of three reasons.
 | Global variables, `when`, build tags, `transmute`, `size_of` | The program and the sandbox would do different things |
 | Pointers other than `caps`, `foreign`, attributes, `#no_bounds_check` | Every story also runs natively, and there they can do harm |
 | `context` | What an operation may touch has to stand in `caps`, where a reviewer looks |
-| `#partial switch`, `using` | New: they would hide what the compiler is there to say. The lint of today lets `using x := ...` through |
+| `#partial switch`, `case:` in a switch over an enum, `using` | New: they would hide what the compiler is there to say |
+| A `read` whose row nobody uses, and an answer of `exists` that goes to `_` | New: `exists` says what is meant, and somebody has to act on it |
 
 ## What can go wrong, and what catches it
 
@@ -165,13 +171,13 @@ The sandbox takes care of most harm. What is left has one of three reasons.
 | Somebody outside works out a random number | The seed comes from the machine. A test takes 1,000 numbers of a running app and must not find them again from the time and the request |
 | A random number is used as a password or a token | It cannot be guessed, but it stands in the journal like everything else. Secrets are task 2.7, and `core:crypto` stays out of `vocabulary.txt` |
 | A story passes although the native program and the sandbox differ | `./check` runs both, with the same story. In the trial that is how `matrix` was found |
-| One of the new checks stops working and nobody notices | `./gate/run` gets three more patches: an id of the wrong table, a forgotten state, and a result that nobody used |
+| One of the new checks stops working and nobody notices | `./gate/run` has three more patches: an id that is not one of the table, a forgotten value, and an answer that nobody used. And `tools/lint/refused` has a line for everything that the lint refuses, with what it has to say there |
 
 ## What will be measured
 
 | | Before | After |
 |---|---|---|
-| Places where a handler of `notes` can be wrong | 28 | 22, and 18 after the first step of ADR 6 |
+| Places where a handler of `notes` can be wrong | 28 | 21, measured |
 | Warnings of the HTTP server when it runs out of files, in 1.5 seconds | 0 | 167 |
 | Time from saving a handler to the new answer | stop, build and start again | 0.5 s, at worst 0.6. After a change of the contract 2 to 4 s |
 | Writing one line to the log | – | 1.1 µs |

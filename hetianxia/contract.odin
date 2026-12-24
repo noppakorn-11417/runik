@@ -22,14 +22,18 @@ Right :: enum u8 {
 }
 Rights :: distinct bit_set[Right;u8]
 
-// Cap is what an operation may do with one table. Using a right that is not Allowed does not compile.
-Cap :: struct($Row: typeid, $Allowed: Rights) {
+// Cap is what an operation may do with one table. Key is the type of its ids, and Error has every way the
+// operation can fail. Using a right that is not Allowed does not compile.
+Cap :: struct($Row, $Key: typeid, $Allowed: Rights, $Error: typeid) where intrinsics.type_field_type(Row, "id") == Key {
 	_turn:    ^Turn,
 	_rows:    ^Rows,
 	// These hold no data. They put the parameters where type info shows them.
 	_row:     [0]Row,
 	_allowed: [0][transmute(u8)Allowed]byte,
 }
+
+// No_Failure is the Error of an operation that has no way to fail.
+No_Failure :: union {}
 
 // table ties a row type to the name of its table.
 table :: proc(app: ^App, name: string, $Row: typeid, loc := #caller_location) {

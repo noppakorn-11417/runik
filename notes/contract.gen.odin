@@ -3,8 +3,10 @@ package notes
 
 import "../hetianxia"
 
+Note_Id :: distinct hetianxia.Id
+
 Note :: struct {
-	id:    hetianxia.Id,
+	id:    Note_Id,
 	title: string,
 	body:  string,
 }
@@ -13,27 +15,27 @@ Not_Found :: distinct hetianxia.Failure(404)
 Title_Taken :: distinct hetianxia.Failure(409)
 
 // GET /notes
-// Notes whose title contains q, or all of them, in the order they were made.
-// `limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.
+// Notes whose title contains q, in the order they were made.
+// `limit` is the size of a page. `after` is the last note of the page before.
 Notes_List :: #type proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note
 Notes_List_Caps :: struct {
 	now:   hetianxia.Time,
-	notes: hetianxia.Cap(Note, {.Read}),
+	notes: hetianxia.Cap(Note, Note_Id, {.Read}, hetianxia.No_Failure),
 }
 Notes_List_Request :: struct {
-	q:     Maybe(string),
-	after: Maybe(hetianxia.Id),
-	limit: Maybe(i32) `rule:"min=1 max=100"`,
+	q:     string `default:""`,
+	after: Maybe(Note_Id),
+	limit: i32 `rule:"min=1 max=100" default:"50"`,
 }
 
 // GET /notes/:id
 Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
 Notes_Read_Caps :: struct {
 	now:   hetianxia.Time,
-	notes: hetianxia.Cap(Note, {.Read}),
+	notes: hetianxia.Cap(Note, Note_Id, {.Read}, Notes_Read_Error),
 }
 Notes_Read_Request :: struct {
-	id: hetianxia.Id,
+	id: Note_Id,
 }
 Notes_Read_Error :: union {Not_Found}
 
@@ -41,11 +43,11 @@ Notes_Read_Error :: union {Not_Found}
 Notes_Create :: #type proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note
 Notes_Create_Caps :: struct {
 	now:   hetianxia.Time,
-	notes: hetianxia.Cap(Note, {.Create}),
+	notes: hetianxia.Cap(Note, Note_Id, {.Create}, hetianxia.No_Failure),
 }
 Notes_Create_Request :: struct {
 	title: string `rule:"min=1 max=80"`,
-	body:  Maybe(string),
+	body:  string `default:""`,
 }
 
 // PATCH /notes/:id
@@ -53,10 +55,10 @@ Notes_Create_Request :: struct {
 Notes_Rename :: #type proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error)
 Notes_Rename_Caps :: struct {
 	now:   hetianxia.Time,
-	notes: hetianxia.Cap(Note, {.Read, .Update}),
+	notes: hetianxia.Cap(Note, Note_Id, {.Read, .Update}, Notes_Rename_Error),
 }
 Notes_Rename_Request :: struct {
-	id:    hetianxia.Id,
+	id:    Note_Id,
 	title: string `rule:"min=1 max=80"`,
 }
 Notes_Rename_Error :: union {Not_Found, Title_Taken}
@@ -66,10 +68,10 @@ Notes_Rename_Error :: union {Not_Found, Title_Taken}
 Notes_Delete :: #type proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request)
 Notes_Delete_Caps :: struct {
 	now:   hetianxia.Time,
-	notes: hetianxia.Cap(Note, {.Delete}),
+	notes: hetianxia.Cap(Note, Note_Id, {.Delete}, hetianxia.No_Failure),
 }
 Notes_Delete_Request :: struct {
-	id: hetianxia.Id,
+	id: Note_Id,
 }
 
 contract :: proc(app: ^hetianxia.App) {

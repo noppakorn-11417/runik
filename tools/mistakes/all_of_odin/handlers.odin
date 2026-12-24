@@ -137,6 +137,75 @@ numbers :: proc(caps: ^Numbers_Caps, input: Numbers_Request) -> (answer: Numbers
 	return
 }
 
+Trait :: enum {
+	open,
+	milky,
+}
+
+Tally :: bit_field u32 {
+	notes: int | 16,
+	words: int | 16,
+}
+
+traits_of :: proc(item: Item) -> (traits: bit_set[Trait]) {
+	if item.open {
+		traits += {.open}
+	}
+	if item.kind == .milk {
+		traits += {.milky}
+	}
+	return
+}
+
+is_small :: proc(count: int) -> bool {
+	return count < 10
+}
+
+// parts_of reads a note such as "tea=3".
+parts_of :: proc(text: string) -> (name: string, count: int, ok: bool) {
+	parts := strings.split(text, "=")
+	if len(parts) != 2 {
+		return
+	}
+	count = strconv.parse_int(parts[1]) or_return
+	is_small(count) or_return
+	return parts[0], count, true
+}
+
+word_in :: proc(text: string) -> (word: Word, ok: bool) {
+	word.text, word.count = parts_of(text) or_return
+	return word, true
+}
+
+merge :: proc(caps: ^Merge_Caps, input: Merge_Request) -> (answer: Merge_Answer, err: Merge_Error) {
+	item := hetianxia.read(&caps.items, input.id, Not_Found{"no such item"}) or_return
+	if traits := traits_of(item); .milky in traits && .open not_in traits {
+		return {}, Closed{"the milk is gone"}
+	}
+	for id in input.others {
+		hetianxia.exists(&caps.items, id, Not_Found{"no such item next to it"}) or_return
+	}
+	answer.name = "" if hetianxia.exists(&caps.items, item.id + 1) else item.name
+
+	tally: Tally
+	words: #soa[dynamic]Word
+	for text in input.notes {
+		defer tally.notes += 1
+		append(&words, word_in(text) or_continue)
+	}
+	tally.words = len(words)
+	counts: map[string]int
+	for word in words {
+		counts[word.text] += word.count
+	}
+	sums := make([]int, len(input.names))
+	for name, i in input.names {
+		sums[i] = counts[name] if name in counts else -1
+	}
+	answer.sums, answer.notes, answer.words = sums, tally.notes, tally.words
+	return
+}
+
 // In a loop like this the copy with the mistakes in it takes many times the work, and more than a request may
 // do. A mistake that changes nothing must not be stopped for that.
 sum :: proc(caps: ^Sum_Caps, input: Sum_Request) -> (answer: Sum_Answer) {

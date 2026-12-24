@@ -35,7 +35,7 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 	}
 	if fields, is_struct := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct); is_struct {
 		for i in 0 ..< fields.field_count {
-			if fields.names[i] == "id" && fields.types[i].id == Id {
+			if fields.names[i] == "id" && is_id(fields.types[i]) {
 				rows := new(Rows)
 				rows^ = {
 					name  = name,
@@ -49,6 +49,13 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 		}
 	}
 	complain(app, loc, "table %s: its row type needs a field `id: hetianxia.Id`", name)
+}
+
+// is_id takes the Id of the framework, and the Note_Id that a contract makes of it.
+@(private = "file")
+is_id :: proc(type: ^runtime.Type_Info) -> bool {
+	named, is_named := type.variant.(^runtime.Type_Info_Named)
+	return is_named && named.base.id == i64 && (named.name == "Id" || strings.has_suffix(named.name, "_Id"))
 }
 
 // add_route works out what the pattern and the types imply. The emitter refuses most mistakes this finds,

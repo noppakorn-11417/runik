@@ -116,7 +116,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 	ask_host(&Question{verb = .Finish, value = address_of(&done)})
 }
 
-// tools/mistakes writes calls of these two into a copy of the handlers. A real handler cannot use them,
+// tools/mistakes writes calls of these three into a copy of the handlers. A real handler cannot use them,
 // because they are not in vocabulary.txt and only there with MISTAKES.
 when MISTAKES {
 	mistake :: #force_inline proc "contextless" (number: int) -> bool {
@@ -128,6 +128,32 @@ when MISTAKES {
 		return nil if is_forgotten else value
 	}
 
+	// ignore stands between a call and its `or_return`. What the call says went wrong is gone after it.
+	ignore :: proc {
+		ignore_alone,
+		ignore_after_one,
+		ignore_after_two,
+	}
+
+	@(private)
+	ignore_alone :: proc "contextless" (is_ignored: bool, err: $E) -> E {
+		when intrinsics.type_is_boolean(E) {
+			return err || E(is_ignored)
+		} else {
+			return {} if is_ignored else err
+		}
+	}
+
+	@(private)
+	ignore_after_one :: proc "contextless" (is_ignored: bool, a: $A, err: $E) -> (A, E) {
+		return a, ignore_alone(is_ignored, err)
+	}
+
+	@(private)
+	ignore_after_two :: proc "contextless" (is_ignored: bool, a: $A, b: $B, err: $E) -> (A, B, E) {
+		return a, b, ignore_alone(is_ignored, err)
+	}
+
 	@(private)
 	switched_on: int // the number of a mistake, or 0
 	@(private)
@@ -136,7 +162,7 @@ when MISTAKES {
 
 // ask is how a word reaches the store from in here. store.odin has the other one.
 @(private)
-ask :: proc(cap: ^Cap($Row, $Allowed), question: Question) -> []Row {
+ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	question := question
 	for row_type, i in this_app.tables {
 		if row_type == Row {

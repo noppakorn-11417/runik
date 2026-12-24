@@ -159,17 +159,48 @@ mix_type :: proc(fingerprint: ^u64, type: ^runtime.Type_Info) {
 	}
 }
 
-@(private)
-find_all :: proc(cap: ^Cap($Row, $Allowed), after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed) {
-	return ask(cap, {verb = .Find, field = EVERY_ROW, id = after, limit = limit, newest = newest})
+@(private, require_results)
+read_or_fail :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key, otherwise: Error) -> (row: Row, err: Error) where (.Read in Allowed) {
+	rows := ask(cap, {verb = .Read, id = Id(id)})
+	if len(rows) == 0 {
+		assert(otherwise != nil, "it reads a row that is not there, and gives no failure for that")
+		return {}, otherwise
+	}
+	return rows[0], nil
 }
 
-@(private)
-find_by :: proc(cap: ^Cap($Row, $Allowed), $field: string, value: $V, after := Id(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed),
+@(private, require_results)
+read_if_there :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key) -> (row: Row, found: bool) where (.Read in Allowed) {
+	rows := ask(cap, {verb = .Read, id = Id(id)})
+	if len(rows) == 0 {
+		return
+	}
+	return rows[0], true
+}
+
+@(private, require_results)
+exists_or_fail :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key, otherwise: Error) -> (err: Error) where (.Read in Allowed) {
+	_, err = read_or_fail(cap, id, otherwise)
+	return
+}
+
+@(private, require_results)
+exists_or_not :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key) -> bool where (.Read in Allowed) {
+	_, found := read_if_there(cap, id)
+	return found
+}
+
+@(private, require_results)
+find_all :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), after := Key(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed) {
+	return ask(cap, {verb = .Find, field = EVERY_ROW, id = Id(after), limit = limit, newest = newest})
+}
+
+@(private, require_results)
+find_by :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), $field: string, value: $V, after := Key(0), limit := max(int), newest := false) -> []Row where (.Read in Allowed),
 	intrinsics.type_has_field(Row, field),
 	intrinsics.type_is_comparable(V),
 	(intrinsics.type_field_type(Row, field) == V || intrinsics.type_field_type(Row, field) == Maybe(V)) {
 	wanted: intrinsics.type_field_type(Row, field) = value
 	FIELD :: intrinsics.type_field_index_of(Row, field)
-	return ask(cap, {verb = .Find, field = int(FIELD), id = after, limit = limit, newest = newest, value = address_of(&wanted)})
+	return ask(cap, {verb = .Find, field = int(FIELD), id = Id(after), limit = limit, newest = newest, value = address_of(&wanted)})
 }

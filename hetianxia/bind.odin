@@ -19,7 +19,7 @@ bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: s
 	input = new_value(type)
 	given := make([]bool, fields.field_count)
 	reader: Reader
-	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, given) {
+	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, input, given) {
 		return input, broken_rule({input, type.id})
 	}
 	return nil, reader.problem
@@ -153,17 +153,27 @@ broken_rule :: proc(value: any) -> (problem: string) {
 	return ""
 }
 
-// bad_rule checks the tags themselves, once, when the app opens.
+// bad_rule checks the tags themselves, once, when the app opens. A default is one of them.
 @(private)
 bad_rule :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
+			tag, field := reflect.Struct_Tag(t.tags[i]), plain_type(t.types[i])
 			limits: Limits
-			limits, problem = limits_of(reflect.Struct_Tag(t.tags[i]))
-			field := plain_type(t.types[i])
+			limits, problem = limits_of(tag)
 			if _, measurable := measure({nil, field.id}); problem == "" && limits != {} && !measurable {
 				problem = fmt.aprintf("a rule cannot apply to %v", field.id)
+			}
+			if text, has_default := reflect.struct_tag_lookup(tag, "default"); problem == "" && has_default {
+				value := new_value(field)
+				defer free(value)
+				r: Reader
+				if is_maybe(t.types[i]) {
+					problem = "a field with a default is always there, so it is no Maybe"
+				} else if !read_url_text(&r, text, field, value) {
+					problem = fmt.aprintf("default %q: %s", text, r.problem)
+				}
 			}
 			if problem == "" {
 				problem = bad_rule(field)

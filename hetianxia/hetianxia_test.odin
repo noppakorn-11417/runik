@@ -14,7 +14,9 @@ import "core:time"
 
 // The app under test. `Tag` rows sit inside `Item` rows, so copies have to be deep.
 @(private = "file")
-Item :: struct {id: Id, name: string, tags: []Tag, due: Maybe(Time), size_class: Size `json:"sizeClass"`}
+Item_Id :: distinct Id
+@(private = "file")
+Item :: struct {id: Item_Id, name: string, tags: []Tag, due: Maybe(Time), size_class: Size `json:"sizeClass"`}
 @(private = "file")
 Tag :: struct {text: string}
 @(private = "file")
@@ -30,40 +32,36 @@ Item_Error :: union {Gone, Bad_Luck}
 @(private = "file")
 None :: struct {now: Time}
 @(private = "file")
-Reads :: struct {now: Time, items: Cap(Item, {.Read})}
+Reads :: struct {now: Time, items: Cap(Item, Item_Id, {.Read}, Item_Error)}
 @(private = "file")
-Writes :: struct {now: Time, items: Cap(Item, {.Read, .Create, .Update, .Delete})}
+Writes :: struct {now: Time, items: Cap(Item, Item_Id, {.Read, .Create, .Update, .Delete}, No_Failure)}
 
 @(private = "file")
-New_Item :: struct {name: string `rule:"min=1 max=5"`, tags: Maybe([]Tag), due: Maybe(Time), size_class: Maybe(Size) `json:"sizeClass"`}
+New_Item :: struct {name: string `rule:"min=1 max=5"`, tags: Maybe([]Tag), due: Maybe(Time), size_class: Size `json:"sizeClass" default:"small"`}
 @(private = "file")
-Ref :: struct {id: Id}
+Ref :: struct {id: Item_Id}
 @(private = "file")
-Page :: struct {after: Maybe(Id), limit: Maybe(i32), newest: Maybe(bool), name: Maybe(string)}
+Page :: struct {after: Maybe(Item_Id), limit: i32 `default:"100"`, newest: bool `default:"false"`, name: Maybe(string)}
 @(private = "file")
-Search :: struct {from: int, on: Maybe(bool), q: Maybe(string), size: Maybe(Size), since: Maybe(Time)}
+Search :: struct {from: int, on: Maybe(bool), q: Maybe(string), size: Maybe(Size), since: Maybe(Time), egg: string `default:"ไข่ 1"`}
 
 @(private = "file")
 add_item :: proc(caps: ^Writes, input: New_Item) -> Item {
-	return create(&caps.items, Item{name = input.name, tags = input.tags.? or_else nil, due = input.due, size_class = input.size_class.? or_else .small})
+	return create(&caps.items, Item{name = input.name, tags = input.tags.? or_else nil, due = input.due, size_class = input.size_class})
 }
 
 @(private = "file")
 get_item :: proc(caps: ^Reads, input: Ref) -> (Item, Item_Error) {
-	item, found := read(&caps.items, input.id)
-	if !found {
-		return {}, Gone{"gone"}
-	}
-	return item, nil
+	return read(&caps.items, input.id, Gone{"gone"})
 }
 
 @(private = "file")
 list_items :: proc(caps: ^Reads, page: Page) -> []Item {
-	after, limit, newest := page.after.? or_else 0, int(page.limit.? or_else 100), page.newest.? or_else false
+	after, limit := page.after.? or_else 0, int(page.limit)
 	if name, by_name := page.name.?; by_name {
-		return find(&caps.items, "name", name, after = after, limit = limit, newest = newest)
+		return find(&caps.items, "name", name, after = after, limit = limit, newest = page.newest)
 	}
-	return find(&caps.items, after = after, limit = limit, newest = newest)
+	return find(&caps.items, after = after, limit = limit, newest = page.newest)
 }
 
 @(private = "file")
@@ -82,6 +80,10 @@ juggle :: proc(caps: ^Writes) -> [][]Item {
 	update(&caps.items, second)
 	drop(&caps.items, first.id)
 	drop(&caps.items, first.id)
+	_, is_found := read(&caps.items, first.id)
+	if is_found || exists(&caps.items, first.id) || !exists(&caps.items, second.id) {
+		return nil
+	}
 	append(&views, find(&caps.items, newest = true))
 	append(&views, find(&caps.items, "name", "deux"))
 	third := create(&caps.items, Item{name = "three"})
@@ -116,7 +118,7 @@ write_and_fail :: proc(caps: ^Writes) -> Item_Error {
 update_missing :: proc(caps: ^Writes) {
 	first := create(&caps.items, Item{name = "before"})
 	update(&caps.items, Item{id = 99, name = "lost"})
-	read(&caps.items, first.id)
+	_ = exists(&caps.items, first.id)
 	create(&caps.items, Item{name = "after"})
 }
 
@@ -221,8 +223,8 @@ requests_are_put_together_and_checked :: proc(t: ^testing.T) {
 	defer close(&app)
 
 	// text of the URL becomes the type of its field
-	expect_call(t, &app, `GET /search/3?on=true&q=a+b%26c&since=2026-12-23T16:00:00%2b07:00`, 200, `{"from":3,"on":true,"q":"a b&c","since":"2026-12-23T09:00:00.000Z"}`)
-	expect_call(t, &app, `GET /search/-3?q=12&size=large&`, 200, `{"from":-3,"q":"12","size":"large"}`)
+	expect_call(t, &app, `GET /search/3?on=true&q=a+b%26c&since=2026-12-23T16:00:00%2b07:00`, 200, `{"from":3,"on":true,"q":"a b&c","since":"2026-12-23T09:00:00.000Z","egg":"ไข่ 1"}`)
+	expect_call(t, &app, `GET /search/-3?q=12&size=large&egg=`, 200, `{"from":-3,"q":"12","size":"large","egg":""}`)
 	expect_call(t, &app, `GET /search/3?size=huge`, 400, `{"error":"invalid","message":"size: not one of small, large"}`)
 	// a fixed segment beats a parameter, whatever the order of the routes
 	expect_call(t, &app, `GET /search/fixed`, 200, `"fixed"`)
@@ -741,7 +743,7 @@ many_clients_write_over_http :: proc(t: ^testing.T) {
 // Readers must not wait for a turn that is still writing, and must not see half of it.
 @(test)
 readers_do_not_see_an_unfinished_turn :: proc(t: ^testing.T) {
-	Slow :: struct {now: Time, items: Cap(Item, {.Read, .Create})}
+	Slow :: struct {now: Time, items: Cap(Item, Item_Id, {.Read, .Create}, No_Failure)}
 	slow_pair :: proc(caps: ^Slow) {
 		create(&caps.items, Item{name = "left"})
 		time.sleep(100 * time.Millisecond)
@@ -814,9 +816,11 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 	Nested :: struct {id: Id, list: []Maybe(int)}
 	Typo :: struct {name: string `rule:"mni=1"`}
 	Flag :: struct {on: bool `rule:"min=1"`}
+	Unknown :: struct {size: Size `default:"huge"`}
+	Both :: struct {size: Maybe(Size) `default:"small"`}
 	Listed :: struct {tags: Maybe([]string)}
 	Odd :: struct {now: Time, speed: int}
-	Other :: struct {now: Time, things: Cap(Tag_Row, {.Read})}
+	Other :: struct {now: Time, things: Cap(Tag_Row, Id, {.Read}, No_Failure)}
 	Tag_Row :: struct {id: Id, text: string}
 
 	cases := []struct {
@@ -840,6 +844,14 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 			h :: proc(caps: ^None, input: Flag) {}
 			route(app, "GET /a", type_of(h), h)
 		}, "GET /a: on: a rule cannot apply to bool"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Unknown) {}
+			route(app, "GET /a", type_of(h), h)
+		}, `GET /a: size: default "huge": not one of small, large`},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Both) {}
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: size: a field with a default is always there, so it is no Maybe"},
 		{proc(app: ^App) {
 			h :: proc(caps: ^None, input: Listed) {}
 			route(app, "GET /a", type_of(h), h)

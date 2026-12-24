@@ -2,7 +2,7 @@ The last line of a story is taken away. The handler did not change, but now nobo
 more notes than its limit.
 
 expect: caught FAILED, accepted WAITS
-shows: notes/notes.odin:15: no story notices when `len(found) < limit` is left out
+shows: notes/notes.odin:14: no story notices when `len(found) < limit` is left out
 
 --- a/notes/stories/full_page.tsv
 +++ b/notes/stories/full_page.tsv

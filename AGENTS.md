@@ -30,11 +30,8 @@ package notes
 
 import "../hetianxia"
 
-notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
-	note, found := hetianxia.read(&caps.notes, input.id)
-	if !found {
-		return {}, Not_Found{"no such note"}
-	}
+notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
+	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 	for other in hetianxia.find(&caps.notes, "title", input.title) {
 		if other.id != note.id {
 			return {}, Title_Taken{"another note has this title"}
@@ -42,7 +39,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 	}
 	note.title = input.title
 	hetianxia.update(&caps.notes, note)
-	return note, nil
+	return
 }
 ```
 
@@ -50,10 +47,12 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 
 | Word | Meaning |
 |---|---|
-| `hetianxia.read(&caps.notes, id) -> (Note, bool)` | one row, and whether it is there |
+| `hetianxia.read(&caps.notes, id, Not_Found{"no such note"}) -> (Note, failure)` | one row. When it is not there, `or_return` answers with the failure |
+| `hetianxia.read(&caps.notes, id) -> (Note, bool)` | one row, and whether it is there, for when a missing one is no failure |
+| `hetianxia.exists(&caps.notes, id, Not_Found{"no such note"}) or_return` | for when you do not need the row itself. Without a failure it answers with a `bool` |
 | `hetianxia.find(&caps.notes, "title", "milk") -> []Note` | the rows whose field equals a value of the same type: `i64(5)` for an `i64`, `Order_State.paid` for an enum, `true` for a `Maybe(bool)` |
 | `hetianxia.find(&caps.notes) -> []Note` | every row |
-| `..., newest = true, after = id, limit = 20)` | works with both kinds of `find`. Rows come in id order, or newest first. A page continues after the last row of the page before, in the same order; `after = 0` starts at the beginning. `limit` is an `int`: `limit = int(input.limit.? or_else 20)` |
+| `..., newest = true, after = id, limit = 20)` | works with both kinds of `find`. Rows come in id order, or newest first. A page continues after the last row of the page before, in the same order; `after = 0` starts at the beginning. `limit` is an `int`: `limit = int(input.limit)` |
 | `hetianxia.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
 | `hetianxia.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
 | `hetianxia.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
@@ -61,10 +60,11 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
 - An operation sees what it wrote itself. Others see it when the operation has succeeded.
-- Fail only with the types in the `_Error` of the operation: `return {}, Not_Found{"no such note"}`. The text is for people. Failing undoes everything the operation wrote. Succeed with `return note, nil`.
+- Fail only with the types in the `_Error` of the operation: `return {}, Not_Found{"no such note"}`. The text is for people. Failing undoes everything the operation wrote. Succeed with `return note, nil`, or give the results names, as above, and write `return`.
+- Every table has its own type of id. The id of an order does not fit where the id of a note belongs, and turning one into the other, as in `Note_Id(order.id)`, is a mistake.
 - The framework has checked the input against the contract before your handler runs: types, lengths, limits, missing and unknown fields. Do not check them again.
 - An operation that takes nothing has only `caps`.
-- A `Maybe(T)` may be missing. Read it with `input.body.? or_else ""`, or `if body, given := input.body.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
+- A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow if you can find by a field or take a page with `limit`. `find` only knows "equal", so a range or another order does need a walk through `find(&caps.notes)`.
 - To delete rows that belong to another row, find them and drop them one by one, in the same handler.
 - A request may use 16 MB of memory, 200 million instructions, and read 16 MB from the tables. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
@@ -100,10 +100,13 @@ When a story disagrees with your handler, find out which of them is wrong. Do no
 
 ## What the lint allows
 
-Plain Odin over values: `if`, `for`, `switch`, structs, enums, unions, slices, `[dynamic]T`, `make`, `append(&xs, x)`, procedure literals, and helper procedures of your own, which may take `caps: ^Notes_Rename_Caps`. Memory belongs to the request, so nothing is freed. From outside, a handler may use only the names in `vocabulary.txt`.
+Plain Odin over values: `if`, `for`, `switch`, `defer`, `or_return`, structs, enums, unions, slices, `[dynamic]T`, `#soa`, `bit_set`, `bit_field`, `make`, `append(&xs, x)`, procedure literals, and helper procedures of your own, which may take `caps: ^Notes_Rename_Caps`. Memory belongs to the request, so nothing is freed. From outside, a handler may use only the names in `vocabulary.txt`.
 
-Not available: other pointers, global variables (constants are fine), `map`, `context`, `defer`, casts other than `T(x)`, attributes, directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
+- A `map` is for looking things up: `counts: map[string]int`, `counts[name] += 1`, `name in counts`, `len(counts)`. It stays in the procedure that has it, and nobody walks through it, because its order is another one each time. Keep a list next to it when you need one.
+- A `switch` over an enum names every value. No `#partial`, and no `case:` for the rest, so that whoever adds a value sees where it is missing.
+
+Not available: other pointers, global variables (constants are fine), `context`, `using`, `matrix`, `when`, casts other than `T(x)`, attributes, other directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
 
 # Working on the framework
 
-`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in sixteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.
+`SPEC.md` describes a turn. After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in nineteen ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.

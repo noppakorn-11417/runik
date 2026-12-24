@@ -3,7 +3,8 @@
 // feature of the language starts out forbidden.
 //
 //	lint words            print the words a handler may use: vocabulary.txt
-//	lint <dir>            check every file of an app against vocabulary.txt, except what is generated
+//	lint <dir> [words]    check every file of an app against vocabulary.txt, or against another file of
+//	                      words, except what is generated
 package lint
 
 import "core:fmt"
@@ -69,7 +70,7 @@ LANGUAGE := []string {
 	"uint", "u8", "u16", "u32", "u64",
 	"f32", "f64", "Maybe",
 	"true", "false", "nil", "_",
-	"len", "make", "min", "max", "abs", "clamp",
+	"len", "card", "make", "min", "max", "abs", "clamp",
 	"append", "inject_at", "ordered_remove", "unordered_remove", "pop",
 }
 
@@ -83,12 +84,14 @@ Lint :: struct {
 	declared:  map[string]bool, // every name the app declares, in what is generated too
 	imports:   map[string]string, // of the current file, name to path
 	addresses: map[^ast.Node]bool, // the `&x` nodes that are allowed
+	maps:      map[string]bool, // the variables of the current procedure that are one
+	lookups:   map[^ast.Node]bool, // where such a variable or the type of one is allowed
 	errors:    int,
 }
 
 main :: proc() {
-	if len(os.args) != 2 {
-		fmt.eprintln("usage: lint words | lint <dir>")
+	if len(os.args) < 2 || len(os.args) > 3 {
+		fmt.eprintln("usage: lint words | lint <dir> [words]")
 		os.exit(2)
 	}
 	if os.args[1] == "words" {
@@ -97,9 +100,10 @@ main :: proc() {
 	}
 
 	l: Lint
-	vocabulary, err := os.read_entire_file("vocabulary.txt", context.allocator)
+	path := os.args[2] if len(os.args) == 3 else "vocabulary.txt"
+	vocabulary, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
-		fmt.eprintln("cannot read vocabulary.txt:", err)
+		fmt.eprintfln("cannot read %s: %v", path, err)
 		os.exit(1)
 	}
 	l.words = strings.split_lines(string(vocabulary))
@@ -216,6 +220,8 @@ check_package :: proc(l: ^Lint, dir: string) {
 					declare(n.names, &l.declared)
 				case ^ast.Field:
 					declare(n.names, &l.declared)
+				case ^ast.Bit_Field_Field:
+					declare({n.name}, &l.declared)
 				case ^ast.Range_Stmt:
 					for val in n.vals {
 						declare({address_of(val)}, &l.declared)
@@ -256,6 +262,7 @@ check_package :: proc(l: ^Lint, dir: string) {
 }
 
 check_decl :: proc(l: ^Lint, decl: ^ast.Stmt) {
+	clear(&l.maps)
 	#partial switch d in decl.derived {
 	case ^ast.Import_Decl:
 		path := strings.trim(d.relpath.text, `"`)
@@ -300,15 +307,72 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 
 	#partial switch n in node.derived {
 	// Statements and expressions that only move values around.
-	case ^ast.Comment_Group, ^ast.Block_Stmt, ^ast.Expr_Stmt, ^ast.Assign_Stmt, ^ast.Empty_Stmt, ^ast.If_Stmt, ^ast.For_Stmt, ^ast.Return_Stmt, ^ast.Case_Clause, ^ast.Switch_Stmt, ^ast.Type_Switch_Stmt, ^ast.Branch_Stmt:
-	case ^ast.Basic_Lit, ^ast.Comp_Lit, ^ast.Binary_Expr, ^ast.Paren_Expr, ^ast.Index_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr, ^ast.Or_Else_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr, ^ast.Type_Assertion:
+	case ^ast.Comment_Group, ^ast.Block_Stmt, ^ast.Empty_Stmt, ^ast.If_Stmt, ^ast.For_Stmt, ^ast.Return_Stmt, ^ast.Case_Clause, ^ast.Branch_Stmt, ^ast.Defer_Stmt:
+	case ^ast.Basic_Lit, ^ast.Comp_Lit, ^ast.Paren_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr, ^ast.Or_Else_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr, ^ast.Type_Assertion:
 	// Types that hold plain values.
-	case ^ast.Proc_Type, ^ast.Array_Type, ^ast.Dynamic_Array_Type, ^ast.Union_Type, ^ast.Distinct_Type, ^ast.Field_List, ^ast.Field:
+	case ^ast.Proc_Type, ^ast.Array_Type, ^ast.Dynamic_Array_Type, ^ast.Union_Type, ^ast.Distinct_Type, ^ast.Field_List, ^ast.Bit_Set_Type, ^ast.Bit_Field_Type, ^ast.Bit_Field_Field:
 
 	case ^ast.Value_Decl:
 		if len(n.attributes) > 0 {
 			complain(l, n.pos, "a handler has no attributes")
 			return nil
+		}
+		if n.is_using {
+			complain(l, n.pos, USING)
+		}
+		if n.is_mutable {
+			for name, i in n.names {
+				if type := map_type(n.type, n.values[i] if i < len(n.values) else nil); type != nil {
+					l.maps[name.derived.(^ast.Ident).name] = true
+					l.lookups[name], l.lookups[type] = true, true
+				}
+			}
+		}
+		check_use(l, n.names, n.values)
+	case ^ast.Assign_Stmt:
+		check_use(l, n.lhs, n.rhs)
+	case ^ast.Expr_Stmt:
+		if checked, ok := n.expr.derived.(^ast.Or_Return_Expr); ok && calls(l, checked, "read") {
+			complain(l, n.pos, UNUSED_ROW)
+		}
+	case ^ast.Field:
+		if .Using in n.flags {
+			complain(l, n.pos, USING)
+		} else if n.flags - {.Ellipsis, .Results, .Tags, .Default_Parameters, .Typeid_Token} != {} {
+			complain(l, n.pos, "a field and a parameter have no directives")
+		}
+	case ^ast.Switch_Stmt:
+		if n.partial {
+			complain(l, n.pos, PARTIAL)
+		}
+		is_enum := false
+		rest: ^ast.Case_Clause
+		for stmt in n.body.derived.(^ast.Block_Stmt).stmts {
+			clause := stmt.derived.(^ast.Case_Clause)
+			if len(clause.list) == 0 {
+				rest = clause
+			}
+			for choice in clause.list {
+				_, is_word := choice.derived.(^ast.Implicit_Selector_Expr)
+				is_enum ||= is_word
+			}
+		}
+		if is_enum && rest != nil {
+			complain(l, rest.pos, "`case:` hides a value that somebody adds later: name the ones that are left")
+		}
+	case ^ast.Type_Switch_Stmt:
+		if n.partial {
+			complain(l, n.pos, PARTIAL)
+		}
+	case ^ast.Index_Expr:
+		l.lookups[n.expr] = true
+	case ^ast.Binary_Expr:
+		if n.op.kind == .In || n.op.kind == .Not_In {
+			l.lookups[n.right] = true
+		}
+	case ^ast.Basic_Directive:
+		if n.name != "soa" && n.name != "simd" {
+			complain(l, n.pos, "#%s is outside the safe subset", n.name)
 		}
 	case ^ast.Enum_Type:
 		for field in n.fields {
@@ -336,8 +400,13 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if len(n.args) == 0 {
 			break
 		}
-		if callee, ok := n.expr.derived.(^ast.Ident); ok && slice.contains(GROWS, callee.name) {
-			l.addresses[n.args[0]] = true
+		if callee, ok := n.expr.derived.(^ast.Ident); ok {
+			if slice.contains(GROWS, callee.name) {
+				l.addresses[n.args[0]] = true
+			}
+			if callee.name == "len" {
+				l.lookups[n.args[0]] = true
+			}
 		}
 		if callee, ok := n.expr.derived.(^ast.Selector_Expr); ok {
 			pkg, is_ident := callee.expr.derived.(^ast.Ident)
@@ -375,10 +444,14 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 			complain(l, n.pos, "%s is a builtin a handler may not use, or name something after", n.name)
 		case !l.declared[n.name]:
 			complain(l, n.pos, "%s is not available to a handler", n.name)
+		case l.maps[n.name] && !l.lookups[n]:
+			complain(l, n.pos, "the map %s is for looking things up, as in `x in %s`, %s[x] and len(%s): its order is another one each time", n.name, n.name, n.name, n.name)
 		}
 
 	case ^ast.Map_Type:
-		complain(l, n.pos, "a handler has no map: its order changes between runs, so replay would differ")
+		if !l.lookups[n] {
+			complain(l, n.pos, "a map stays in one procedure, as in `seen: map[string]bool`: its order is another one each time")
+		}
 	case ^ast.Pointer_Type:
 		if elem, ok := n.elem.derived.(^ast.Ident); !ok || !strings.has_suffix(elem.name, "_Caps") {
 			complain(l, node.pos, "a handler has no pointers besides its caps")
@@ -394,6 +467,59 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		return nil
 	}
 	return v
+}
+
+USING :: "a handler has no using: it hides where a name comes from"
+PARTIAL :: "a switch names every value: with #partial the compiler does not say which one is forgotten"
+UNUSED_ROW :: "nobody uses this row: hetianxia.exists says whether it is there"
+
+// map_type is the map that a variable is declared to be, as in `x: map[K]V`, `x := map[K]V{}` and
+// `x := make(map[K]V)`. There is no other way to have one, so nothing here needs to know about types.
+map_type :: proc(type, value: ^ast.Expr) -> ^ast.Map_Type {
+	type := type
+	if type == nil && value != nil {
+		#partial switch v in value.derived {
+		case ^ast.Comp_Lit:
+			type = v.type
+		case ^ast.Call_Expr:
+			if callee, ok := v.expr.derived.(^ast.Ident); ok && callee.name == "make" && len(v.args) > 0 {
+				type = v.args[0]
+			}
+		}
+	}
+	if type == nil {
+		return nil
+	}
+	found, _ := type.derived.(^ast.Map_Type)
+	return found
+}
+
+// check_use finds `_, found := hetianxia.read(...)`, and an answer of hetianxia.exists that goes nowhere.
+check_use :: proc(l: ^Lint, names, values: []^ast.Expr) {
+	if len(names) == 0 || len(values) != 1 {
+		return
+	}
+	if name, ok := names[0].derived.(^ast.Ident); ok && name.name == "_" {
+		switch {
+		case calls(l, values[0], "read"):
+			complain(l, values[0].pos, UNUSED_ROW)
+		case calls(l, values[0], "exists"):
+			complain(l, values[0].pos, "nobody uses what hetianxia.exists says")
+		}
+	}
+}
+
+// calls tells whether an expression is a call of this word of the framework.
+calls :: proc(l: ^Lint, expr: ^ast.Expr, word: string) -> bool {
+	#partial switch e in expr.derived {
+	case ^ast.Or_Return_Expr:
+		return calls(l, e.expr, word)
+	case ^ast.Call_Expr:
+		callee := e.expr.derived.(^ast.Selector_Expr) or_return
+		pkg := callee.expr.derived.(^ast.Ident) or_return
+		return l.imports[pkg.name] == "hetianxia" && callee.field.name == word
+	}
+	return false
 }
 
 // address_of strips the & of `&x`, and returns anything else as it is.

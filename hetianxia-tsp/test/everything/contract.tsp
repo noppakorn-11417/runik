@@ -18,6 +18,11 @@ enum OrderState {
   handedOver,
 }
 
+/** An amount in satang, so that it is never a fraction. */
+scalar Money extends int64;
+
+scalar PostCode extends string;
+
 /** One product in an order. */
 model OrderLine {
   @minLength(1) item: string;
@@ -36,7 +41,10 @@ model Order {
   placedAt: utcDateTime;
   paidAt?: utcDateTime;
   @minItems(1) @maxItems(20) lines: OrderLine[];
-  postCode: string;
+  @minValue(0) total: Money;
+  customer?: Customer.id;
+  related: Order.id[];
+  postCode: PostCode;
   `in`: boolean;
 }
 
@@ -60,7 +68,14 @@ model Numbers {
 
 model NewOrder {
   @minItems(1) @maxItems(20) lines: OrderLine[];
-  @maxLength(10) postCode?: string;
+  @maxLength(10) postCode?: PostCode = "10110";
+  customer?: Customer.id;
+}
+
+/** An order with the name of its customer next to it. */
+model NamedOrder {
+  ...Order;
+  name: string;
 }
 
 model Empty {}
@@ -84,24 +99,36 @@ interface Orders {
   /** Orders in a state, newest first. */
   @get
   @reads(Order)
-  list(@query state?: OrderState, @query placedAfter?: utcDateTime, @query @minValue(1) @maxValue(100) limit?: int32): Order[];
+  list(
+    @query state?: OrderState = OrderState.paying,
+    @query placedAfter?: utcDateTime,
+    @query @minValue(1) @maxValue(100) limit?: int32 = 50,
+    @query @minValue(-1) discount?: float64 = -0.5,
+    @query @maxLength(20) q?: string = "ไข่ 1",
+  ): Order[];
+
+  @route("/{id}")
+  @get
+  @reads(Order, Customer)
+  read(@path id: Order.id): NamedOrder | NotFound;
 
   @route("/{id}/lines/{lineNumber}")
   @put
   @updates(Order)
   @reads(Order)
-  setLine(@path id: Id, @path @minValue(1) lineNumber: int32, @body line: OrderLine): Order | NotFound | AlreadyPaid;
+  setLine(@path id: Order.id, @path @minValue(1) lineNumber: int32, @body line: OrderLine): Order | NotFound | AlreadyPaid;
 
   /** Fails or says nothing. */
   @route("/{id}/pay")
   @post
   @reads(Order)
   @updates(Order)
-  pay(@path id: Id): void | NotFound | AlreadyPaid;
+  pay(@path id: Order.id): void | NotFound | AlreadyPaid;
 
   @delete
+  @reads(Order)
   @deletes(Order, Customer)
-  remove(@path id: Id, @query("with-customer") withCustomer?: boolean): void;
+  remove(@path id: Order.id, @query("with-customer") withCustomer?: boolean = false): void;
 }
 
 /** Works on nothing but its input. */

@@ -13,7 +13,9 @@ import "core:time"
 
 // "order" is a keyword of SQL, and every kind of column appears once.
 @(private = "file")
-Order :: struct {id: Id, customer: string, lines: []Order_Line, state: State, paid: bool, total: f64, placed: Time, post_code: Maybe(string) `json:"postCode"`}
+Order_Id :: distinct Id
+@(private = "file")
+Order :: struct {id: Order_Id, customer: string, lines: []Order_Line, state: State, paid: bool, total: f64, placed: Time, post_code: Maybe(string) `json:"postCode"`}
 @(private = "file")
 Order_Line :: struct {item: string, count: int}
 @(private = "file")
@@ -21,11 +23,11 @@ State :: enum {open, sent}
 @(private = "file")
 New_Order :: struct {customer: string `rule:"min=1"`, lines: []Order_Line, state: State, paid: bool, total: f64, placed: Time, post_code: Maybe(string) `json:"postCode"`}
 @(private = "file")
-Order_Ref :: struct {id: Id}
+Order_Ref :: struct {id: Order_Id}
 @(private = "file")
-Orders :: struct {now: Time, orders: Cap(Order, {.Read, .Create, .Update, .Delete})}
+Orders :: struct {now: Time, orders: Cap(Order, Order_Id, {.Read, .Create, .Update, .Delete}, No_Failure)}
 @(private = "file")
-Orders_Read :: struct {now: Time, orders: Cap(Order, {.Read})}
+Orders_Read :: struct {now: Time, orders: Cap(Order, Order_Id, {.Read}, No_Failure)}
 @(private = "file")
 Never :: distinct Failure(409)
 

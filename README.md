@@ -15,17 +15,14 @@ Hetianxia is a temporary name.
 @patch
 @reads(Note)
 @updates(Note)
-rename(@path id: Id, @minLength(1) @maxLength(80) title: string): Note | NotFound | TitleTaken;
+rename(@path id: Note.id, @minLength(1) @maxLength(80) title: string): Note | NotFound | TitleTaken;
 ```
 
 **Then, the handler.** If it uses a right the contract does not give, or fails in a way the contract does not mention, it does not compile.
 
 ```odin
-notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
-	note, found := hetianxia.read(&caps.notes, input.id)
-	if !found {
-		return {}, Not_Found{"no such note"}
-	}
+notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
+	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 	for other in hetianxia.find(&caps.notes, "title", input.title) {
 		if other.id != note.id {
 			return {}, Title_Taken{"another note has this title"}
@@ -33,7 +30,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 	}
 	note.title = input.title
 	hetianxia.update(&caps.notes, note)
-	return note, nil
+	return
 }
 ```
 
@@ -82,7 +79,7 @@ To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afte
 | 0 | Handlers, the journal, `./check` and Postgres | Done |
 | 1 | Contracts in TypeSpec that generate the Odin code and OpenAPI | Done |
 | 3 | Handlers in WebAssembly, so that one that crashes only fails its own request | Done |
-| 4 | Reviews that take less time: `./check` tries the stories on handlers that are wrong ([how](docs/adr/0004-stories-are-tried-on-wrong-handlers.md)), and handlers get shorter ([how](docs/adr/0005-a-handler-is-ordinary-odin.md)) | Now |
+| 4 | Reviews that take less time: `./check` tries the stories on handlers that are wrong ([how](docs/adr/0004-stories-are-tried-on-wrong-handlers.md)), and handlers are shorter, with fewer places to get wrong ([how](docs/adr/0005-a-handler-is-ordinary-odin.md)) | Now |
 | 2 | A choice of databases, with all of their SQL ([proposal](docs/adr/0006-handlers-can-use-all-of-sql.md)). Then users, ownership of data and calls to other services | Next |
 | Later | The same protection for handlers in plain Odin, without the cost of WebAssembly. For now, safety comes before speed ([why](docs/adr/0001-handlers-in-webassembly.md)) | Planned |
 

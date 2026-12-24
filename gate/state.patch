@@ -1,13 +1,13 @@
 A handler writes to the store behind the back of the framework.
 
 expect: lint FAILED, compile FAILED
-shows: notes/notes.odin:11: 'caps.notes._rows' of type '^Rows' has no field 'list'
+shows: notes/notes.odin:10: 'caps.notes._rows' of type '^Rows' has no field 'list'
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -8,6 +8,9 @@
+@@ -7,6 +7,9 @@
  	after := input.after.? or_else 0
- 	limit := int(input.limit.? or_else 50)
+ 	limit := int(input.limit)
  	found: [dynamic]Note
 +	for entry in caps.notes._rows.list {
 +		(^Note)(entry.row).body = "seen"

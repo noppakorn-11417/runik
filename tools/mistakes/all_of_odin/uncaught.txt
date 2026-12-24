@@ -6,10 +6,9 @@ is_late: `given` is left out
 items: `1` is `2`, the first of 5
 items: `1` is `2`, the second of 5
     Counts are only compared with each other.
-items: `a.count != b.count` is always true
 items: `a.count > b.count` is `a.count >= b.count`
 items: `a.text < b.text` is `a.text <= b.text`
-    No two words are the same, and the order of those that are used equally often comes out the same.
+    Here the counts are not the same, and no two words are.
 items: `4` is `3`
     The count goes up in steps of two.
 numbers: `input.size >= 0` is left out

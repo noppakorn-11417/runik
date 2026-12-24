@@ -262,9 +262,18 @@ statement :: proc(c: ^Copy, node: ^ast.Stmt) {
 		}
 	case ^ast.Expr_Stmt:
 		leave_out(c, node)
-		expression(c, n.expr)
+		if checked, ok := n.expr.derived.(^ast.Or_Return_Expr); ok { // without `or_return` nothing would be left
+			expression(c, checked.expr)
+		} else {
+			expression(c, n.expr)
+		}
+	case ^ast.Defer_Stmt:
+		statement(c, n.stmt)
 	case ^ast.Assign_Stmt:
-		leave_out(c, node)
+		// Who notices that a failure goes nowhere also notices that nobody asked.
+		if _, is_checked := n.rhs[0].derived.(^ast.Or_Return_Expr); !is_checked || len(n.rhs) > 1 {
+			leave_out(c, node)
+		}
 		expressions(c, n.lhs)
 		expressions(c, n.rhs)
 	case ^ast.Value_Decl:
@@ -393,6 +402,9 @@ expression :: proc(c: ^Copy, node: ^ast.Expr) {
 		expression(c, n.x)
 		expression(c, n.y)
 	case ^ast.Or_Return_Expr:
+		if call, is_wanted := add(c, node, "the `or_return` after `%s` is left out", text_of(c, n.expr)); is_wanted {
+			wrap(c, n.expr, fmt.aprintf("%s.ignore(%s, ", FRAMEWORK, call), ")")
+		}
 		expression(c, n.expr)
 	case ^ast.Or_Branch_Expr:
 		expression(c, n.expr)
@@ -494,6 +506,10 @@ binary :: proc(c: ^Copy, node: ^ast.Binary_Expr) {
 		other = "!=" if node != c.decided else ""
 	case .Not_Eq:
 		other = "==" if node != c.decided else ""
+	case .In:
+		other = "not_in" if node != c.decided else ""
+	case .Not_In:
+		other = "in" if node != c.decided else ""
 	case .Add:
 		other = "-" if !is_text(node.left) && !is_text(node.right) else ""
 	case .Sub:

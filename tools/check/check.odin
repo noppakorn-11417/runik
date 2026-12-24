@@ -210,7 +210,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -241,11 +241,11 @@ test :: proc() -> Step {
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
-	WRONG :: "tools/mistakes/all_of_odin"
-	if expect(&problems, module_of(WRONG)) && expect(&problems, program_of(WRONG)) {
-		found, _ := uncaught(WRONG)
+	if expect(&problems, module_of(ALL_OF_ODIN)) && expect(&problems, program_of(ALL_OF_ODIN)) {
+		found, _ := uncaught(ALL_OF_ODIN)
 		append(&problems, ..found)
 	}
+	append(&problems, ..what_the_lint_misses())
 	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
 	expect(&problems, module_of("hetianxia-tsp/test/everything"))
 	if has_node {
@@ -257,6 +257,48 @@ test :: proc() -> Step {
 	}
 	_ = os.write_entire_file(STAMP, fingerprint)
 	return passed(NAME, note)
+}
+
+// ALL_OF_ODIN is an app whose handlers use everything the lint allows.
+ALL_OF_ODIN :: "tools/mistakes/all_of_odin"
+
+// what_the_lint_misses gives the lint a file where every line that it has to refuse ends with what it has to
+// say, as in `counter: int //! a handler has no global variables`. In ALL_OF_ODIN it has nothing to say.
+what_the_lint_misses :: proc() -> []Problem {
+	REFUSED :: "tools/lint/refused"
+	WORDS :: "build/vocabulary.txt" // the one that is accepted may not have a new word yet
+	words, _ := run({"build/lint", "words"})
+	_ = os.write_entire_file(WORDS, words)
+	output, _ := run({"build/lint", ALL_OF_ODIN, WORDS})
+	problems: [dynamic]Problem
+	append(&problems, ..problems_in(output))
+
+	output, _ = run({"build/lint", REFUSED, WORDS})
+	said: [dynamic]Problem
+	append(&said, ..problems_in(output))
+	text, _ := os.read_entire_file(REFUSED + "/handlers.odin", context.allocator)
+	rest := string(text)
+	for number := 1; rest != ""; number += 1 {
+		line, _ := strings.split_lines_iterator(&rest)
+		_, _, wanted := strings.partition(line, " //! ")
+		for message in strings.split_iterator(&wanted, " | ") {
+			is_said := false
+			for problem, i in said {
+				if problem.line == number && problem.message == message {
+					unordered_remove(&said, i)
+					is_said = true
+					break
+				}
+			}
+			if !is_said {
+				append(&problems, Problem{REFUSED + "/handlers.odin", number, fmt.aprintf("the lint does not say: %s", message)})
+			}
+		}
+	}
+	for problem in said {
+		append(&problems, Problem{problem.file, problem.line, fmt.aprintf("nobody expects the lint to say: %s", problem.message)})
+	}
+	return problems[:]
 }
 
 stories :: proc() -> Step {
@@ -375,7 +417,9 @@ mistake_at :: proc(complaint: string) -> (number: string) {
 	CALL :: "hetianxia_mistakes.mistake("
 	here := min(column - 1, len(lines[line - 1]))
 	before, after := lines[line - 1][:here], strings.trim_left(lines[line - 1][here:], "(!")
-	after = strings.trim_prefix(after, "hetianxia_mistakes.forget(")
+	for word in ([]string{"forget", "ignore"}) {
+		after = strings.trim_prefix(after, fmt.tprintf("hetianxia_mistakes.%s(", word))
+	}
 	if strings.has_prefix(after, CALL) {
 		number, _, _ = strings.partition(after[len(CALL):], ")")
 	} else if at := strings.last_index(before, CALL); at >= 0 {
@@ -623,11 +667,24 @@ explain :: proc(output: string) -> []Problem {
 				}
 			}
 		case strings.contains(first, "procedure group 'hetianxia.find'"):
-			row := between(text, "$Row=", ",")
-			problem.message = fmt.aprintf("this hetianxia.find does not fit. The operation needs @reads(%s), the text names a field of %s, and the value has the type of that field, as in i64(5) or Order_State.paid", row, row)
+			row, key := between(text, "$Row=", ","), between(text, "$Key=", ",")
+			problem.message = fmt.aprintf("this hetianxia.find does not fit. The text names a field of %s, the value has the type of that field, as in i64(5) or Order_State.paid, and after is a %s", row, key)
+		case strings.contains(first, "procedure group 'hetianxia."):
+			row, key := between(text, "$Row=", ","), between(text, "$Key=", ",")
+			problem.message = fmt.aprintf("this hetianxia.%s does not fit. The id of a %s is a %s, and what may follow is a failure that the contract gives this operation", between(first, "'hetianxia.", "'"), row, key)
+		case strings.contains(first, "_Id' in a procedure argument"):
+			problem.message = fmt.aprintf("the type of this id is %s, and it has to be %s: the id of one table does not fit another", between(first, "of type '", "'"), between(first, " to '", "'"))
+		case strings.contains(first, "requires that its results must be handled"):
+			problem.message = fmt.aprintf("nobody looks at what %s says: put `or_return` after it, or ask with it in an `if`", between(first, "'", "'"))
+		case strings.has_prefix(first, "Unhandled switch case"):
+			// The compiler goes on to recommend #partial, which the lint refuses.
+			forgotten := strings.fields(between(text, ":", "Suggestion"))
+			problem.message = fmt.aprintf("this switch forgets %s", strings.join(forgotten, ", "))
+		case strings.contains(first, "Cannot assign end value of type 'bool'"):
+			problem.message = "without a failure there is nothing `or_return` could answer with, as in hetianxia.read(&caps.notes, id, Not_Found{\"no such note\"})"
 		case strings.contains(first, "_Caps' has no field"):
 			problem.message = fmt.aprintf("the contract gives this operation nothing called %s", between(first, "has no field '", "'"))
-		case strings.contains(first, "_Error' in return statement"):
+		case strings.contains(first, "_Error' in return statement") || strings.contains(first, "_Error' in a procedure argument"):
 			problem.message = fmt.aprintf("the contract does not let this operation fail with %s: it is not in %s", between(first, "of type '", "'"), between(first, " to '", "'"))
 		case problem.file == in_app("contract.gen.odin"):
 			name := between(first, "Undeclared name: ", "\n") if strings.has_prefix(first, "Undeclared") else between(first, "Cannot assign value '", "'")

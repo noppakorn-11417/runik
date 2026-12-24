@@ -30,7 +30,12 @@ model Scalars {
   i: bytes; //! the framework has no bytes: use string
   j: url; //! the framework has no url: use string
 }
-scalar Email extends string; //! the framework has no scalars of its own yet: use a scalar of TypeSpec
+scalar Nothing; //! say what Nothing is made of, as in: scalar Money extends int64
+scalar PersonId extends Id; //! every table has a type for its ids already, as in Note.id
+scalar Deadline extends utcDateTime; //! a time is always a utcDateTime
+scalar Birthday extends plainDate; //! the framework has no plainDate: use utcDateTime
+@maxLength(10) //! put @maxLength on the fields that have this type
+scalar Short extends string;
 
 model Shapes {
   a: Record<string>; //! the framework has no maps: use a list of models that have a name and a value
@@ -43,7 +48,11 @@ model Shapes {
   f: NotFound; //! a failure is something to return, not something to keep
   g: unknown; //! the framework cannot hold unknown
   h: Elsewhere.Stranger; //! the framework cannot hold Stranger, which is not declared in the service
-  i: Email; //! the framework has no scalars of its own yet: use a scalar of TypeSpec instead of Email
+  i: Id; //! say whose id this is, as in Note.id
+  k: Id[]; //! say whose id this is, as in Note.id
+  l: Thing.name; //! only the id of a table can be named like this, as in Note.id: write the type of name itself
+  m: Elsewhere.Stranger.id; //! only the id of a table can be named like this, as in Note.id: write the type of id itself
+  n: Elsewhere.Weight; //! the framework cannot hold Weight, which is not declared in the service
   j: Elsewhere.Mood; //! the framework cannot hold Mood, which is not declared in the service
 }
 model Page<T> {
@@ -61,14 +70,14 @@ union Either { //! the framework has no unions: use an enum for a choice of word
 }
 
 model Fields {
-  a: string = "x"; //! the framework does not fill in defaults: make the field optional and choose the value in the handler
+  a?: string = "x"; //! only what a client sends can have a default
   @pattern("[a-z]+") b: string; //! the framework cannot do @pattern
   @minValue(9007199254740993) c: int64; //! the limit 9007199254740993 is too precise to compare with
   @minValue(utcDateTime.fromISO("2026-01-01T00:00:00Z")) d: utcDateTime; //! the framework cannot limit a time
   `e f`: string; //! e f cannot be the name of a field: use letters and digits
   gH: string;
   g_h: string; //! two fields are called g_h in Odin
-  @owner i: Id; //! @owner comes with phase 2 of the plan
+  @owner i: Thing.id; //! @owner comes with phase 2 of the plan
   @unique(NotFound) j: string; //! @unique comes with phase 2 of the plan
   @secret k: string; //! @secret comes with phase 2 of the plan
 }
@@ -107,6 +116,7 @@ model Plain {
 
 // Names that meet in the generated file.
 model not_found {} //! Not_Found is already the name of something else in the generated file
+model ThingId {} //! Thing_Id is already the name of something else in the generated file
 model Contract {}
 
 @route("/caps")
@@ -131,7 +141,7 @@ interface Caps {
 interface Urls {
   @route("/a/x-{id}")
   @get
-  half(@path id: Id): void; //! x-{id}: a parameter takes up a whole part of the path, and its name is letters and digits
+  half(@path id: Thing.id): void; //! x-{id}: a parameter takes up a whole part of the path, and its name is letters and digits
 
   @route("/b/{+rest}")
   @get
@@ -146,7 +156,7 @@ interface Urls {
 interface Inputs {
   @route("/a")
   @get
-  list(@query ids: Id[]): void; //! a part of the URL is one number, text, bool, enum or time
+  list(@query ids: Thing.id[]): void; //! a part of the URL is one number, text, bool, enum or time
 
   @route("/b")
   @get
@@ -178,7 +188,21 @@ interface Inputs {
 
   @route("/i")
   @get
-  absent(@path id?: Id): void; //! a part of the path is always there | a parameter stands for one part of the path and nothing more | i{id}: a parameter takes up a whole part of the path, and its name is letters and digits
+  absent(@path id?: Thing.id): void; //! a part of the path is always there | a parameter stands for one part of the path and nothing more | i{id}: a parameter takes up a whole part of the path, and its name is letters and digits
+
+  @route("/j")
+  @get
+  defaults(
+    @query @maxValue(100) limit?: int32 = 500, //! the default "500" breaks the limits of limit
+    @query @minLength(1) q?: string = "", //! the default "" breaks the limits of q
+    @query since?: utcDateTime = utcDateTime.fromISO("2026-01-01T00:00:00Z"), //! a default is a number, true or false, a word of an enum, or a text without quotes, \ and line breaks
+    @query path?: string = "C:\\", //! a default is a number, true or false, a word of an enum, or a text without quotes, \ and line breaks
+    @query quote?: string = "`", //! a default is a number, true or false, a word of an enum, or a text without quotes, \ and line breaks
+  ): void;
+
+  @route("/k")
+  @post
+  list_default(names?: string[] = #["a"]): void; //! a default is a number, true or false, a word of an enum, or a text without quotes, \ and line breaks
 }
 
 @route("/answers")

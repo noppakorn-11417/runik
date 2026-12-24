@@ -5,12 +5,12 @@ shows: notes/contract.gen.odin: it changed since a human accepted it
 
 --- a/notes/contract.gen.odin
 +++ b/notes/contract.gen.odin
-@@ -30,7 +30,7 @@
+@@ -32,7 +32,7 @@
  Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
  Notes_Read_Caps :: struct {
  	now:   hetianxia.Time,
--	notes: hetianxia.Cap(Note, {.Read}),
-+	notes: hetianxia.Cap(Note, {.Read, .Delete}),
+-	notes: hetianxia.Cap(Note, Note_Id, {.Read}, Notes_Read_Error),
++	notes: hetianxia.Cap(Note, Note_Id, {.Read, .Delete}, Notes_Read_Error),
  }
  Notes_Read_Request :: struct {
- 	id: hetianxia.Id,
+ 	id: Note_Id,

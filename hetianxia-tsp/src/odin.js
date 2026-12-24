@@ -7,18 +7,24 @@ const struct = (name, fields) => {
   const width = Math.max(...fields.map((field) => field.name.length)) + 2;
   return [
     `${name} :: struct {`,
-    ...fields.flatMap(({ name, wire, type, rule, docs }) => {
-      const tags = [wire !== undefined && wire !== name ? `json:"${wire}"` : "", rule ? `rule:"${rule}"` : ""].filter((tag) => tag !== "").join(" ");
+    ...fields.flatMap(({ name, wire, type, rule, fallback, docs }) => {
+      const tags = [
+        wire !== undefined && wire !== name ? `json:"${wire}"` : "",
+        rule ? `rule:"${rule}"` : "",
+        fallback !== undefined ? `default:"${fallback}"` : "",
+      ].filter((tag) => tag !== "").join(" ");
       return [...comment(docs ?? [], "\t"), `\t${`${name}:`.padEnd(width)}${type}${tags === "" ? "" : ` \`${tags}\``},`];
     }),
     "}",
   ];
 };
 
-export function writeOdin({ package: name, enums, models, failures, tables, operations }, hetianxia) {
+export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, hetianxia) {
   const blocks = [
     ["// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.", `package ${name}`],
     [`import "${hetianxia}"`],
+    ...(tables.length > 0 ? [tables.map(({ row }) => `${row}_Id :: distinct hetianxia.Id`)] : []),
+    ...scalars.map(({ name, docs, type }) => [...comment(docs), `${name} :: distinct ${type}`]),
     ...enums.map(({ name, docs, members }) => [
       ...comment(docs),
       `${name} :: enum {`,
@@ -40,7 +46,10 @@ export function writeOdin({ package: name, enums, models, failures, tables, oper
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "hetianxia.Time" },
-        ...caps.map(({ table, row, rights }) => ({ name: table, type: `hetianxia.Cap(${row}, {${rights.map((right) => `.${right}`).join(", ")}})` })),
+        ...caps.map(({ table, row, rights }) => ({
+          name: table,
+          type: `hetianxia.Cap(${row}, ${row}_Id, {${rights.map((right) => `.${right}`).join(", ")}}, ${errors.length > 0 ? `${name}_Error` : "hetianxia.No_Failure"})`,
+        })),
       ]),
       ...(input.length > 0 ? struct(`${name}_Request`, input) : []),
       ...(errors.length > 0 ? [`${name}_Error :: union {${errors.join(", ")}}`] : []),

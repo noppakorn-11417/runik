@@ -9,14 +9,15 @@
     "/notes": {
       "get": {
         "operationId": "Notes_list",
-        "description": "Notes whose title contains q, or all of them, in the order they were made.\n`limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.",
+        "description": "Notes whose title contains q, in the order they were made.\n`limit` is the size of a page. `after` is the last note of the page before.",
         "parameters": [
           {
             "name": "q",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "default": ""
             },
             "explode": false
           },
@@ -37,7 +38,8 @@
               "type": "integer",
               "format": "int32",
               "minimum": 1,
-              "maximum": 100
+              "maximum": 100,
+              "default": 50
             },
             "explode": false
           }
@@ -106,7 +108,8 @@
                     "maxLength": 80
                   },
                   "body": {
-                    "type": "string"
+                    "type": "string",
+                    "default": ""
                   }
                 },
                 "required": [

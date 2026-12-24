@@ -5,7 +5,7 @@ shows: notes/stories: no story shows GET /count succeeding
 
 --- a/notes/contract.gen.odin
 +++ b/notes/contract.gen.odin
-@@ -9,9 +9,21 @@
+@@ -11,8 +11,20 @@
  	body:  string,
  }
  
@@ -15,19 +15,18 @@ shows: notes/stories: no story shows GET /count succeeding
 +
  Not_Found :: distinct hetianxia.Failure(404)
  Title_Taken :: distinct hetianxia.Failure(409)
- 
++
 +// GET /count
 +// How many notes there are.
 +Notes_Count :: #type proc(caps: ^Notes_Count_Caps) -> Count
 +Notes_Count_Caps :: struct {
 +	now:   hetianxia.Time,
-+	notes: hetianxia.Cap(Note, {.Read}),
++	notes: hetianxia.Cap(Note, Note_Id, {.Read}, hetianxia.No_Failure),
 +}
-+
+ 
  // GET /notes
- // Notes whose title contains q, or all of them, in the order they were made.
- // `limit` is the size of a page, 50 when it is left out. `after` is the last note of the page before.
-@@ -74,6 +86,7 @@
+ // Notes whose title contains q, in the order they were made.
+@@ -76,6 +88,7 @@
  
  contract :: proc(app: ^hetianxia.App) {
  	hetianxia.table(app, "notes", Note)
@@ -37,10 +36,11 @@ shows: notes/stories: no story shows GET /count succeeding
  	hetianxia.route(app, "POST /notes", Notes_Create, notes_create)
 --- a/notes/contract.tsp
 +++ b/notes/contract.tsp
-@@ -17,6 +17,16 @@
+@@ -16,6 +16,16 @@
+   title: string;
    body: string;
  }
- 
++
 +model Count {
 +  count: int64;
 +}
@@ -50,22 +50,21 @@ shows: notes/stories: no story shows GET /count succeeding
 +@get
 +@reads(Note)
 +op count(): Count;
-+
+ 
  @route("/notes")
  interface Notes {
-   /**
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -3,6 +3,10 @@
+@@ -2,6 +2,10 @@
+ 
  import "../hetianxia"
  import "core:strings"
- 
++
 +notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
 +	return {i64(len(hetianxia.find(&caps.notes)))}
 +}
-+
+ 
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
- 	q := input.q.? or_else ""
  	after := input.after.? or_else 0
 --- a/notes/openapi.json
 +++ b/notes/openapi.json
@@ -95,7 +94,7 @@ shows: notes/stories: no story shows GET /count succeeding
      "/notes": {
        "get": {
          "operationId": "Notes_list",
-@@ -279,6 +298,21 @@
+@@ -282,6 +301,21 @@
    },
    "components": {
      "schemas": {

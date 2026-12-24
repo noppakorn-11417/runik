@@ -1,0 +1,109 @@
+// Everything the lint has to refuse, each at the line where it is and in the words behind the exclamation
+// mark. ./check compares them. Nobody compiles this file.
+#+vet !unused //! a handler has no file tags
+package refused
+
+import "../../../hetianxia"
+import "core:fmt"
+import "core:os" //! a handler cannot import core:os
+
+Kind :: enum {
+	tea,
+	milk,
+}
+
+Row :: struct {
+	id:   hetianxia.Id,
+	kind: Kind,
+}
+
+Not_Found :: distinct hetianxia.Failure(404) //! hetianxia.Failure is not in vocabulary.txt
+
+One_Caps :: struct {
+	now:  hetianxia.Time,
+	rows: []Row,
+}
+
+counter: int //! a handler has no global variables: state lives in tables
+
+@(private)
+helper :: proc() {} //! a handler has no attributes
+
+Packed :: struct #packed { //! a handler cannot control the layout of a struct
+	small: u8,
+}
+
+Nested :: struct {
+	using row: Row, //! a handler has no using: it hides where a name comes from
+	next:      ^Nested, //! a handler has no pointers besides its caps
+	by_name:   map[string]int, //! a map stays in one procedure, as in `seen: map[string]bool`: its order is another one each time
+	turned:    matrix[2, 2]f32, //! Matrix_Type is outside the safe subset
+}
+
+quick :: proc(#any_int number: int) -> int { //! a field and a parameter have no directives
+	return number
+}
+
+unchecked :: proc(numbers: []int) -> int #no_bounds_check { //! a handler cannot switch checks off or call foreign code
+	return numbers[0]
+}
+
+rows_nobody_uses :: proc(caps: ^One_Caps, id: hetianxia.Id) -> (err: Not_Found) {
+	_, found := hetianxia.read(&caps.rows, id) //! nobody uses this row: hetianxia.exists says whether it is there
+	_, found = hetianxia.read(&caps.rows, id) //! nobody uses this row: hetianxia.exists says whether it is there
+	_ = hetianxia.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: hetianxia.exists says whether it is there
+	hetianxia.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: hetianxia.exists says whether it is there
+	_ = hetianxia.exists(&caps.rows, id) //! nobody uses what hetianxia.exists says
+	return
+}
+
+maps :: proc(names: []string) -> string {
+	seen: map[string]bool
+	counts := make(map[string]int)
+	known := map[string]int {
+		"tea" = 1,
+	}
+	for name in names {
+		seen[name] = name in known && counts[name] > len(known)
+	}
+	for name in seen { //! the map seen is for looking things up, as in `x in seen`, seen[x] and len(seen): its order is another one each time
+		return name
+	}
+	other := counts //! the map counts is for looking things up, as in `x in counts`, counts[x] and len(counts): its order is another one each time
+	return fmt.tprintf("%v", known) //! the map known is for looking things up, as in `x in known`, known[x] and len(known): its order is another one each time
+}
+
+forgotten :: proc(kind: Kind) -> int {
+	#partial switch kind { //! a switch names every value: with #partial the compiler does not say which one is forgotten
+	case .tea:
+		return 1
+	}
+	switch kind {
+	case .tea:
+		return 1
+	case: //! `case:` hides a value that somebody adds later: name the ones that are left
+		return 2
+	}
+	switch {
+	case kind == .tea:
+		return 1
+	case:
+		return 2
+	}
+}
+
+outside :: proc(caps: ^One_Caps, number: f32) -> int {
+	using caps //! Using_Stmt is outside the safe subset
+	first := &caps.rows[0] //! a handler has no pointers: & is only for hetianxia.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs
+	context.allocator = {} //! context belongs to the framework
+	bits := transmute(u32)number //! Type_Cast is outside the safe subset
+	size := size_of(int) //! size_of is a builtin a handler may not use, or name something after
+	wanted := os.args //! core:os.args is not in vocabulary.txt
+	when ODIN_DEBUG { //! When_Stmt is outside the safe subset
+		return size
+	}
+	#no_bounds_check { //! a handler cannot switch checks off
+		return caps.rows[size].kind
+	}
+	return len(caps.rows._hidden) + somewhere //! _hidden belongs to the framework | somewhere is not available to a handler
+}

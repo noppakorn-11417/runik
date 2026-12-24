@@ -16,8 +16,8 @@ import "core:unicode/utf8"
 //
 // core:encoding/json reads "3" as a number, wraps a number that is too large, and takes null or a missing
 // field for zero. Each of those stores something nobody sent, so reading here is strict: the text holds
-// exactly what the type says, or it is refused. A Maybe(T) field is the one thing that may be left out,
-// and it is left out again when it is written.
+// exactly what the type says, or it is refused. Two kinds of field may be left out: one with a default in the
+// contract, and a Maybe(T), which is left out again when it is written.
 
 @(private)
 Reader :: struct {
@@ -73,7 +73,7 @@ read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
 	case ^runtime.Type_Info_Struct:
 		given := make([]bool, t.field_count)
 		read_fields(r, t, out, given) or_return
-		return nothing_missing(r, t, given)
+		return nothing_missing(r, t, out, given)
 	case ^runtime.Type_Info_Slice:
 		return read_slice(r, t, out)
 	}
@@ -189,13 +189,21 @@ claim :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, name: string, given: []b
 	return index, true
 }
 
+// nothing_missing puts the default of the contract where nobody gave a value. It is written in the tag of
+// the field the way it would stand in a URL.
 @(private)
-nothing_missing :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, given: []bool) -> bool {
+nothing_missing :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, out: rawptr, given: []bool) -> bool {
 	for is_given, i in given {
-		if !is_given && !is_maybe(t.types[i]) {
-			append(&r.path, json_name(t, i))
+		if is_given || is_maybe(t.types[i]) {
+			continue
+		}
+		append(&r.path, json_name(t, i))
+		text, has_default := reflect.struct_tag_lookup(reflect.Struct_Tag(t.tags[i]), "default")
+		if !has_default {
 			return wrong(r, "missing")
 		}
+		read_url_text(r, text, t.types[i], rawptr(uintptr(out) + t.offsets[i])) or_return
+		pop(&r.path)
 	}
 	return true
 }

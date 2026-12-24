@@ -6,14 +6,14 @@ shows: +hetianxia.now
 --- a/hetianxia/words.odin
 +++ b/hetianxia/words.odin
 @@ -8,6 +8,11 @@
+ 
  // Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
  Time :: distinct i64
- 
++
 +// now is the time of day.
 +now :: proc() -> i64 {
 +	return 0
 +}
-+
- // read copies one row into the memory of the turn.
- read :: proc(cap: ^Cap($Row, $Allowed), id: Id) -> (row: Row, found: bool) where (.Read in Allowed) {
- 	rows := ask(cap, {verb = .Read, id = id})
+ 
+ // read copies one row into the memory of the turn. It takes the failure for a row that is not there, and
+ // `or_return` answers with it. Without one, the second result says whether the row is there.

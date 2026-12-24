@@ -1,16 +1,16 @@
 A handler fails in a way that its contract does not mention.
 
 expect: compile FAILED
-shows: notes/notes.odin:31: the contract does not let this operation fail with Title_Taken
+shows: notes/notes.odin:26: the contract does not let this operation fail with Title_Taken
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -28,7 +28,7 @@
- 	if !found {
- 		return {}, Not_Found{"no such note"}
- 	}
--	return note, nil
-+	return note, Title_Taken{"x"}
+@@ -23,7 +23,7 @@
+ }
+ 
+ notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {
+-	return hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"})
++	return hetianxia.read(&caps.notes, input.id, Title_Taken{"no such note"})
  }
  
  notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {

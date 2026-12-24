@@ -5,16 +5,16 @@ shows: these differences appear only the second time it runs
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -31,8 +31,11 @@
- 	return note, nil
+@@ -26,8 +26,11 @@
+ 	return hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"})
  }
  
 +created: int
 +
  notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {
--	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body.? or_else ""})
+-	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body})
 +	created += 1
-+	return hetianxia.create(&caps.notes, Note{title = input.title, body = "many" if created == 52 else input.body.? or_else ""})
++	return hetianxia.create(&caps.notes, Note{title = input.title, body = "many" if created == 52 else input.body})
  }
  
- notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (Note, Notes_Rename_Error) {
+ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {

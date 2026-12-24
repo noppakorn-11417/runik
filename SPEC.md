@@ -11,13 +11,14 @@
 `contract.tsp` คือสิ่งที่คนอนุมัติ `./generate` แปลงเป็น `contract.gen.odin` กับ `openapi.json` ทั้งคู่ถูก commit ไว้ แอปจึง build และรันได้โดยไม่มี Node
 
 - ทุก operation มี type ของตัวเอง handler ที่ไม่ตรง type, ใช้สิทธิ์เกิน หรือคืน failure ที่ไม่ได้ประกาศจะ compile ไม่ผ่าน
+- id ของแต่ละตารางเป็นคนละ type (`Note_Id`) ใช้ผิดตารางจะ compile ไม่ผ่าน ใน contract เขียนว่า `Note.id` ส่วน `Id` เฉย ๆ ใช้ได้เฉพาะ field `id` ของตารางเอง
 - ตัวแปลงปฏิเสธทุกอย่างที่ framework ยังทำตามไม่ได้ พร้อมบรรทัดใน `contract.tsp` ดูรายการทั้งหมดใน `hetianxia-tsp/test/refused.tsp`
 - `accepted.txt` เก็บ hash ของ contract กับ story ที่คนยอมรับแล้ว `./check` จะบอกถ้าไฟล์ไหนเปลี่ยนไปจากนั้น
 
 ## ลำดับ
 
 1. **Match** หา operation จาก method กับ path ถ้าเข้าได้สองตัว ตัวที่มี segment คงที่ก่อนชนะ parameter ไม่พบตอบ 404, path ถูกแต่ method ผิดตอบ 405
-2. **Bind** สร้าง input จากที่เดียวต่อหนึ่ง field: path ถ้า pattern มีชื่อนั้น นอกนั้นมาจาก body ของ POST, PUT, PATCH หรือจาก query ของ GET กับ DELETE ค่าต้องตรงกับ type พอดี (`5.0` นับเป็นจำนวนเต็ม 5 เพราะ JSON มีเลขแบบเดียว) ตอบ 400 และจบโดยไม่บันทึกอะไรเมื่อ field ขาด (ยกเว้น `Maybe`), ส่งซ้ำ, ไม่รู้จัก, เป็น `null`, type ผิด, เลขเกินช่วง หรือผิด `rule`
+2. **Bind** สร้าง input จากที่เดียวต่อหนึ่ง field: path ถ้า pattern มีชื่อนั้น นอกนั้นมาจาก body ของ POST, PUT, PATCH หรือจาก query ของ GET กับ DELETE ค่าต้องตรงกับ type พอดี (`5.0` นับเป็นจำนวนเต็ม 5 เพราะ JSON มีเลขแบบเดียว) field ที่ client ไม่ได้ส่งแต่มีค่าเริ่มต้นใน contract (`limit?: int32 = 50`) ได้ค่านั้น handler, journal และ replay จึงเห็นค่าที่ใช้จริง ตอบ 400 และจบโดยไม่บันทึกอะไรเมื่อ field ขาด (ยกเว้น `Maybe`), ส่งซ้ำ, ไม่รู้จัก, เป็น `null`, type ผิด, เลขเกินช่วง หรือผิด `rule`
 3. **Handler** ถูกเรียกหนึ่งครั้งใน sandbox ที่ไม่มีอะไรเหลือจาก turn ก่อน สิ่งที่เขียนเก็บไว้ใน turn ของตัวเอง handler เห็นสิ่งที่ตัวเองเพิ่งเขียน ส่วน turn อื่นยังไม่เห็น ถ้าคืน failure ทุกอย่างที่เขียนถูกทิ้ง
 4. **Save** บันทึกลงที่เก็บจริงก่อน ถ้าไม่สำเร็จตอบ 503 และ state ยังเหมือนเดิม
 5. **Apply** copy สิ่งที่เขียนเข้า memory แล้วส่ง response
@@ -117,7 +118,7 @@ build/notes replay old.tsv
 build/notes_release serve [port] เปิดแอปอย่างเดียว ใช้ DATABASE_URL หรือ journal.tsv
 build/notes replay <file>        รัน handler ปัจจุบันกับ journal หรือ story แล้วบอกจุดที่ต่าง
 build/notes stories <dir>        รันทุก story และบอกว่าทางไหนยังไม่มี story
-./gate/run                       ทำแอปให้พัง 16 แบบ แล้วดูว่า check จับได้ถูกขั้น
+./gate/run                       ทำแอปให้พัง 19 แบบ แล้วดูว่า check จับได้ถูกขั้น
 ./fuzz                           ยิง request ที่สร้างจาก openapi.json ใส่แอปใน sandbox แล้ว replay แบบไม่มี sandbox (ต้องมี uv)
 ```
 

@@ -85,6 +85,8 @@ test("every operation with an input documents the 400 that the framework answers
   const { uTiny, single } = components.schemas.Numbers.properties;
   assert.deepEqual([uTiny.minimum, uTiny.maximum], [0, 255], "a number has the limits of its type");
   assert.deepEqual([single.minimum, single.maximum], [-0.5, 3.4028234663852886e38]);
+  const defaults = paths["/orders"].get.parameters.map(({ schema }) => schema.default);
+  assert.deepEqual(defaults, ["paying", undefined, 50, -0.5, "ไข่ 1"], "a client sees what happens when it leaves something out");
 
   const own = await generateText(`
     import "@typespec/http"; import "hetianxia-tsp"; using Http; using Hetianxia;

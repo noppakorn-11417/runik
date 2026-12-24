@@ -99,7 +99,7 @@ These are not made:
 | What can go wrong | What catches it |
 |---|---|
 | The copy does something else than the real handlers | The stories run on it first with no mistake switched on |
-| A mistake is made in the wrong way, and the copy does not build | `./check` has an app of its own, `tools/mistakes/all_of_odin`, whose handlers use everything the lint allows. `./check` tries all 164 mistakes in them, and 17 of them, known by name, have to be the ones that no story notices |
+| A mistake is made in the wrong way, and the copy does not build | `./check` has an app of its own, `tools/mistakes/all_of_odin`, whose handlers use everything the lint allows. `./check` tries all 204 mistakes in them, and 16 of them, known by name, have to be the ones that no story notices |
 | The step finds nothing any more, and nobody sees it | `gate/untold.patch` takes the end of a story away. `./check` has to say `caught FAILED`, about a handler that did not change |
 | A mistake counts as noticed for the wrong reason | Only another answer, another write, a crash or the limit of work counts, and that limit is measured for each line. When the module does not open, the step fails |
 | A loop keeps `./check` busy for ever | The limit of work in the sandbox. Two of the 28 are such loops |

@@ -98,7 +98,7 @@ visible :: proc(t: ^Turn, rows: ^Rows, id: Id) -> (row: rawptr) {
 // ask is how a word reaches the store when the handler is part of this program. guest.odin has the other
 // one. Copies go both ways, so that neither side can change what the other holds.
 @(private)
-ask :: proc(cap: ^Cap($Row, $Allowed), question: Question) -> []Row {
+ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	question := question
 	if question.verb == .Create || question.verb == .Update {
 		question.value = address_of(copy_of(rawptr(uintptr(question.value)), type_info_of(Row)))

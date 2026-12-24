@@ -5,9 +5,9 @@ shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still runn
 
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
-@@ -8,6 +8,7 @@
+@@ -7,6 +7,7 @@
  	after := input.after.? or_else 0
- 	limit := int(input.limit.? or_else 50)
+ 	limit := int(input.limit)
  	found: [dynamic]Note
 +	for i := 0; i >= 0; {}
  	for len(found) < limit {

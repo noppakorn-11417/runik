@@ -4,27 +4,27 @@ This belongs to [ADR 5](0005-a-handler-is-ordinary-odin.md). It goes through the
 
 ## The 36 topics of the demo
 
-"Today" means the framework and the handlers at commit `c9b2bcd`.
+"Before" means the framework and the handlers at commit `c9b2bcd`. What belongs to round 2 of ADR 5 or to another task says so. The rest is built.
 
-| Topic | Today | With ADR 5 |
+| Topic | Before | With ADR 5 |
 |---|---|---|
 | The basics | everywhere | |
 | Control flow | `if`, `for` and `switch` in handlers, `defer` and `when` in the framework | `defer` in handlers. `when` stays out of them: it would make the program and the sandbox differ |
 | Named results | framework | in every handler that uses `or_return` |
 | Any number of parameters | framework | `query(..., values...)` of ADR 6 |
-| Overloading | `find` is two procedures with one name | `read` as well |
+| Overloading | `find` is two procedures with one name | `read` and `exists` as well |
 | Structs | everywhere | |
 | Unions | the failures of an operation | a `switch` over them has to name all of them |
 | `using` | no | no: a reader does not see where a name comes from |
-| Context | memory of a request | the logger and the random numbers of a request, set by the framework |
+| Context | memory of a request | the logger and the random numbers of a request, set by the framework (round 2) |
 | Type parameters | the rights and failures of an operation | |
 | Threads | HTTP server, stories | not in handlers: one request is one thread |
 | Arrays as vectors | no | no work for it in a web server so far |
-| `map` | framework | in handlers for looking things up, not for walking through |
+| `map` | framework | in handlers for looking things up, inside one procedure, and not for walking through |
 | Implicit selectors | `{.Read}`, `.newest` | |
 | `#partial switch` | framework | forbidden in handlers, so that a new state cannot be forgotten |
 | `cstring` | the library of Postgres | |
-| `bit_set` | the rights of an operation | flags in a contract |
+| `bit_set` | the rights of an operation | in handlers. As flags in a contract it is not planned yet |
 | Deferred procedures | no | no: a call that nobody sees is more to read |
 | Reflection | JSON, checking the input | |
 | Quaternions | no | no |
@@ -45,7 +45,7 @@ This belongs to [ADR 5](0005-a-handler-is-ordinary-odin.md). It goes through the
 | `matrix` | no | no: one result is `-0` natively and `0` in the sandbox |
 | `bit_field` | no | allowed in handlers, no use yet |
 
-26 of the 36 are used today, and 12 of those can be seen in a handler.
+26 of the 36 were used before, and 12 of those could be seen in a handler.
 
 ## Packages
 

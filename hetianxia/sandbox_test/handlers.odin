@@ -40,7 +40,7 @@ Refused :: distinct hetianxia.Failure(409)
 Go_Wrong :: #type proc(caps: ^Go_Wrong_Caps, input: Go_Wrong_Request) -> ([]Thing, Go_Wrong_Error)
 Go_Wrong_Caps :: struct {
 	now:    hetianxia.Time,
-	things: hetianxia.Cap(Thing, {.Read, .Create, .Update}),
+	things: hetianxia.Cap(Thing, hetianxia.Id, {.Read, .Create, .Update}, Go_Wrong_Error),
 }
 Go_Wrong_Request :: struct {
 	way:    Way,
@@ -52,7 +52,7 @@ Go_Wrong_Error :: union {
 
 List :: #type proc(caps: ^List_Caps) -> []Thing
 List_Caps :: struct {
-	things: hetianxia.Cap(Thing, {.Read}),
+	things: hetianxia.Cap(Thing, hetianxia.Id, {.Read}, hetianxia.No_Failure),
 }
 
 contract :: proc(app: ^hetianxia.App) {

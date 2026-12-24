@@ -1,0 +1,15 @@
+A handler asks whether a note is there and does not look at the answer.
+
+expect: compile FAILED
+shows: notes/notes.odin:34: nobody looks at what hetianxia.exists says
+
+--- a/notes/notes.odin
++++ b/notes/notes.odin
+@@ -31,6 +31,7 @@
+ }
+ 
+ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
++	hetianxia.exists(&caps.notes, input.id, Not_Found{"no such note"})
+ 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+ 	for other in hetianxia.find(&caps.notes, "title", input.title) {
+ 		if other.id != note.id {
