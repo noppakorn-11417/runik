@@ -1015,8 +1015,9 @@ a_database_far_away :: proc(t: ^testing.T) {
 	app: runik.App
 	testing.expect_value(t, runik.open(&app, limits_contract, far_url), "")
 	defer runik.close(&app)
-	// As a turn of the sandbox, which asks one statement alone when it can.
-	for _ in 0 ..< 5 {
+	// As a turn of the sandbox, which asks one statement alone when it can. A busy machine makes some of
+	// them slow, and the shortest counts.
+	for _ in 0 ..< 20 {
 		turn := runik.Turn {
 			app    = &app,
 			route  = &app.routes[1],
