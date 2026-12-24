@@ -1,11 +1,11 @@
-# Hetianxia
+# Runik
 
 > [!WARNING]
 > **Early development.** There is no release yet, the API can change any day, and it is not ready for production.
 
 A web framework for [Odin](https://odin-lang.org), built for clear boundaries and fast review. You read two things: the contract, which says what each endpoint may do, and the stories, which show what it answers. `./check` takes care of the rest.
 
-Hetianxia is a temporary name.
+Runik is a temporary name.
 
 ## What it looks like
 
@@ -22,9 +22,9 @@ rename(@path id: Note.id, @minLength(1) @maxLength(80) title: string): Note | No
 
 ```odin
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
-	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 	note.title = input.title
-	hetianxia.update(&caps.notes, note)
+	runik.update(&caps.notes, note)
 	return
 }
 ```
@@ -57,8 +57,8 @@ Tested on macOS with Apple silicon, and on Debian 13 on ARM. You need Docker.
 ```sh
 brew install llvm@22 lld@22 libpq
 # on Debian: apt install git curl make clang llvm-dev lld libclang-rt-dev libpq5 openssl xz-utils
-git clone https://github.com/noppakorn-11417/Hetianxia.git
-cd Hetianxia
+git clone https://github.com/noppakorn-11417/runik.git
+cd runik
 ./setup      # builds the pinned Odin compiler and fetches wasmtime, once
 ./serve      # starts Postgres and the example app on http://127.0.0.1:8080
 ```

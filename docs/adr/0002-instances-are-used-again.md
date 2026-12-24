@@ -27,7 +27,7 @@ Measured over HTTP on Linux, in Docker on an Apple silicon Mac. The server has f
 
 ## What it costs
 
-- **It is our own code now that keeps requests apart**, and no longer wasmtime alone. If `put_back` in `hetianxia/sandbox.odin` were wrong, one request could see what another one left. So `./check` looks at every byte of the memory after every request in every story, and does not pass if anything is left.
+- **It is our own code now that keeps requests apart**, and no longer wasmtime alone. If `put_back` in `runik/sandbox.odin` were wrong, one request could see what another one left. So `./check` looks at every byte of the memory after every request in every story, and does not pass if anything is left.
 - **Only modules from `./release` can be trusted with this.** A module says itself how much memory it used. One that somebody made by hand could hide something in the rest.
 - **The stack is 64 KB, half of what it was.** A handler can call itself about half as deep before its request fails.
 - **The app reserves 4 GB of addresses for every instance**, more than 100 GB on four cores. That is not memory, but on a machine that limits addresses (`ulimit -v`) the app does not start.

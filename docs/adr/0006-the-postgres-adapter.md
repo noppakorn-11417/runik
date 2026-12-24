@@ -2,7 +2,7 @@
 
 This belongs to [ADR 6](0006-handlers-can-use-all-of-sql.md). Everything here was tried with Postgres 18.7, outside this repository, in two parts. Asking, saving and starting again ran in the adapter of the trial. Reading a query, the rights and the rows of others were tried with a small Python program that talks to Postgres as the app would.
 
-`hetianxia/postgres` has step 1 of it since 2026-12-24: asking, saving, starting again, tables that fit the contract, and a role for the rights of each operation, with one login. What reads a query comes with step 2. So do the limits, except for the 16 MB of an answer.
+`runik/postgres` has step 1 of it since 2026-12-24: asking, saving, starting again, tables that fit the contract, and a role for the rights of each operation, with one login. What reads a query comes with step 2. So do the limits, except for the 16 MB of an answer.
 
 ## What every adapter has to do, and how
 

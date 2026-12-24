@@ -42,6 +42,6 @@ The plan is to come back to the first of these: native handlers with the same pr
 
 It replaces WebAssembly when all of this is true:
 
-1. It passes the tests in `hetianxia/sandbox_test`, which has a handler for every way of going wrong that we know of.
+1. It passes the tests in `runik/sandbox_test`, which has a handler for every way of going wrong that we know of.
 2. No handler, contract or story has to change.
 3. It is clearly faster than the table above, measured the same way.

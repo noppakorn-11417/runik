@@ -22,10 +22,10 @@ trap '[ -z "$server" ] || kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
 if [ -f "$app/openapi.json" ]; then
 	cp "$app/openapi.json" "$work/"
 else
-	node_modules/.bin/tsp compile "$app/contract.tsp" --emit hetianxia-tsp --option "hetianxia-tsp.emitter-output-dir=$work" >/dev/null
+	node_modules/.bin/tsp compile "$app/contract.tsp" --emit runik-tsp --option "runik-tsp.emitter-output-dir=$work" >/dev/null
 fi
 tools/module "$app" "$work/app.wasm"
-.odin/odin build "$app" -debug -sanitize:address -define:HETIANXIA_MODULE="$work/app.wasm" -out:"$work/app"
+.odin/odin build "$app" -debug -sanitize:address -define:RUNIK_MODULE="$work/app.wasm" -out:"$work/app"
 .odin/odin build "$app" -debug -sanitize:address -out:"$work/native"
 DATABASE_URL=$(tools/test_database)
 export DATABASE_URL

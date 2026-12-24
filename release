@@ -9,4 +9,4 @@ app=${1:-notes}
 name=$(basename "$app")
 mkdir -p build
 tools/module "$app" "build/$name.wasm"
-.odin/odin build "$app" -o:speed -define:HETIANXIA_MODULE="$PWD/build/$name.wasm" -out:"build/${name}_release"
+.odin/odin build "$app" -o:speed -define:RUNIK_MODULE="$PWD/build/$name.wasm" -out:"build/${name}_release"

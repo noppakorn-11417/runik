@@ -1,7 +1,7 @@
 {
   "private": true,
   "description": "Tools that turn contract.tsp into Odin and OpenAPI. Building and running an app does not need them.",
-  "workspaces": ["hetianxia-tsp"],
+  "workspaces": ["runik-tsp"],
   "devDependencies": {
     "@typespec/compiler": "1.19.0",
     "@typespec/http": "1.19.0",

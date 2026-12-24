@@ -1,8 +1,8 @@
 import "@typespec/http";
-import "hetianxia-tsp";
+import "runik-tsp";
 
 using Http;
-using Hetianxia;
+using Runik;
 
 @service(#{ title: "Notes" })
 @database("postgres")

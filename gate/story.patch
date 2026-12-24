@@ -8,10 +8,10 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
 @@ -32,7 +32,7 @@
  
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
- 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+ 	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 -	note.title = input.title
 +	note = Note{id = note.id, title = input.title}
- 	hetianxia.update(&caps.notes, note)
+ 	runik.update(&caps.notes, note)
  	return
  }
 --- a/notes/stories/rename.tsv

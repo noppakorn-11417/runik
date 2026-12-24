@@ -1,0 +1,158 @@
+// Uses everything the emitter can do. contract.gen.odin next to it is what has to come out.
+import "@typespec/http";
+import "runik-tsp";
+
+using Http;
+using Runik;
+
+/** A shop with one of everything. */
+@service(#{ title: "Everything" })
+@database("postgres")
+namespace Everything;
+
+/** Where an order is. */
+enum OrderState {
+  paying,
+
+  /** The money is there. */
+  paid,
+  handedOver,
+}
+
+/** An amount in satang, so that it is never a fraction. */
+scalar Money extends int64;
+
+scalar PostCode extends string;
+
+/** One product in an order. */
+model OrderLine {
+  @minLength(1) item: string;
+  @minValue(1) @maxValue(99) count: int32;
+}
+
+@table("orders")
+@index("state", "placedAt")
+model Order {
+  id: Id;
+  state: OrderState;
+
+  /**
+   * When it was placed.
+   * The client does not choose this.
+   */
+  @index placedAt: utcDateTime;
+  paidAt?: utcDateTime;
+  @minItems(1) @maxItems(20) lines: OrderLine[];
+  @minValue(0) total: Money;
+  customer?: Customer.id;
+  related: Order.id[];
+  postCode: PostCode;
+  `in`: boolean;
+}
+
+@table("customers")
+model Customer {
+  id: Id;
+  @unique(NameTaken) name: string;
+  @unique code?: string;
+}
+
+model Numbers {
+  tiny: int8;
+  small: int16;
+  medium: int32;
+  large: int64;
+  uTiny: uint8;
+  uSmall: uint16;
+  uMedium: uint32;
+  @minValue(-0.5) single: float32;
+  @maxValue(1000000000000) double: float64;
+}
+
+model NewOrder {
+  @minItems(1) @maxItems(20) lines: OrderLine[];
+  @maxLength(10) postCode?: PostCode = "10110";
+  customer?: Customer.id;
+}
+
+/** An order with the name of its customer next to it. */
+model NamedOrder {
+  ...Order;
+  name: string;
+}
+
+model Empty {}
+
+model Sum {
+  value: float64;
+}
+
+model NotFound is Failure<404, "not_found">;
+
+/** The order was paid already. */
+model AlreadyPaid is Failure<409, "already_paid">;
+
+model NameTaken is Failure<409, "name_taken">;
+
+@route("/orders")
+interface Orders {
+  @post
+  @creates(Order)
+  @reads(Customer)
+  create(@body order: NewOrder): Order;
+
+  /** Orders in a state, newest first. */
+  @get
+  @reads(Order)
+  list(
+    @query state?: OrderState = OrderState.paying,
+    @query placedAfter?: utcDateTime,
+    @query @minValue(1) @maxValue(100) limit?: int32 = 50,
+    @query @minValue(-1) discount?: float64 = -0.5,
+    @query @maxLength(20) q?: string = "ไข่ 1",
+  ): Order[];
+
+  @route("/{id}")
+  @get
+  @reads(Order, Customer)
+  read(@path id: Order.id): NamedOrder | NotFound;
+
+  @route("/{id}/lines/{lineNumber}")
+  @put
+  @updates(Order)
+  @reads(Order)
+  setLine(@path id: Order.id, @path @minValue(1) lineNumber: int32, @body line: OrderLine): Order | NotFound | AlreadyPaid;
+
+  /** Fails or says nothing. */
+  @route("/{id}/pay")
+  @post
+  @reads(Order)
+  @updates(Order)
+  pay(@path id: Order.id): void | NotFound | AlreadyPaid;
+
+  @delete
+  @reads(Order)
+  @deletes(Order, Customer)
+  remove(@path id: Order.id, @query("with-customer") withCustomer?: boolean = false): void;
+}
+
+@route("/customers")
+interface Customers {
+  /** Gives a customer another name, which no other customer may have. */
+  @route("/{id}")
+  @patch
+  @reads(Customer)
+  @updates(Customer)
+  rename(@path id: Customer.id, @minLength(1) name: string): Customer | NotFound | NameTaken;
+}
+
+/** Works on nothing but its input. */
+@route("/numbers")
+@post
+op addNumbers(...Numbers): Sum;
+
+namespace Admin {
+  @route("/ping")
+  @get
+  op ping(): Empty;
+}

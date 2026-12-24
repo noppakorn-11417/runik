@@ -11,5 +11,5 @@ shows: notes/stories/default_page.tsv:53: notes_list GET /notes {} is still runn
  	found: [dynamic]Note
 +	for i := 0; i >= 0; {}
  	for len(found) < limit {
- 		page := hetianxia.find(&caps.notes, after = after, limit = limit)
+ 		page := runik.find(&caps.notes, after = after, limit = limit)
  		for note in page {

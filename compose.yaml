@@ -6,7 +6,7 @@
 
 # The name of the volume with the data starts with this. Without it Compose would use the name of the
 # folder, so renaming the folder would seem to lose the data.
-name: hetianxia
+name: runik
 
 services:
   db:

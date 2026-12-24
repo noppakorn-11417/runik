@@ -39,7 +39,7 @@ So the sandbox costs 12% where nothing else takes time, and not 28%. An operatio
 
 | What can go wrong | What catches it |
 |---|---|
-| A handler goes past the 16 KB and damages something | It cannot. The stack begins at address 0 and grows down, so the next address below is outside of the memory. A handler in `hetianxia/sandbox_test` goes 100 levels deep and has to get the right answer |
+| A handler goes past the 16 KB and damages something | It cannot. The stack begins at address 0 and grows down, so the next address below is outside of the memory. A handler in `runik/sandbox_test` goes 100 levels deep and has to get the right answer |
 | The request runs again after a write was already saved | Writes are saved when a handler has ended. One that was stopped has saved nothing. The same test creates a row first and then goes deep: there has to be one row |
 | The stack pointer stays where the stopped handler left it | It is put back with the rest. In the trial it was not, and after 125 requests with a stopped handler every answer was a 500. A test does 1,000 of them |
 | A handler writes into a constant | No handler that passes the lint can, because it has no pointers. A handler in `sandbox_test` does it with one, and `./check` has to stop there |
@@ -63,7 +63,7 @@ The last line is the price: today not even the next request would see it. If tha
 - **A review does not get slower:** there is nothing to see. A reviewer can go on skipping everything about memory.
 - **A story gives the same every time, and two versions can be compared:** a request that ran again gives the same answer, and `./check` runs all stories in both kinds of instance.
 - **200 means saved:** nothing changes there.
-- **It looks like Odin:** this is inside `hetianxia/sandbox.odin`, 60 lines more.
+- **It looks like Odin:** this is inside `runik/sandbox.odin`, 60 lines more.
 
 ## Before this is picked up again
 

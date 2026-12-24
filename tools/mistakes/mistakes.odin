@@ -42,7 +42,7 @@ Copy :: struct {
 	// The file it is in.
 	file:      string,
 	source:    string,
-	find:      string, // how this file calls hetianxia.find
+	find:      string, // how this file calls runik.find
 	handler:   string,
 	inserts:   [dynamic]Insert,
 	// A condition that is made always true and always false needs no mistake that turns it around.
@@ -50,7 +50,7 @@ Copy :: struct {
 }
 
 // The copy calls the framework by this name, whatever the file itself calls it.
-FRAMEWORK :: "hetianxia_mistakes"
+FRAMEWORK :: "runik_mistakes"
 
 main :: proc() {
 	if len(os.args) < 3 {
@@ -128,8 +128,8 @@ framework_in :: proc(file: ^ast.File) -> (path, name: string) {
 	for decl in file.decls {
 		if d, ok := decl.derived.(^ast.Import_Decl); ok {
 			text := strings.trim(d.relpath.text, `"`)
-			if strings.has_suffix(text, "/hetianxia") {
-				return text, d.name.text if d.name.text != "" else "hetianxia"
+			if strings.has_suffix(text, "/runik") {
+				return text, d.name.text if d.name.text != "" else "runik"
 			}
 		}
 	}

@@ -6,7 +6,7 @@ shows: notes/notes.odin:45: this switch forgets same, letters_only
 --- a/notes/notes.odin
 +++ b/notes/notes.odin
 @@ -30,8 +30,21 @@
- 	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body})
+ 	return runik.create(&caps.notes, Note{title = input.title, body = input.body})
  }
  
 +Change :: enum {
@@ -16,7 +16,7 @@ shows: notes/notes.odin:45: this switch forgets same, letters_only
 +}
 +
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
- 	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+ 	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 +	change := Change.title
 +	if strings.equal_fold(note.title, input.title) {
 +		change = .same if note.title == input.title else .letters_only
@@ -25,5 +25,5 @@ shows: notes/notes.odin:45: this switch forgets same, letters_only
 +	case .title:
 +	}
  	note.title = input.title
- 	hetianxia.update(&caps.notes, note)
+ 	runik.update(&caps.notes, note)
  	return

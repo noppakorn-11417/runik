@@ -39,9 +39,9 @@ The program that `./release` builds has nothing of this in it. In the trial it i
 `contract.tsp` stays as it is, and a handler gets no new word. This is the change of the trial:
 
 ```diff
--	for other in hetianxia.find(&caps.notes, "title", input.title) {
+-	for other in runik.find(&caps.notes, "title", input.title) {
 -		if other.id != note.id {
-+	for other in hetianxia.find(&caps.notes) {
++	for other in runik.find(&caps.notes) {
 +		if other.id != note.id && first_word(other.title) == first_word(input.title) {
  			return {}, Title_Taken{"another note has this title"}
 ```

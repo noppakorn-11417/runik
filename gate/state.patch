@@ -13,5 +13,5 @@ shows: notes/notes.odin:10: _turn belongs to the framework
 +		limit = 1
 +	}
  	for len(found) < limit {
- 		page := hetianxia.find(&caps.notes, after = after, limit = limit)
+ 		page := runik.find(&caps.notes, after = after, limit = limit)
  		for note in page {

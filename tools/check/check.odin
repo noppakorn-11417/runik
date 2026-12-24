@@ -6,7 +6,7 @@
 //	test      the framework and the emitter keep their promises, also under AddressSanitizer
 //	stories   every story gets the answers it expects: natively under AddressSanitizer, twice, and then in
 //	          the sandbox. Together the stories show every way an operation can end. An app with a database
-//	          runs them on one of the same kind, which HETIANXIA_TEST_DATABASE names
+//	          runs them on one of the same kind, which RUNIK_TEST_DATABASE names
 //	caught    with a mistake anywhere in a handler, some story gets another answer
 //	accepted  the contract, the stories and vocabulary.txt are the ones a human accepted
 //
@@ -171,7 +171,7 @@ contract :: proc() -> Step {
 		return {name = NAME, status = .skipped, note = "./generate installs what it needs to read contract.tsp"}
 	}
 	os.remove("build/contract/database.gen.odin") // the emitter writes it only for an app with a database
-	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "hetianxia-tsp", "--pretty=false", "--option", fmt.aprintf("hetianxia-tsp.emitter-output-dir=%sbuild/contract", root)})
+	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "runik-tsp", "--pretty=false", "--option", fmt.aprintf("runik-tsp.emitter-output-dir=%sbuild/contract", root)})
 	if exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
 	}
@@ -210,9 +210,9 @@ test :: proc() -> Step {
 	NAME :: "test"
 	STAMP :: "build/tests_passed"
 	has_node := os.exists("node_modules/@typespec")
-	database := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
+	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat hetianxia/*.odin hetianxia/*/*.odin hello/*.odin hello/stories/* hetianxia-tsp/*/*.js hetianxia-tsp/*/*.tsp hetianxia-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin hello/*.odin hello/stories/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/stories/* tools/module vocabulary.txt setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -235,18 +235,18 @@ test :: proc() -> Step {
 		return exit_code == 0
 	}
 	QUIET := []string{"-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
-	tests := []string{ODIN, "test", "hetianxia"}
-	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/hetianxia_test"}))
-	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/hetianxia_test_asan"}))
+	tests := []string{ODIN, "test", "runik"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/runik_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
 	if database != "" {
-		// Every adapter has to pass the suite of hetianxia/suite. These tests run it, and add what is only
+		// Every adapter has to pass the suite of runik/suite. These tests run it, and add what is only
 		// about this one.
-		tests = {ODIN, "test", "hetianxia/postgres"}
+		tests = {ODIN, "test", "runik/postgres"}
 		expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/postgres_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/postgres_test_asan"}))
 	}
-	if expect(&problems, module_of("hetianxia/sandbox_test")) {
-		tests = {ODIN, "test", "hetianxia/sandbox_test", with_module("hetianxia/sandbox_test")}
+	if expect(&problems, module_of("runik/sandbox_test")) {
+		tests = {ODIN, "test", "runik/sandbox_test", with_module("runik/sandbox_test")}
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
@@ -259,10 +259,10 @@ test :: proc() -> Step {
 		expect(&problems, {program_path("hello"), "stories", "hello/stories"})
 	}
 	append(&problems, ..what_the_lint_misses())
-	expect(&problems, odin({ODIN, "check", "hetianxia-tsp/test/everything"}, STRICT))
-	expect(&problems, module_of("hetianxia-tsp/test/everything"))
+	expect(&problems, odin({ODIN, "check", "runik-tsp/test/everything"}, STRICT))
+	expect(&problems, module_of("runik-tsp/test/everything"))
 	if has_node {
-		expect(&problems, {"node", "--test", "--test-reporter=dot", "hetianxia-tsp/test/emitter.test.js"})
+		expect(&problems, {"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"})
 	}
 	if len(problems) > 0 {
 		os.remove(STAMP)
@@ -333,7 +333,7 @@ stories :: proc() -> Step {
 caught :: proc() -> Step {
 	NAME :: "caught"
 	STAMP :: "build/caught_passed"
-	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt hetianxia/*.odin hetianxia/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
+	covered, _ := run({"sh", "-c", `cat "$0"/*.odin "$0"/stories/* "$0"/uncaught.txt runik/*.odin runik/*/*.odin tools/check/*.odin tools/mistakes/*.odin tools/module setup 2>&1`, app})
 	fingerprint := hash_of(covered)
 	last, _ := os.read_entire_file(STAMP, context.allocator)
 	if known, _, note := strings.partition(string(last), " "); known == fingerprint {
@@ -348,7 +348,7 @@ caught :: proc() -> Step {
 	return passed(NAME, note)
 }
 
-// database_of says where the stories of an app run: in the database that HETIANXIA_TEST_DATABASE names,
+// database_of says where the stories of an app run: in the database that RUNIK_TEST_DATABASE names,
 // for an app that has one. Each run has a store of its own there.
 database_of :: proc(dir: string) -> (env: []string, missing: string) {
 	name, _ := run({program_path(dir), "database"})
@@ -356,9 +356,9 @@ database_of :: proc(dir: string) -> (env: []string, missing: string) {
 	if name == "none" {
 		return slice.clone([]string{"DATABASE_URL="}), ""
 	}
-	address := os.get_env("HETIANXIA_TEST_DATABASE", context.allocator)
+	address := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 	if address == "" {
-		return nil, fmt.aprintf("%s keeps its rows in %s, and its stories run on one. ./serve sets up the one of compose.yaml, or name another in HETIANXIA_TEST_DATABASE", dir, name)
+		return nil, fmt.aprintf("%s keeps its rows in %s, and its stories run on one. ./serve sets up the one of compose.yaml, or name another in RUNIK_TEST_DATABASE", dir, name)
 	}
 	return slice.clone([]string{fmt.aprintf("DATABASE_URL=%s", address)}), ""
 }
@@ -381,7 +381,7 @@ Mistake :: struct {
 uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 	// The copy lies as deep as the app, so what it imports is in the same direction.
 	copy, module := fmt.aprintf("build/wrong/%s", dir), fmt.aprintf("build/%s_wrong.wasm", name_of(dir))
-	run({"sh", "-c", `rm -rf "$0" && mkdir -p "$0" && ln -sfn "$PWD/hetianxia" build/wrong/hetianxia`, copy})
+	run({"sh", "-c", `rm -rf "$0" && mkdir -p "$0" && ln -sfn "$PWD/runik" build/wrong/runik`, copy})
 	mistakes: []Mistake
 	refused: [dynamic]string // by the compiler
 	for {
@@ -392,7 +392,7 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 		if mistakes = read_mistakes(output); len(mistakes) == 0 {
 			return
 		}
-		output, exit_code = run({"tools/module", copy, module, "-o:minimal", "-define:HETIANXIA_MISTAKES=true"})
+		output, exit_code = run({"tools/module", copy, module, "-o:minimal", "-define:RUNIK_MISTAKES=true"})
 		if exit_code == 0 {
 			break
 		}
@@ -450,11 +450,11 @@ mistake_at :: proc(complaint: string) -> (number: string) {
 	if line > len(lines) {
 		return ""
 	}
-	CALL :: "hetianxia_mistakes.mistake("
+	CALL :: "runik_mistakes.mistake("
 	here := min(column - 1, len(lines[line - 1]))
 	before, after := lines[line - 1][:here], strings.trim_left(lines[line - 1][here:], "(!")
 	for word in ([]string{"forget", "ignore"}) {
-		after = strings.trim_prefix(after, fmt.tprintf("hetianxia_mistakes.%s(", word))
+		after = strings.trim_prefix(after, fmt.tprintf("runik_mistakes.%s(", word))
 	}
 	if strings.has_prefix(after, CALL) {
 		number, _, _ = strings.partition(after[len(CALL):], ")")
@@ -537,7 +537,7 @@ module_of :: proc(dir: string) -> []string {
 }
 
 with_module :: proc(dir: string) -> string {
-	return fmt.aprintf("-define:HETIANXIA_MODULE=%s%s", root, module_path(dir))
+	return fmt.aprintf("-define:RUNIK_MODULE=%s%s", root, module_path(dir))
 }
 
 module_path :: proc(dir: string) -> string {
@@ -547,7 +547,7 @@ module_path :: proc(dir: string) -> string {
 // program_of builds an app with its module inside, under AddressSanitizer. It runs stories, and it can try
 // them on handlers that are wrong.
 program_of :: proc(dir: string) -> []string {
-	return odin({ODIN, "build", dir, with_module(dir), "-define:HETIANXIA_MISTAKES=true"}, STRICT, ASAN, {fmt.aprintf("-out:%s", program_path(dir))})
+	return odin({ODIN, "build", dir, with_module(dir), "-define:RUNIK_MISTAKES=true"}, STRICT, ASAN, {fmt.aprintf("-out:%s", program_path(dir))})
 }
 
 program_path :: proc(dir: string) -> string {
@@ -702,12 +702,12 @@ explain :: proc(output: string) -> []Problem {
 					problem.message = fmt.aprintf("the contract does not let this operation %s %s: it has no @%s(%s)", strings.to_lower(right), row, pair[1], row)
 				}
 			}
-		case strings.contains(first, "procedure group 'hetianxia.find'"):
+		case strings.contains(first, "procedure group 'runik.find'"):
 			row, key := between(text, "$Row=", ","), between(text, "$Key=", ",")
-			problem.message = fmt.aprintf("this hetianxia.find does not fit. The text names a field of %s, the value has the type of that field, as in i64(5) or Order_State.paid, and after is a %s", row, key)
-		case strings.contains(first, "procedure group 'hetianxia."):
+			problem.message = fmt.aprintf("this runik.find does not fit. The text names a field of %s, the value has the type of that field, as in i64(5) or Order_State.paid, and after is a %s", row, key)
+		case strings.contains(first, "procedure group 'runik."):
 			row, key := between(text, "$Row=", ","), between(text, "$Key=", ",")
-			problem.message = fmt.aprintf("this hetianxia.%s does not fit. The id of a %s is a %s, and what may follow is a failure that the contract gives this operation", between(first, "'hetianxia.", "'"), row, key)
+			problem.message = fmt.aprintf("this runik.%s does not fit. The id of a %s is a %s, and what may follow is a failure that the contract gives this operation", between(first, "'runik.", "'"), row, key)
 		case strings.contains(first, "_Id' in a procedure argument"):
 			problem.message = fmt.aprintf("the type of this id is %s, and it has to be %s: the id of one table does not fit another", between(first, "of type '", "'"), between(first, " to '", "'"))
 		case strings.contains(first, "requires that its results must be handled"):
@@ -717,7 +717,7 @@ explain :: proc(output: string) -> []Problem {
 			forgotten := strings.fields(between(text, ":", "Suggestion"))
 			problem.message = fmt.aprintf("this switch forgets %s", strings.join(forgotten, ", "))
 		case strings.contains(first, "Cannot assign end value of type 'bool'"):
-			problem.message = "without a failure there is nothing `or_return` could answer with, as in hetianxia.read(&caps.notes, id, Not_Found{\"no such note\"})"
+			problem.message = "without a failure there is nothing `or_return` could answer with, as in runik.read(&caps.notes, id, Not_Found{\"no such note\"})"
 		case strings.contains(first, "_Caps' has no field"):
 			problem.message = fmt.aprintf("the contract gives this operation nothing called %s", between(first, "has no field '", "'"))
 		case strings.contains(first, "_Error' in return statement") || strings.contains(first, "_Error' in a procedure argument"):

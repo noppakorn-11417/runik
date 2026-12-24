@@ -25,7 +25,7 @@ Two more things hold an app back. It keeps every row in memory, 411 MB for a mil
 
 ### Who has what
 
-| | The core, `hetianxia` | An adapter, `hetianxia/sqlite` or `hetianxia/postgres` |
+| | The core, `runik` | An adapter, `runik/sqlite` or `runik/postgres` |
 |---|---|---|
 | Handlers | The words `read`, `exists`, `find`, `create`, `update`, `drop`, `query`, `query_one` and `execute`. They are the same for every database | Answers the questions behind the words |
 | The contract | `@table`, `@reads` and the other rights, `@index`, `@unique` | Makes tables and indexes that fit it |
@@ -101,13 +101,13 @@ So `notes_rename` loses the loop that looked for the title, and the one in `note
 
 ```odin
 notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
-	return hetianxia.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
+	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
 }
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
-	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 	note.title = input.title
-	hetianxia.update(&caps.notes, note)
+	runik.update(&caps.notes, note)
 	return
 }
 ```
@@ -129,7 +129,7 @@ To move `notes` to SQLite, `@database("sqlite")` goes into the contract, `?1`, `
 
 ```odin
 orders_read :: proc(caps: ^Orders_Read_Caps, input: Orders_Read_Request) -> (Order_View, Orders_Read_Error) {
-	return hetianxia.query_one(&caps.sql, #load("queries/order.sql", string), Order_View, Not_Found{"no such order"}, input.id)
+	return runik.query_one(&caps.sql, #load("queries/order.sql", string), Order_View, Not_Found{"no such order"}, input.id)
 }
 ```
 
@@ -145,7 +145,7 @@ pay(@path id: Order.id): Order | NotFound | NotOpen | NotInStock;
 
 ```odin
 orders_pay :: proc(caps: ^Orders_Pay_Caps, input: Orders_Pay_Request) -> (order: Order, err: Orders_Pay_Error) {
-	order = hetianxia.read(&caps.orders, input.id, Not_Found{"no such order"}) or_return
+	order = runik.read(&caps.orders, input.id, Not_Found{"no such order"}) or_return
 	if order.state != .open {
 		return {}, Not_Open{"this order is not open"}
 	}
@@ -156,11 +156,11 @@ orders_pay :: proc(caps: ^Orders_Pay_Caps, input: Orders_Pay_Request) -> (order:
 		}
 	}
 	// A row that is missing or has too little left does not change. Then the failure undoes the others too.
-	if hetianxia.execute(&caps.sql, #load("queries/take_from_stock.sql", string), order.lines) != len(items) {
+	if runik.execute(&caps.sql, #load("queries/take_from_stock.sql", string), order.lines) != len(items) {
 		return {}, Not_In_Stock{"the stock does not have every item of this order"}
 	}
 	order.state = .paid
-	hetianxia.update(&caps.orders, order)
+	runik.update(&caps.orders, order)
 	return
 }
 ```
@@ -369,7 +369,7 @@ Step 1 also moves to a newer Odin. Two changes of ours to its HTTP server and it
 
 ## Questions of the plan
 
-1. **Do words like `read` belong to the core or to an adapter, and what does a handler call?** To the core. A handler always says `hetianxia.read(...)`, whatever the database is. So round 1 of ADR 5 can start.
+1. **Do words like `read` belong to the core or to an adapter, and what does a handler call?** To the core. A handler always says `runik.read(...)`, whatever the database is. So round 1 of ADR 5 can start.
 2. **Do `@table` and the rights still belong to the core? And an app without a database?** Yes. They describe the app, and an adapter makes a database fit them. An app without `@table` names no database and has none inside.
 3. **What has to change to move to another database?** `@database("...")` in the contract, the `.sql` files, and the address in `DATABASE_URL`, which is a file for SQLite. `./generate` writes the rest. No handler and no story. The rows themselves have to be moved by hand.
 4. **How does SQLite do 5 and 6?** For 5 SQLite marks `random()` and the like as changing, and those are refused. For the clock it has to ask, and it asks one of ours, so `'now'` is found however it is spelled. For 6 a view with the name of the table only shows the rows of the caller. Upsert does not work there and is refused. All of it was tried, see [the page about SQLite](0006-the-sqlite-adapter.md).

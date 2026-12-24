@@ -8,8 +8,8 @@ cd "$(dirname "$0")" || exit 1
 [ -x .odin/odin ] && [ -f .odin/wasmtime/version ] || { echo "run ./setup first"; exit 1; }
 mkdir -p build
 
-HETIANXIA_TEST_DATABASE=$(tools/test_database)
-export HETIANXIA_TEST_DATABASE
+RUNIK_TEST_DATABASE=$(tools/test_database)
+export RUNIK_TEST_DATABASE
 # The runtime of AddressSanitizer has to come from the LLVM that built the compiler. On Linux it does two
 # things more than on macOS. It reports memory that is there at the end, and a command that is done does
 # not free any. And it moves stack frames elsewhere, where the framework does not see that a response

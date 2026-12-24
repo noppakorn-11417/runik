@@ -46,7 +46,7 @@ caught    FAILED
 With the fewest stories, it also said:
 
 ```
-    notes/notes.odin:54: no story notices when `hetianxia.drop(&caps.notes, input.id)` is left out
+    notes/notes.odin:54: no story notices when `runik.drop(&caps.notes, input.id)` is left out
 ```
 
 When no story even comes to a line, it says `no story gets here`.

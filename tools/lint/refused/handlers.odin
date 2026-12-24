@@ -3,7 +3,7 @@
 #+vet !unused //! a handler has no file tags
 package refused
 
-import "../../../hetianxia"
+import "../../../runik"
 import "core:fmt"
 import "core:os" //! a handler cannot import core:os
 
@@ -13,14 +13,14 @@ Kind :: enum {
 }
 
 Row :: struct {
-	id:   hetianxia.Id,
+	id:   runik.Id,
 	kind: Kind,
 }
 
-Not_Found :: distinct hetianxia.Failure(404) //! hetianxia.Failure is not in vocabulary.txt
+Not_Found :: distinct runik.Failure(404) //! runik.Failure is not in vocabulary.txt
 
 One_Caps :: struct {
-	now:  hetianxia.Time,
+	now:  runik.Time,
 	rows: []Row,
 }
 
@@ -48,12 +48,12 @@ unchecked :: proc(numbers: []int) -> int #no_bounds_check { //! a handler cannot
 	return numbers[0]
 }
 
-rows_nobody_uses :: proc(caps: ^One_Caps, id: hetianxia.Id) -> (err: Not_Found) {
-	_, found := hetianxia.read(&caps.rows, id) //! nobody uses this row: hetianxia.exists says whether it is there
-	_, found = hetianxia.read(&caps.rows, id) //! nobody uses this row: hetianxia.exists says whether it is there
-	_ = hetianxia.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: hetianxia.exists says whether it is there
-	hetianxia.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: hetianxia.exists says whether it is there
-	_ = hetianxia.exists(&caps.rows, id) //! nobody uses what hetianxia.exists says
+rows_nobody_uses :: proc(caps: ^One_Caps, id: runik.Id) -> (err: Not_Found) {
+	_, found := runik.read(&caps.rows, id) //! nobody uses this row: runik.exists says whether it is there
+	_, found = runik.read(&caps.rows, id) //! nobody uses this row: runik.exists says whether it is there
+	_ = runik.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: runik.exists says whether it is there
+	runik.read(&caps.rows, id, Not_Found{"no"}) or_return //! nobody uses this row: runik.exists says whether it is there
+	_ = runik.exists(&caps.rows, id) //! nobody uses what runik.exists says
 	return
 }
 
@@ -94,7 +94,7 @@ forgotten :: proc(kind: Kind) -> int {
 
 outside :: proc(caps: ^One_Caps, number: f32) -> int {
 	using caps //! Using_Stmt is outside the safe subset
-	first := &caps.rows[0] //! a handler has no pointers: & is only for hetianxia.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs
+	first := &caps.rows[0] //! a handler has no pointers: & is only for runik.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs
 	context.allocator = {} //! context belongs to the framework
 	bits := transmute(u32)number //! Type_Cast is outside the safe subset
 	size := size_of(int) //! size_of is a builtin a handler may not use, or name something after

@@ -2,7 +2,7 @@
 // lint allows, so every mistake is made at least once, and ./check sees whether each compiles.
 package all_of_odin
 
-import "../../../hetianxia"
+import "../../../runik"
 
 Kind :: enum {
 	tea,
@@ -10,7 +10,7 @@ Kind :: enum {
 	bread,
 }
 
-Item_Id :: distinct hetianxia.Id
+Item_Id :: distinct runik.Id
 
 Item :: struct {
 	id:    Item_Id,
@@ -18,17 +18,17 @@ Item :: struct {
 	name:  string,
 	count: i32,
 	price: f64,
-	until: Maybe(hetianxia.Time),
+	until: Maybe(runik.Time),
 	open:  bool,
 }
 
-Not_Found :: distinct hetianxia.Failure(404)
-Closed :: distinct hetianxia.Failure(409)
+Not_Found :: distinct runik.Failure(404)
+Closed :: distinct runik.Failure(409)
 
 Items :: #type proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error)
 Items_Caps :: struct {
-	now:   hetianxia.Time,
-	items: hetianxia.Cap(Item, Item_Id, {.Read, .Create, .Update, .Delete}, Items_Error),
+	now:   runik.Time,
+	items: runik.Cap(Item, Item_Id, {.Read, .Create, .Update, .Delete}, Items_Error),
 }
 Items_Request :: struct {
 	id:    Item_Id,
@@ -45,7 +45,7 @@ Items_Error :: union {
 
 Numbers :: #type proc(caps: ^Numbers_Caps, input: Numbers_Request) -> Numbers_Answer
 Numbers_Caps :: struct {
-	now: hetianxia.Time,
+	now: runik.Time,
 }
 Numbers_Request :: struct {
 	small:  i8,
@@ -65,8 +65,8 @@ Numbers_Answer :: struct {
 
 Merge :: #type proc(caps: ^Merge_Caps, input: Merge_Request) -> (Merge_Answer, Merge_Error)
 Merge_Caps :: struct {
-	now:   hetianxia.Time,
-	items: hetianxia.Cap(Item, Item_Id, {.Read}, Merge_Error),
+	now:   runik.Time,
+	items: runik.Cap(Item, Item_Id, {.Read}, Merge_Error),
 }
 Merge_Request :: struct {
 	id:     Item_Id,
@@ -87,7 +87,7 @@ Merge_Error :: union {
 
 Sum :: #type proc(caps: ^Sum_Caps, input: Sum_Request) -> Sum_Answer
 Sum_Caps :: struct {
-	now: hetianxia.Time,
+	now: runik.Time,
 }
 Sum_Request :: struct {
 	count: int,
@@ -96,21 +96,21 @@ Sum_Answer :: struct {
 	sum: int,
 }
 
-contract :: proc(app: ^hetianxia.App) {
-	hetianxia.table(app, "items", Item)
-	hetianxia.route(app, "POST /items", Items, items)
-	hetianxia.route(app, "POST /numbers", Numbers, numbers)
-	hetianxia.route(app, "POST /merge", Merge, merge)
-	hetianxia.route(app, "GET /sum/:count", Sum, sum)
+contract :: proc(app: ^runik.App) {
+	runik.table(app, "items", Item)
+	runik.route(app, "POST /items", Items, items)
+	runik.route(app, "POST /numbers", Numbers, numbers)
+	runik.route(app, "POST /merge", Merge, merge)
+	runik.route(app, "GET /sum/:count", Sum, sum)
 }
 
 main :: proc() {
-	hetianxia.run(contract)
+	runik.run(contract)
 }
 
 when ODIN_OS == .Freestanding {
 	@(export)
 	turn :: proc "c" () {
-		hetianxia.run(contract)
+		runik.run(contract)
 	}
 }

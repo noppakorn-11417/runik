@@ -1,8 +1,8 @@
 import "@typespec/http";
-import "hetianxia-tsp";
+import "runik-tsp";
 
 using Http;
-using Hetianxia;
+using Runik;
 
 /** An app without a database: nothing is kept, so nothing has to be picked. */
 @service(#{ title: "Hello" })

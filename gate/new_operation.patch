@@ -13,27 +13,27 @@ shows: notes/stories: no story shows GET /count succeeding
 +	count: i64,
 +}
 +
- Not_Found :: distinct hetianxia.Failure(404)
- Title_Taken :: distinct hetianxia.Failure(409)
+ Not_Found :: distinct runik.Failure(404)
+ Title_Taken :: distinct runik.Failure(409)
 +
 +// GET /count
 +// How many notes there are.
 +Notes_Count :: #type proc(caps: ^Notes_Count_Caps) -> Count
 +Notes_Count_Caps :: struct {
-+	now:   hetianxia.Time,
-+	notes: hetianxia.Cap(Note, Note_Id, {.Read}, hetianxia.No_Failure),
++	now:   runik.Time,
++	notes: runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
 +}
  
  // GET /notes
  // Notes whose title contains q, in the order they were made.
 @@ -79,6 +91,7 @@
- contract :: proc(app: ^hetianxia.App) {
- 	hetianxia.table(app, "notes", Note)
- 	hetianxia.unique(app, Note, "title", Title_Taken)
-+	hetianxia.route(app, "GET /count", Notes_Count, notes_count)
- 	hetianxia.route(app, "GET /notes", Notes_List, notes_list)
- 	hetianxia.route(app, "GET /notes/:id", Notes_Read, notes_read)
- 	hetianxia.route(app, "POST /notes", Notes_Create, notes_create, taken = {Title_Taken})
+ contract :: proc(app: ^runik.App) {
+ 	runik.table(app, "notes", Note)
+ 	runik.unique(app, Note, "title", Title_Taken)
++	runik.route(app, "GET /count", Notes_Count, notes_count)
+ 	runik.route(app, "GET /notes", Notes_List, notes_list)
+ 	runik.route(app, "GET /notes/:id", Notes_Read, notes_read)
+ 	runik.route(app, "POST /notes", Notes_Create, notes_create, taken = {Title_Taken})
 --- a/notes/contract.tsp
 +++ b/notes/contract.tsp
 @@ -17,6 +17,16 @@
@@ -57,11 +57,11 @@ shows: notes/stories: no story shows GET /count succeeding
 +++ b/notes/notes.odin
 @@ -2,6 +2,10 @@
  
- import "../hetianxia"
+ import "../runik"
  import "core:strings"
 +
 +notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
-+	return {i64(len(hetianxia.find(&caps.notes)))}
++	return {i64(len(runik.find(&caps.notes)))}
 +}
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
@@ -113,6 +113,6 @@ shows: notes/stories: no story shows GET /count succeeding
 +          "not": {}
 +        }
 +      },
-       "Hetianxia.Id": {
+       "Runik.Id": {
          "type": "integer",
          "format": "int64",

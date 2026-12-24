@@ -7,5 +7,5 @@
 set -eu
 cd "$(dirname "$0")"
 app=${1:-notes}
-[ -d node_modules ] || npm ci --no-fund --no-audit
-node_modules/.bin/tsp compile "$app/contract.tsp" --emit hetianxia-tsp --option "hetianxia-tsp.emitter-output-dir=$PWD/$app"
+[ -e node_modules/runik-tsp ] || npm ci --no-fund --no-audit
+node_modules/.bin/tsp compile "$app/contract.tsp" --emit runik-tsp --option "runik-tsp.emitter-output-dir=$PWD/$app"

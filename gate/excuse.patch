@@ -10,5 +10,5 @@ shows: notes/uncaught.txt:8: a story notices this one: take this line away
  notes_list: `limit = limit` is left out
      More notes are read than the page needs, and none of them is used. The answer is the same.
 +
-+notes_rename: `hetianxia.update(&caps.notes, note)` is left out
++notes_rename: `runik.update(&caps.notes, note)` is left out
 +    The note is there already.

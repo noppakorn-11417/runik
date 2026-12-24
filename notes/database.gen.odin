@@ -3,4 +3,4 @@
 package notes
 
 // The database of this app, from @database("postgres"). The handlers do not know which one it is.
-import _ "../hetianxia/postgres"
+import _ "../runik/postgres"

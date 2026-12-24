@@ -42,7 +42,7 @@ fortunes(): FortunePage;
 
 ```odin
 fortunes :: proc(caps: ^Fortunes_Caps) -> Fortune_Page {
-	found := hetianxia.query(&caps.sql, #load("queries/fortunes.sql", string), Fortune)
+	found := runik.query(&caps.sql, #load("queries/fortunes.sql", string), Fortune)
 	rows := make([dynamic]Fortune, 0, len(found) + 1)
 	append(&rows, ..found)
 	append(&rows, Fortune{message = "Additional fortune added at request time."})

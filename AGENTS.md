@@ -19,7 +19,7 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `caught` | the stories would notice a mistake: it makes your handlers wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `hetianxia/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept` or `./generate`. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -28,12 +28,12 @@ If `.odin/` is missing, run `./setup` once.
 ```odin
 package notes
 
-import "../hetianxia"
+import "../runik"
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
-	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 	note.title = input.title
-	hetianxia.update(&caps.notes, note)
+	runik.update(&caps.notes, note)
 	return
 }
 ```
@@ -42,16 +42,16 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 
 | Word | Meaning |
 |---|---|
-| `hetianxia.read(&caps.notes, id, Not_Found{"no such note"}) -> (Note, failure)` | one row. When it is not there, `or_return` answers with the failure |
-| `hetianxia.read(&caps.notes, id) -> (Note, bool)` | one row, and whether it is there, for when a missing one is no failure |
-| `hetianxia.exists(&caps.notes, id, Not_Found{"no such note"}) or_return` | for when you do not need the row itself. Without a failure it answers with a `bool` |
-| `hetianxia.find(&caps.notes, "title", "milk") -> []Note` | the rows whose field equals a value of the same type: `i64(5)` for an `i64`, `Order_State.paid` for an enum, `true` for a `Maybe(bool)` |
-| `hetianxia.find(&caps.notes) -> []Note` | every row |
+| `runik.read(&caps.notes, id, Not_Found{"no such note"}) -> (Note, failure)` | one row. When it is not there, `or_return` answers with the failure |
+| `runik.read(&caps.notes, id) -> (Note, bool)` | one row, and whether it is there, for when a missing one is no failure |
+| `runik.exists(&caps.notes, id, Not_Found{"no such note"}) or_return` | for when you do not need the row itself. Without a failure it answers with a `bool` |
+| `runik.find(&caps.notes, "title", "milk") -> []Note` | the rows whose field equals a value of the same type: `i64(5)` for an `i64`, `Order_State.paid` for an enum, `true` for a `Maybe(bool)` |
+| `runik.find(&caps.notes) -> []Note` | every row |
 | `..., newest = true, after = id, limit = 20)` | works with both kinds of `find`. Rows come in id order, or newest first. A page continues after the last row of the page before, in the same order; `after = 0` starts at the beginning. `limit` is an `int`: `limit = int(input.limit)` |
-| `hetianxia.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
-| `hetianxia.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
-| `hetianxia.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
-| `caps.now` | the time of this request, a `hetianxia.Time`: microseconds, so `caps.now - note.created > 24 * 60 * 60 * 1_000_000` is "more than a day ago" |
+| `runik.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
+| `runik.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
+| `runik.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
+| `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * 60 * 1_000_000` is "more than a day ago" |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
 - An operation sees what it wrote itself. Others see it when the operation has succeeded.
@@ -106,6 +106,6 @@ Not available: other pointers, global variables (constants are fine), `context`,
 
 # Working on the framework
 
-`SPEC.md` describes a turn. `hetianxia/` is the core, and it names no database. Everything about one database is in the package of its adapter, `hetianxia/postgres`, and `hetianxia/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `hetianxia/suite`.
+`SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
 
-After a change in `hetianxia/`, `hetianxia-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in twenty ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `hetianxia-tsp/`, run `./generate`.
+After a change in `runik/`, `runik-tsp/` or `tools/`, run `./gate/run` as well: it breaks the app in twenty ways and shows that `./check` notices each at the right step. After a change of `contract.tsp` or `runik-tsp/`, run `./generate`.

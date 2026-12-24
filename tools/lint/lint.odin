@@ -75,7 +75,7 @@ LANGUAGE := []string {
 }
 
 // Builtins that take a dynamic array by address. The other uses of `&` are `for &x in xs` and what an
-// operation may do with a table, as in hetianxia.read(&caps.notes, id).
+// operation may do with a table, as in runik.read(&caps.notes, id).
 GROWS := []string{"append", "inject_at", "ordered_remove", "unordered_remove", "pop"}
 
 Lint :: struct {
@@ -113,12 +113,12 @@ main :: proc() {
 }
 
 print_words :: proc() {
-	fmt.println("# Every outside name a handler may use. ./check builds this from hetianxia/words.odin")
+	fmt.println("# Every outside name a handler may use. ./check builds this from runik/words.odin")
 	fmt.println("# and tools/lint/lint.odin. A change needs ./accept.")
 	words: [dynamic]string
-	for decl in parse("hetianxia/words.odin").decls {
+	for decl in parse("runik/words.odin").decls {
 		value := decl.derived.(^ast.Value_Decl) or_continue
-		append(&words, fmt.aprintf("hetianxia.%s", value.names[0].derived.(^ast.Ident).name))
+		append(&words, fmt.aprintf("runik.%s", value.names[0].derived.(^ast.Ident).name))
 	}
 	slice.sort(words[:])
 	for word in words {
@@ -267,8 +267,8 @@ check_decl :: proc(l: ^Lint, decl: ^ast.Stmt) {
 	case ^ast.Import_Decl:
 		path := strings.trim(d.relpath.text, `"`)
 		name := path[strings.last_index_any(path, "/:") + 1:]
-		if strings.has_suffix(path, "/hetianxia") {
-			path = "hetianxia"
+		if strings.has_suffix(path, "/runik") {
+			path = "runik"
 		}
 		known := false
 		for word in l.words {
@@ -411,13 +411,13 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 		if callee, ok := n.expr.derived.(^ast.Selector_Expr); ok {
 			pkg, is_ident := callee.expr.derived.(^ast.Ident)
 			_, is_field := address_of(n.args[0]).derived.(^ast.Selector_Expr)
-			if is_ident && is_field && l.imports[pkg.name] == "hetianxia" {
+			if is_ident && is_field && l.imports[pkg.name] == "runik" {
 				l.addresses[n.args[0]] = true
 			}
 		}
 	case ^ast.Unary_Expr:
 		if n.op.kind == .And && !l.addresses[n] {
-			complain(l, n.pos, "a handler has no pointers: & is only for hetianxia.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs")
+			complain(l, n.pos, "a handler has no pointers: & is only for runik.read(&caps.notes, id) and its like, append(&xs, x) and for &x in xs")
 		}
 	case ^ast.Selector_Expr:
 		if strings.has_prefix(n.field.name, "_") {
@@ -471,7 +471,7 @@ visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 
 USING :: "a handler has no using: it hides where a name comes from"
 PARTIAL :: "a switch names every value: with #partial the compiler does not say which one is forgotten"
-UNUSED_ROW :: "nobody uses this row: hetianxia.exists says whether it is there"
+UNUSED_ROW :: "nobody uses this row: runik.exists says whether it is there"
 
 // map_type is the map that a variable is declared to be, as in `x: map[K]V`, `x := map[K]V{}` and
 // `x := make(map[K]V)`. There is no other way to have one, so nothing here needs to know about types.
@@ -494,7 +494,7 @@ map_type :: proc(type, value: ^ast.Expr) -> ^ast.Map_Type {
 	return found
 }
 
-// check_use finds `_, found := hetianxia.read(...)`, and an answer of hetianxia.exists that goes nowhere.
+// check_use finds `_, found := runik.read(...)`, and an answer of runik.exists that goes nowhere.
 check_use :: proc(l: ^Lint, names, values: []^ast.Expr) {
 	if len(names) == 0 || len(values) != 1 {
 		return
@@ -504,7 +504,7 @@ check_use :: proc(l: ^Lint, names, values: []^ast.Expr) {
 		case calls(l, values[0], "read"):
 			complain(l, values[0].pos, UNUSED_ROW)
 		case calls(l, values[0], "exists"):
-			complain(l, values[0].pos, "nobody uses what hetianxia.exists says")
+			complain(l, values[0].pos, "nobody uses what runik.exists says")
 		}
 	}
 }
@@ -517,7 +517,7 @@ calls :: proc(l: ^Lint, expr: ^ast.Expr, word: string) -> bool {
 	case ^ast.Call_Expr:
 		callee := e.expr.derived.(^ast.Selector_Expr) or_return
 		pkg := callee.expr.derived.(^ast.Ident) or_return
-		return l.imports[pkg.name] == "hetianxia" && callee.field.name == word
+		return l.imports[pkg.name] == "runik" && callee.field.name == word
 	}
 	return false
 }

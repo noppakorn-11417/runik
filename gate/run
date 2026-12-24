@@ -7,14 +7,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 failed=0
 [ -d node_modules ] || { echo "run ./generate first: some of the changes only show with the emitter"; exit 1; }
-HETIANXIA_TEST_DATABASE=$(tools/test_database)
-export HETIANXIA_TEST_DATABASE
+RUNIK_TEST_DATABASE=$(tools/test_database)
+export RUNIK_TEST_DATABASE
 
 # The gate judges ./check and not the change it runs on. So it starts with a copy where everything is accepted, also
 # when a story of this change still waits for ./accept. What passed there does not run again for each change.
 whole="$work/whole" copy="$work/project"
 mkdir -p "$whole/build"
-cp -R hetianxia hetianxia-tsp hello notes tools check setup package.json compose.yaml "$whole/"
+cp -R runik runik-tsp hello notes tools check setup package.json compose.yaml "$whole/"
 for shared in .odin node_modules; do
 	ln -s "$PWD/$shared" "$whole/$shared"
 done

@@ -42,7 +42,7 @@ For one text, in nanoseconds:
 
 ## What is built already
 
-The trial also tried one pass over a text without SIMD. That and a simpler way to write are in `hetianxia/json.odin` now, because rows from a database are mostly short texts, and SIMD does nothing for those:
+The trial also tried one pass over a text without SIMD. That and a simpler way to write are in `runik/json.odin` now, because rows from a database are mostly short texts, and SIMD does nothing for those:
 
 - **Reading goes through a text once.** Before it went through it four times: is it UTF-8, is there a zero, is it JSON, and then what does it say.
 - **Writing makes room for a value at once**, and not for each piece of it.

@@ -63,36 +63,36 @@ These are the handlers of `notes`. `notes_read` had five lines, and `notes_renam
 
 ```odin
 notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {
-	return hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"})
+	return runik.read(&caps.notes, input.id, Not_Found{"no such note"})
 }
 
 notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {
-	return hetianxia.create(&caps.notes, Note{title = input.title, body = input.body})
+	return runik.create(&caps.notes, Note{title = input.title, body = input.body})
 }
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
-	note = hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
-	for other in hetianxia.find(&caps.notes, "title", input.title) {
+	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+	for other in runik.find(&caps.notes, "title", input.title) {
 		if other.id != note.id {
 			return {}, Title_Taken{"another note has this title"}
 		}
 	}
 	note.title = input.title
-	hetianxia.update(&caps.notes, note)
+	runik.update(&caps.notes, note)
 	return
 }
 
 notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request) {
-	hetianxia.drop(&caps.notes, input.id)
+	runik.drop(&caps.notes, input.id)
 }
 ```
 
 `notes_list` keeps its loop in this step, and only gets `limit` and `q` as plain values. ADR 6 makes one query of it.
 
-Where a missing row is no failure, `note, found := hetianxia.read(&caps.notes, id)` works as before. When a handler only has to know that a row is there, it says so, in the same two forms, and the lint refuses a `read` whose row nobody uses:
+Where a missing row is no failure, `note, found := runik.read(&caps.notes, id)` works as before. When a handler only has to know that a row is there, it says so, in the same two forms, and the lint refuses a `read` whose row nobody uses:
 
 ```odin
-hetianxia.exists(&caps.notes, input.id, Not_Found{"no such note"}) or_return
+runik.exists(&caps.notes, input.id, Not_Found{"no such note"}) or_return
 ```
 
 Where a handler has to know that a client left something out, the field has no default and stays a `Maybe`. Not one line of the stories had to change.
@@ -102,7 +102,7 @@ What `./check` says now, where it said nothing before. The compiler finds all th
 ```
 notes/notes.odin:46: the type of this id is Id, and it has to be Note_Id: the id of one table does not fit another
 notes/notes.odin:50: this switch forgets same, letters_only
-notes/notes.odin:34: nobody looks at what hetianxia.exists says: put `or_return` after it, or ask with it in an `if`
+notes/notes.odin:34: nobody looks at what runik.exists says: put `or_return` after it, or ask with it in an `if`
 ```
 
 A few things are narrower than they sound, because a promise that the framework cannot keep is worse than none:

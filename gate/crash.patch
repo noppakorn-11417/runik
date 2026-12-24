@@ -9,8 +9,8 @@ shows: notes/stories/notes.tsv:8: notes_read crashed on GET /notes/:id {"id":9}
  }
  
  notes_read :: proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error) {
--	return hetianxia.read(&caps.notes, input.id, Not_Found{"no such note"})
-+	return hetianxia.find(&caps.notes)[input.id - 1], nil
+-	return runik.read(&caps.notes, input.id, Not_Found{"no such note"})
++	return runik.find(&caps.notes)[input.id - 1], nil
  }
  
  notes_create :: proc(caps: ^Notes_Create_Caps, input: Notes_Create_Request) -> Note {

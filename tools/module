@@ -4,7 +4,7 @@
 #   tools/module <app> <file.wasm> [more flags for odin]
 #
 # The stack is at the start of the memory of a module. It is small because all of it is wiped after every
-# turn, see put_back in hetianxia/sandbox.odin. With bulk-memory a copy is one instruction, not a loop.
+# turn, see put_back in runik/sandbox.odin. With bulk-memory a copy is one instruction, not a loop.
 set -eu
 app=$1
 out=$2

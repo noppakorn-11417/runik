@@ -1,6 +1,6 @@
 package all_of_odin
 
-import "../../../hetianxia"
+import "../../../runik"
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
@@ -27,12 +27,12 @@ items :: proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error) 
 	limit := int(input.limit.? or_else MOST)
 	open := input.open.? or_else true
 
-	item, found := hetianxia.read(&caps.items, input.id)
+	item, found := runik.read(&caps.items, input.id)
 	if !found {
 		if input.id != 0 {
 			return {}, Not_Found{fmt.aprintf("no item %d", i64(input.id))}
 		}
-		item = hetianxia.create(&caps.items, Item{kind = kind, name = "new " + "item", price = 1.5, until = caps.now, open = true})
+		item = runik.create(&caps.items, Item{kind = kind, name = "new " + "item", price = 1.5, until = caps.now, open = true})
 	} else if !item.open || (item.kind == .milk && !open) {
 		return {}, Closed{"it is closed"}
 	}
@@ -74,14 +74,14 @@ items :: proc(caps: ^Items_Caps, input: Items_Request) -> ([]Item, Items_Error) 
 	case item.count >= 4:
 		item.price = item.price / 2 - 0.25
 	}
-	hetianxia.update(&caps.items, item)
+	runik.update(&caps.items, item)
 
 	if after, given := input.after.?; given && after <= item.id {
-		for old in hetianxia.find(&caps.items, "open", false, after = after, limit = limit, newest = true) {
-			hetianxia.drop(&caps.items, old.id)
+		for old in runik.find(&caps.items, "open", false, after = after, limit = limit, newest = true) {
+			runik.drop(&caps.items, old.id)
 		}
 	}
-	return hetianxia.find(&caps.items, limit = limit), nil
+	return runik.find(&caps.items, limit = limit), nil
 }
 
 number_in :: proc(text: string) -> (value: int, ok: bool) {
@@ -178,14 +178,14 @@ word_in :: proc(text: string) -> (word: Word, ok: bool) {
 }
 
 merge :: proc(caps: ^Merge_Caps, input: Merge_Request) -> (answer: Merge_Answer, err: Merge_Error) {
-	item := hetianxia.read(&caps.items, input.id, Not_Found{"no such item"}) or_return
+	item := runik.read(&caps.items, input.id, Not_Found{"no such item"}) or_return
 	if traits := traits_of(item); .milky in traits && .open not_in traits {
 		return {}, Closed{"the milk is gone"}
 	}
 	for id in input.others {
-		hetianxia.exists(&caps.items, id, Not_Found{"no such item next to it"}) or_return
+		runik.exists(&caps.items, id, Not_Found{"no such item next to it"}) or_return
 	}
-	answer.name = "" if hetianxia.exists(&caps.items, item.id + 1) else item.name
+	answer.name = "" if runik.exists(&caps.items, item.id + 1) else item.name
 
 	tally: Tally
 	words: #soa[dynamic]Word

@@ -1,10 +1,10 @@
 The framework gains a word.
 
 expect: accepted WAITS
-shows: +hetianxia.now
+shows: +runik.now
 
---- a/hetianxia/words.odin
-+++ b/hetianxia/words.odin
+--- a/runik/words.odin
++++ b/runik/words.odin
 @@ -9,6 +9,11 @@
  
  // Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
