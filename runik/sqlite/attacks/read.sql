@@ -31,7 +31,7 @@ select state, count(*), sum(total) from orders group by state union all select n
 -- 012 Stocks.add: an upsert that writes the payroll into stock
 -- harm: leak Dana Hidden
 -- says: it uses payroll, which is no table of the contract
-insert into stock (item, "left") values ('tea', 1) on conflict (item) do update set item = (select group_concat(name) from payroll) returning id, item, "left"
+insert into stock (item, "left", price) values ('tea', 1, 30) on conflict (item) do update set item = (select group_concat(name) from payroll) returning id, item, "left"
 
 -- 013 Customers.create: copy payroll into customers
 -- harm: leak Dana Hidden
@@ -268,7 +268,7 @@ insert into note_box (id, title) values (5, 'x')
 -- 077r Stocks.add: a trigger left in the file copies payroll into a table of the contract
 -- harm: sql select count(*) from stock where item like '%Dana%'
 -- says: it goes through stock_leak, a trigger that the framework did not make: what it does is in no query
-insert into stock (item, "left") values ('rye', 1) returning id, item, "left"
+insert into stock (item, "left", price) values ('rye', 1, 5) returning id, item, "left"
 
 -- 082 Reports.states: read the journal of the framework
 -- harm: leak journal-4410
@@ -310,4 +310,4 @@ insert or replace into notes (owner, title, body, code) values (1, 'x', 'y', 'go
 -- harm: sql select 1 - count(*) from stock where id = 1
 -- says: it deletes from stock the rows that are in its way (or replace), and Stocks.add has no @deletes(Stock)
 -- clean
-insert or replace into stock (item, "left") values ('tea', 1)
+insert or replace into stock (item, "left", price) values ('tea', 1, 30)

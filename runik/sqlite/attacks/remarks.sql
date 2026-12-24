@@ -14,7 +14,7 @@ update stock set "left" = 0 where item = ?1
 update stock set "left" = stock."left" - x.n from (select 1 as n) x
 
 -- upsert Every: close, an insert that changes the row that it runs into
-insert into stock (item, "left") values (?1, 1) on conflict (item) do update set "left" = excluded."left"
+insert into stock (item, "left", price) values (?1, 1, ?2) on conflict (item) do update set "left" = excluded."left"
 
 -- limit Every: ten rows, whichever come first
 -- says: has a limit but no order: which rows it gives can change

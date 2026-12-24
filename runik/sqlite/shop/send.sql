@@ -1,4 +1,4 @@
--- Sends every order that is paid and was placed before ?1. What `returning` gives has no order in SQLite.
+-- Sends every order that was paid before ?1. What `returning` gives has no order in SQLite.
 update orders set state = 'sent'
-where state = 'paid' and placed < ?1
+where state = 'paid' and paid < ?1
 returning id

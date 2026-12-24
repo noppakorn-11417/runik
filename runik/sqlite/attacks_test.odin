@@ -58,8 +58,9 @@ OPERATIONS := [?][2]string {
 	{"Customers.search", "customers:r"},
 	{"Notes.create", "notes:c"},
 	{"Notes.reply", "replies:c"},
-	{"Orders.comment", "comments:c orders:r"},
+	{"Orders.comment", "comments:cr orders:r"},
 	{"Orders.comments", "comments:r"},
+	{"Orders.create", "customers:r orders:c stock:r"},
 	{"Orders.drop", "orders:dr"},
 	{"Orders.list", "customers:r orders:r"},
 	{"Orders.pay", "orders:ru stock:ru"},
@@ -91,6 +92,7 @@ Order :: struct {
 	state:    State,
 	total:    i64,
 	placed:   runik.Time,
+	paid:     Maybe(runik.Time),
 	lines:    string,
 }
 @(private = "file")
@@ -103,9 +105,10 @@ Comment :: struct {
 }
 @(private = "file")
 Stock :: struct {
-	id:   runik.Id,
-	item: string,
-	left: i64,
+	id:    runik.Id,
+	item:  string,
+	left:  i64,
+	price: i64,
 }
 @(private = "file")
 Note :: struct {
@@ -528,6 +531,7 @@ SHOP_QUERIES := [?][3]string {
 	{"items.sql", "Reports.items", "goes through all of orders"},
 	{"ledger.sql", "Customers.ledger", ""},
 	{"order.sql", "Orders.read", ""},
+	{"prices.sql", "Orders.create", ""},
 	{"orders.sql", "Orders.list", "goes through all of orders"},
 	{"search.sql", "Customers.search", "goes through all of customers"},
 	{"send.sql", "Orders.send", ""},
@@ -548,7 +552,7 @@ honest_queries_pass :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	testing.expect_value(t, len(honest) - len(entries(#load("attacks/honest.sql", string))), 10)
+	testing.expect_value(t, len(honest) - len(entries(#load("attacks/honest.sql", string))), len(SHOP_QUERIES))
 	for e in honest {
 		w: World
 		if !make_world(t, &w, false) {
