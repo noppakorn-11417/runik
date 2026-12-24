@@ -1813,6 +1813,11 @@ columns_in_another_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.show(suite.ask(&app, "GET /people")), PEOPLE)
 	look(t, path, "create table new (id integer primary key autoincrement, last text not null, first text not null) strict; insert into new (id, last, first) select id, last, first from people; drop table people; alter table new rename to people")
 	testing.expect_value(t, suite.show(suite.ask(&app, "GET /people")), PEOPLE)
+	// A column that has no field is a fault for as long as it is there, and no longer.
+	look(t, path, "alter table people add column extra text")
+	testing.expect_value(t, suite.ask(&app, "GET /people").status, 500)
+	look(t, path, "alter table people drop column extra")
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /people")), PEOPLE)
 }
 
 // An answer of many rows is too big also when their values are null: each row takes room.

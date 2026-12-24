@@ -892,18 +892,18 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 		}
 	}
 
+	// Whether the columns fit the row type is looked at after the first step: when somebody changed the tables,
+	// SQLite reads the statement again there, and its columns may be others.
 	fit: ^runik.Fit
 	wants_rows := q.verb == .Read || q.verb == .Find || (q.verb == .Query && !q.counts)
 	if wants_rows {
 		known: bool
 		if fit, known = found.fits[q.row.id]; !known {
+			caller := context.allocator
 			context.allocator = heap()
 			fit = runik.fit_columns(found.columns, q.row)
 			found.fits[q.row.id] = fit
-		}
-		if fit.problem != "" {
-			q.problem = fit.problem
-			return .Refused
+			context.allocator = caller
 		}
 	}
 	conn.role = role // a statement that SQLite reads again is asked about again
@@ -924,6 +924,10 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 			found.fits[q.row.id] = fit
 			context.allocator = caller
 		}
+		if wants_rows && count == 0 && fit.problem != "" && (result == .ROW || result == .DONE) {
+			q.problem = fit.problem
+			return .Refused
+		}
 		if result == .DONE {
 			break
 		}
@@ -933,10 +937,6 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 		count += 1
 		if !wants_rows {
 			continue
-		}
-		if fit.problem != "" {
-			q.problem = fit.problem
-			return .Refused
 		}
 		row, _ := mem.alloc(size, 8)
 		bytes += size // a row takes room also when its values are null
