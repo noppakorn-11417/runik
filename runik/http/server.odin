@@ -1,4 +1,12 @@
 #+vet explicit-allocators
+// Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
+// and main.odin, and with Odin's LICENSE. It has two changes, and goes once Odin has them or something like
+// them: then runik imports core:http/server again.
+//
+//   - An idle keep-alive connection waits for its next request in 512 bytes of its own (`_idle_buf`), not in a
+//     4 KiB arena block: 39% less memory for each connection that is held. In server.odin and scanner.odin.
+//   - TCP_NODELAY is set once on each listener, and accepted connections inherit it, instead of once for each
+//     connection. In server.odin.
 package http_server
 
 import "base:intrinsics"
@@ -199,7 +207,7 @@ Thread :: struct {
 	accepts:     [MAX_ACCEPTS]^nbio.Operation,
 	curr_date:   ^nbio.Operation,
 	id:          int,
-	connections:        xar.Freelist_Array(Connection, 8),
+	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
 	active_connections: int,
 	date:               [DATE_LENGTH]byte,
 	free_arenas:        [BUCKETS]_Arena_Bucket,
@@ -247,6 +255,8 @@ Connection :: struct {
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
+	// Where an idle keep-alive connection receives its next request line, so that waiting holds no arena block.
+	_idle_buf:         [_IDLE_BUF_SIZE]byte,
 }
 
 _transaction_allocator_destroy :: proc(c: ^Connection) {
@@ -756,7 +766,10 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, i: int) {
 	thread.active_connections += 1
 	sync.atomic_add_explicit(&thread.s._connections, 1, .Relaxed)
 
-	_ = net.set_option(c.socket, .TCP_Nodelay, true)
+	// Elsewhere the connection has it from the listener (`serve`).
+	when ODIN_OS == .Windows {
+		_ = net.set_option(c.socket, .TCP_Nodelay, true)
+	}
 	_serve_connection(c)
 }
 
@@ -987,7 +1000,7 @@ _serve_connection :: proc(c: ^Connection) {
 	c.transaction_arena.c       = c
 	c.transaction_arena.backing = backing
 
-	if err := _scanner_reset(&c.scanner, c, reuse_block = true); err != nil {
+	if err := _scanner_reset(&c.scanner, c); err != nil {
 		log.errorf("http[t=%v][c=%v]: msg=\"scanner_reset allocation error\", err=%v", _td.id, c.socket, err)
 		_connection_destroy(c)
 		return
@@ -1288,6 +1301,11 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 
 	if sync.atomic_load(&s._shutdown_op) == nil && !sync.atomic_load(&s.shutting_down) {
 		_prep_shutdown_op(s)
+	}
+
+	// Accepted connections inherit it, which saves a system call for each one. Not on Windows.
+	when ODIN_OS != .Windows {
+		_ = net.set_option(s.socket, .TCP_Nodelay, true)
 	}
 
 	if thread_err := _setup_threads(s); thread_err != nil {

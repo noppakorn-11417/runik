@@ -1,4 +1,5 @@
 #+vet explicit-allocators
+// Altered: see the top of server.odin.
 package http_server
 
 import "base:runtime"
@@ -57,6 +58,7 @@ Scanner :: struct {
 }
 
 _MULTIPLIER          :: 512
+_IDLE_BUF_SIZE       :: _MULTIPLIER
 _BODY_BUF_SIZE       :: 16 * mem.Kilobyte - size_of(_Arena_Block)
 _STREAM_MAX_BUF_SIZE :: 256 * mem.Kilobyte - size_of(_Arena_Block)
 _RETAIN_MAX_BUF_SIZE :: 32 * mem.Megabyte
@@ -143,18 +145,11 @@ _scanner_reset_arena :: proc(s: ^Scanner, a: ^Arena, c: ^Connection) -> (kept: b
 	return true, nil
 }
 
-_scanner_reset :: proc(s: ^Scanner, c: ^Connection, reuse_block := false) -> (err: runtime.Allocator_Error) {
+_scanner_reset :: proc(s: ^Scanner, c: ^Connection) -> (err: runtime.Allocator_Error) {
 	is_pumping := s.is_pumping
 	kept := _scanner_reset_arena(s, &c.transaction_arena, c) or_return
 	if !kept {
-		if reuse_block &&
-		   c.transaction_arena.tail != nil &&
-		   c.transaction_arena.tail.prev == nil &&
-		   len(c.transaction_arena.tail.data) == ARENA_SIZE {
-			_arena_block_reset(c.transaction_arena.tail)
-		} else {
-			_transaction_allocator_destroy(c)
-		}
+		_transaction_allocator_destroy(c)
 		s^ = {
 			c          = c,
 			is_pumping = is_pumping,
@@ -404,6 +399,16 @@ _scanner_initial_buf_size :: proc(s: ^Scanner) -> int {
 
 _scanner_prepare_recv_buf :: proc(s: ^Scanner) -> bool {
 	if s.scan.allocator != s.allocator {
+		// A keep-alive connection spends most of its life waiting for the next request. It waits in a buffer
+		// of its own, and the bytes move to the transaction arena once they come (`_scanner_pump_buffered`).
+		if s.read_head == s.write_head && s.scan.allocator == &s.c.transaction_arena && _is_scanning_request_line(s.c) {
+			s.buf          = s.c._idle_buf[:]
+			s.read_head    = 0
+			s.write_head   = 0
+			s.allocator    = nil
+			s.buf_reusable = false
+			return true
+		}
 		return _scanner_replace_buf(s, s.scan.allocator, _scanner_initial_buf_size(s))
 	}
 

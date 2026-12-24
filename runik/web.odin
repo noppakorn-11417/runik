@@ -4,7 +4,7 @@ package runik
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
-import http "core:http/server"
+import http "http"
 import "core:net"
 import "core:slice"
 import "core:strings"

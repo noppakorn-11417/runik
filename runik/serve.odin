@@ -2,7 +2,7 @@
 package runik
 
 import "core:fmt"
-import http "core:http/server"
+import http "http"
 import "core:mem"
 import "core:nbio"
 import "core:net"

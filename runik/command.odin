@@ -2,7 +2,7 @@
 package runik
 
 import "core:fmt"
-import http "core:http/server"
+import http "http"
 import "core:net"
 import "core:os"
 import "core:strconv"
