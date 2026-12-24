@@ -1,6 +1,6 @@
 # The Postgres adapter
 
-This belongs to [ADR 6](0006-handlers-can-use-all-of-sql.md). Everything here was tried with Postgres 18.7, outside this repository.
+This belongs to [ADR 6](0006-handlers-can-use-all-of-sql.md). Everything here was tried with Postgres 18.7, outside this repository, in two parts. Asking, saving and starting again ran in the adapter of the trial. Reading a query, the rights and the rows of others were tried with a small Python program that talks to Postgres as the app would.
 
 ## What every adapter has to do, and how
 
@@ -17,9 +17,9 @@ This belongs to [ADR 6](0006-handlers-can-use-all-of-sql.md). Everything here wa
 
 A question goes out, and the thread turns to other requests. When the answer is there, the handler starts again from its first line and gets the answers that it already had. The connections are shared, and questions go out one after the other without waiting for the answers of others.
 
-An operation that writes has a transaction that is `serializable`: the result is as if one request had run after the other. When two get in each other's way, Postgres stops one of them, and it starts from nothing. After eight tries it runs alone, and the others wait. So whoever writes a handler does not have to think about it. A test let 64 clients take from the same stock and counted what was left.
+An operation that writes has a transaction that is `serializable`: the result is as if one request had run after the other. When two get in each other's way, Postgres stops one of them, and it starts from nothing. After eight tries it runs alone, and the others wait. So whoever writes a handler does not have to think about it. A test let 64 clients take from the same stock and counted what was left. When all of them want the same ten things, paying goes from 10,800 a second to 2,700.
 
-Two programs on one database: 1,200 requests, 400 of them on the same row. All got a 200. 1,435 times a request started from nothing.
+Two programs on one database got 1,200 requests, 400 of them for the same row. Postgres stopped a request 1,473 times because another one had changed what it read. Each of them ran again, and all 1,200 got a 200.
 
 ## How a query is kept inside its rights
 
