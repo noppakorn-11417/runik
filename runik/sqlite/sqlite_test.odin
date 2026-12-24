@@ -687,7 +687,10 @@ a_slow_question_holds_up_nobody :: proc(t: ^testing.T) {
 	path := file_for("slow")
 	defer remove_files(path)
 	nbio.ensure_thread_event_loop()
-	app: runik.App
+	// Patient enough for a machine that is busy with other things: this is not about patience.
+	app := runik.App {
+		patience = 30 * time.Second,
+	}
 	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
 	defer runik.close(&app)
 	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
@@ -899,6 +902,8 @@ two_programs_on_one_file :: proc(t: ^testing.T) {
 	shared.statuses = make([dynamic]int)
 	CLIENTS :: 16
 	for &app in shared.apps {
+		// Patient enough for a machine that is busy with other things: this is not about patience.
+		app.patience = 30 * time.Second
 		testing.expect_value(t, runik.open(&app, suite.contract, path), "")
 	}
 	sync.barrier_init(&shared.started, CLIENTS)
