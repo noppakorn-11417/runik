@@ -534,9 +534,9 @@ another_address :: proc(t: ^testing.T) {
 
 	context.allocator = context.temp_allocator
 	for wrong in ([]string{"localhost", "127.0.0.1:80", "[::1]", "[::1]:80", "1.2.3"}) {
-		testing.expect_value(t, serve_command(test_contract, "8080", "", false, wrong), fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", wrong))
+		testing.expect_value(t, serve_command(test_contract, {address = wrong}), fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", wrong))
 	}
-	testing.expect_value(t, serve_command(test_contract, "8080", "record.tsv", false, "0.0.0.0"), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
+	testing.expect_value(t, serve_command(test_contract, {record = "record.tsv", address = "0.0.0.0"}), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
 }
 
 // A file of web comes with its type and ETag, and a browser that has it hears 304. Nothing else is a file.
@@ -760,8 +760,31 @@ serve_needs_the_sandbox_or_an_explicit_no :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	// The tests have no module inside. With a port that is none, a mistake here cannot serve for ever.
 	nothing :: proc(app: ^App) {}
-	testing.expect(t, strings.has_prefix(serve_command(nothing, "8080", "", false, ""), "this program has no sandbox"))
-	testing.expect_value(t, serve_command(nothing, "none", "", true, ""), `"none" is not a port`)
+	testing.expect(t, strings.has_prefix(serve_command(nothing, {}), "this program has no sandbox"))
+	testing.expect_value(t, serve_command(nothing, {argument = "none", native = true}), `"none" is not a port`)
+}
+
+// An app that opened without its database answers what needs none, and says why it cannot do the rest.
+@(test)
+an_app_without_its_database :: proc(t: ^testing.T) {
+	contract :: proc(app: ^App) {
+		Caps :: struct {now: Time, items: Cap(Item, Item_Id, {.Read}, No_Failure)}
+		all :: proc(caps: ^Caps) -> []Item {
+			return find(&caps.items)
+		}
+		table(app, "items", Item)
+		route(app, "GET /items", type_of(all), all)
+		route(app, "GET /fixed", type_of(fixed), fixed)
+	}
+	app := App {
+		no_database = true,
+	}
+	expect_open(t, &app, contract)
+	defer close(&app)
+	expect_call(t, &app, "GET /fixed", 200, `{"text":"fixed"}`)
+	expect_call(t, &app, "GET /items", 503, `{"error":"unavailable","message":"the app runs without its database"}`)
+	context.allocator = context.temp_allocator
+	testing.expect_value(t, serve_command(contract, {record = "record.tsv", no_database = true}), "--record starts from rows, which --no-database does without: leave out one of them")
 }
 
 // The core knows no database: not in an import, not in a name, not in a comment. A database is a folder

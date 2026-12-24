@@ -241,6 +241,7 @@ In a block with nothing in it to make wrong, such as a `case` that only returns 
 build/notes_release serve [port] opens only the app, with the database that DATABASE_URL names
     --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
     --quiet                      writes no line for each request
+    --no-database                opens it without its database: an operation with a table answers 503, the others work
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story
 build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs
 build/notes stories <dir>        runs every story, and says which outcomes have no story yet

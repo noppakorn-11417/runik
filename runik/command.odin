@@ -34,6 +34,8 @@ USAGE :: `usage:
                         the whole app with it
     --quiet             write no line for each request. What handlers log, and what went wrong, still
                         comes out
+    --no-database       open without the database. An operation with a table answers 503, and the others
+                        and the files of web work
   replay <file>         run today's handlers on a record or a story and print the differences
     --native            without the sandbox
   stories <dir>         run every story in a directory, and check that together they show every way an
@@ -62,27 +64,30 @@ module_inside :: proc() -> []byte {
 command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	context.allocator = store_allocator()
 	name := args[0] if len(args) > 0 else ""
-	native, quiet, record, memory, address, argument := false, false, "", "", "", ""
+	o: Options
 	rest := args[1:] if len(args) > 1 else nil
 	for i := 0; i < len(rest); i += 1 {
 		switch {
 		case rest[i] == "--native":
-			native = true
+			o.native = true
 		case rest[i] == "--quiet":
-			quiet = true
+			o.quiet = true
+		case rest[i] == "--no-database":
+			o.no_database = true
 		case rest[i] == "--record" && i + 1 < len(rest):
-			record = rest[i + 1]
+			o.record = rest[i + 1]
 			i += 1
 		case rest[i] == "--address" && i + 1 < len(rest):
-			address = rest[i + 1]
+			o.address = rest[i + 1]
 			i += 1
 		case rest[i] == "--memory" && i + 1 < len(rest):
-			memory = rest[i + 1]
+			o.memory = rest[i + 1]
 			i += 1
-		case argument == "":
-			argument = rest[i]
+		case o.argument == "":
+			o.argument = rest[i]
 		}
 	}
+	argument := o.argument
 
 	when MISTAKES {
 		if name == "caught" && len(args) == 5 {
@@ -97,9 +102,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	problem := USAGE
 	switch {
 	case name == "serve":
-		problem = serve_command(contract, argument if argument != "" else "8080", record, native, address, quiet)
+		problem = serve_command(contract, o)
 	case name == "stories" && argument != "":
-		return 0 if stories(contract, argument, memory) == 0 else 1
+		return 0 if stories(contract, argument, o.memory) == 0 else 1
 	case name == "replay" && argument != "":
 		text, err := os.read_entire_file(argument, context.allocator)
 		if err != nil {
@@ -107,9 +112,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			break
 		}
 		app: App
-		if problem = open_to_try(&app, contract, nil if native else module_inside()); problem == "" {
+		if problem = open_to_try(&app, contract, nil if o.native else module_inside()); problem == "" {
 			defer close(&app)
-			return 0 if replay(&app, argument, string(text), native) == 0 else 1
+			return 0 if replay(&app, argument, string(text), o.native) == 0 else 1
 		}
 	case name == "queries" && argument != "":
 		return describe_queries(contract, argument)
@@ -124,27 +129,45 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	return 0
 }
 
+// Options is what stands behind the name of a command. A command looks at those it knows.
 @(private)
-serve_command :: proc(contract: proc(app: ^App), port_text, record: string, native: bool, address_text := "", quiet := false) -> (problem: string) {
-	port, ok := strconv.parse_int(port_text)
-	if !ok {
-		return fmt.aprintf("%q is not a port", port_text)
+Options :: struct {
+	argument:    string, // the port, the file or the folder
+	address:     string,
+	record:      string,
+	memory:      string,
+	native:      bool,
+	quiet:       bool,
+	no_database: bool,
+}
+
+@(private)
+serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string) {
+	port := 8080
+	if o.argument != "" {
+		ok: bool
+		if port, ok = strconv.parse_int(o.argument); !ok {
+			return fmt.aprintf("%q is not a port", o.argument)
+		}
 	}
 	address: net.Address // nil answers on 127.0.0.1
-	if address_text != "" {
+	if o.address != "" {
 		// An address alone, without a port or a name.
-		address = net.parse_address(address_text)
+		address = net.parse_address(o.address)
 		_, is_ip4 := address.(net.IP4_Address)
-		if address == nil || strings.contains_any(address_text, "[]") || (is_ip4 && strings.contains_rune(address_text, ':')) {
-			return fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", address_text)
-		}
-		if record != "" {
-			// A record holds everything that clients send.
-			return "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address"
+		if address == nil || strings.contains_any(o.address, "[]") || (is_ip4 && strings.contains_rune(o.address, ':')) {
+			return fmt.aprintf("%q is not an address, such as 0.0.0.0 or ::1", o.address)
 		}
 	}
+	switch {
+	case o.record != "" && o.address != "":
+		// A record holds everything that clients send.
+		return "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address"
+	case o.record != "" && o.no_database:
+		return "--record starts from rows, which --no-database does without: leave out one of them"
+	}
 	module := module_inside()
-	if module == nil && !native {
+	if module == nil && !o.native {
 		return "this program has no sandbox for its handlers. ./release builds one that has, and `serve --native` goes without"
 	}
 	app: App
@@ -152,17 +175,18 @@ serve_command :: proc(contract: proc(app: ^App), port_text, record: string, nati
 		app.learns = true
 	}
 	defer close(&app)
-	if record != "" {
-		if problem = open_to_try(&app, contract, nil if native else module); problem != "" {
+	app.no_database = o.no_database
+	if o.record != "" {
+		if problem = open_to_try(&app, contract, nil if o.native else module); problem != "" {
 			return
 		}
-		if problem = restore(&app, record); problem != "" {
+		if problem = restore(&app, o.record); problem != "" {
 			return
 		}
-	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if native else module); problem != "" {
+	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if o.native else module); problem != "" {
 		return
 	}
-	app.quiet = quiet
+	app.quiet = o.quiet
 	return serve(&app, address, port, proc(server: ^http.Server) {
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 			return http.shutdown_async((^http.Server)(server))

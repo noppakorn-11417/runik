@@ -21,6 +21,7 @@ App :: struct {
 	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
 	threads:     int, // that answer requests at most. 0 is one for each processor, and an adapter may make it fewer
 	learns:      bool, // ./dev gives it queries after it opened, and the adapter reads each when a turn asks it first
+	no_database: bool, // it opened without its database, so an operation with a table answers 503
 	problem:     string, // the first thing that is wrong with the contract
 	fingerprint: u64, // of the contract, to compare with the one in the sandbox
 	sandbox:     Sandbox,
@@ -138,7 +139,7 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 	switch {
 	case too_many_adapters:
 		return "an app has one database, and this program was built with two adapters"
-	case len(app.tables) == 0:
+	case len(app.tables) == 0 || app.no_database:
 		return "" // nothing to keep, so nothing is opened
 	case the_adapter == nil:
 		return `the contract has tables, and the app has no database: name one in contract.tsp, as in @database("...")`
@@ -338,6 +339,11 @@ start :: proc(t: ^Turn) {
 @(private)
 begin :: proc(t: ^Turn) {
 	context.allocator, context.temp_allocator = t.memory, t.memory
+	if t.app.no_database && t.route.stores {
+		unavailable(t, "the app runs without its database")
+		finished(t)
+		return
+	}
 	if t.app.adapter == nil || !t.route.stores {
 		run_handler(t)
 		return
