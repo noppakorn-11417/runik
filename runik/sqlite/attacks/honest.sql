@@ -2,6 +2,10 @@
 -- touches: creates customers (name); reads customers (id)
 insert into customers (name) values (?1) returning id
 
+-- create_in_capitals Customers.create: the same, with names in other capitals than the file
+-- touches: creates customers (name); reads customers (id)
+insert into Customers (NAME) values (?1) returning ID
+
 -- rename Customers.rename: a new name, by the id that the handler has
 -- touches: reads customers (id); updates customers (name)
 update customers set name = ?2 where id = ?1 returning id

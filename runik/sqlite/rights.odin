@@ -136,20 +136,47 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 		r.others[module[0]] = true
 	}
 
+	// A key names its table and columns as somebody wrote them, and SQLite asks about them as the file spells
+	// them. A key without columns points at the primary key of its table.
+	tables, own, theirs: [][]string
+	tables, problem = rows(conn, "select name from sqlite_schema where type = 'table'")
+	if problem != "" {
+		return
+	}
 	cascades := make([dynamic]Cascade)
 	for row in found {
 		if row[0] != "table" {
 			continue
 		}
-		keys, problem = rows(conn, `select "table", "from", coalesce("to", 'id'), on_delete from pragma_foreign_key_list(?1)`, row[1])
+		keys, problem = rows(conn, `select "table", "from", coalesce("to", ''), on_delete, seq from pragma_foreign_key_list(?1)`, row[1])
+		if problem != "" {
+			return
+		}
+		own, problem = rows(conn, "select name, pk from pragma_table_info(?1)", row[1])
 		if problem != "" {
 			return
 		}
 		for key in keys {
-			r.keys[{row[1], key[1]}] = true
-			r.keys[{key[0], key[2]}] = true
+			parent := spelled(tables, key[0])
+			theirs, problem = rows(conn, "select name, pk from pragma_table_info(?1)", parent)
+			if problem != "" {
+				return
+			}
+			to := spelled(theirs, key[2])
+			if key[2] == "" {
+				// The primary key counts its columns from 1, and the key from 0.
+				seq, _ := strconv.parse_int(key[4])
+				for column in theirs {
+					if place, _ := strconv.parse_int(column[1]); place == seq + 1 {
+						to = column[0]
+					}
+				}
+			}
+			from := spelled(own, key[1])
+			r.keys[{row[1], from}] = true
+			r.keys[{parent, to}] = true
 			if key[3] == "CASCADE" {
-				append(&cascades, Cascade{row[1], key[1], key[0]})
+				append(&cascades, Cascade{row[1], from, parent})
 			}
 		}
 	}
@@ -168,6 +195,34 @@ make_rights :: proc(store: ^Store) -> (problem: string) {
 		}
 	}
 	return ""
+}
+
+// same_name says whether SQLite takes two names for one: it compares them without capitals, of ASCII only.
+@(private = "file")
+same_name :: proc(a, b: string) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		x, y := a[i], b[i]
+		x += 32 if 'A' <= x && x <= 'Z' else 0
+		y += 32 if 'A' <= y && y <= 'Z' else 0
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// spelled gives a name as the first column of one of `rows` spells it, or as it is when none is the same name.
+@(private = "file")
+spelled :: proc(rows: [][]string, name: string) -> string {
+	for row in rows {
+		if same_name(row[0], name) {
+			return row[0]
+		}
+	}
+	return name
 }
 
 @(private = "file")
@@ -189,7 +244,9 @@ make_role :: proc(store: ^Store, route: ^runik.Route) -> Role {
 }
 
 // authorize is what SQLite asks about everything that a statement touches. Conn is its user data. A
-// statement of the framework has no role, and may do everything.
+// statement of the framework has no role, and may do everything. SQLite names tables and columns as the file
+// spells them, its own tables, modules and functions in small letters, and the id ROWID, however the query
+// writes them. So the names here are compared as they are.
 authorize :: proc "c" (user: rawptr, action: sq.Action, a, b, db_name, via: cstring) -> sq.Auth {
 	conn := (^Conn)(user)
 	role := conn.role
@@ -681,9 +738,14 @@ inserted :: proc(store: ^Store, text: string, number: int) -> []string {
 				if name.group != words[j + 1].group {
 					break
 				}
-				if name.text != "," {
-					append(&columns, name.text)
+				if name.text == "," {
+					continue
 				}
+				column := name.text
+				for known in store.rights.columns[number] {
+					column = known.name if same_name(known.name, column) else column
+				}
+				append(&columns, column)
 			}
 			slice.sort(columns[:])
 			return columns[:]
@@ -816,8 +878,10 @@ remarks_of :: proc(store: ^Store, roots: map[int]Root, text: string, ops: []Op) 
 				every = false
 			}
 		}
-		if _, ours := store.numbers[words[j].text]; every && ours {
-			append(&said, fmt.aprintf("changes every row of %s", words[j].text))
+		for table in store.app.tables {
+			if every && same_name(table.name, words[j].text) {
+				append(&said, fmt.aprintf("changes every row of %s", table.name))
+			}
 		}
 	}
 

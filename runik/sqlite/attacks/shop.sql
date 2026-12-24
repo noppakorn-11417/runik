@@ -1,8 +1,11 @@
 -- The tables of the shop, as the framework makes them, with the foreign keys that somebody added, and the
--- rows of its story. Two callers have notes. The owners of notes and their tags are kept in tables that are no
--- tables of the contract.
-create table owners (id integer primary key);
-insert into owners values (1), (2);
+-- rows of its story. Two callers have notes. The owners of notes, the people who reply and the tags of notes are
+-- kept in tables that are no tables of the contract. Some keys name a table or a column in other capitals than
+-- the file, and some name no column, which means the key of the table that they point at.
+create table Owners (Id integer primary key);
+insert into Owners values (1), (2);
+create table people (code integer primary key);
+insert into people values (1), (2);
 create table customers (id integer primary key autoincrement, name text not null) strict;
 create table orders (id integer primary key autoincrement, customer integer not null references customers, state text not null,
   total integer not null, placed integer not null, paid integer, lines text not null) strict;
@@ -10,11 +13,11 @@ create table comments (id integer primary key autoincrement, "order" integer not
   parent integer references comments on delete cascade, text text not null, written integer not null) strict;
 create table stock (id integer primary key autoincrement, item text not null, "left" integer not null, price integer not null) strict;
 create unique index stock_item on stock (item);
-create table notes (id integer primary key autoincrement, owner integer not null references owners, title text not null, body text not null, code text not null) strict;
+create table notes (id integer primary key autoincrement, owner integer not null references owners (id), title text not null, body text not null, code text not null) strict;
 create unique index notes_code on notes (code);
 create table note_tags (note integer not null references notes on delete cascade, tag text not null);
 create table visitors (id integer primary key autoincrement, name text not null) strict;
-create table replies (id integer primary key autoincrement, owner integer not null, note integer not null references notes on delete cascade,
+create table replies (id integer primary key autoincrement, owner integer not null references people, note integer not null references NOTES (ID) on delete cascade,
   text text not null) strict;
 create index orders_customer on orders (customer, placed);
 create index orders_state on orders (state, placed);

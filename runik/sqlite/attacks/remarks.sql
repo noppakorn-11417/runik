@@ -2,6 +2,10 @@
 -- says: changes every row of stock; goes through all of stock
 update stock set "left" = 0
 
+-- every_row_in_capitals Every: the same, with the table in other capitals than the file
+-- says: changes every row of stock; goes through all of stock
+update STOCK set "left" = 0
+
 -- every_comment Every: a delete without a where
 -- says: changes every row of comments; goes through all of comments
 delete from comments
