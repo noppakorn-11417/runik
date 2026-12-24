@@ -447,6 +447,7 @@ many_clients_over_http :: proc(t: ^testing.T) {
 	}
 	@(static) running: Running
 	expect_open(t, &running.app)
+	running.app.quiet = true // a line for each of 600 requests would hide what a failing test says
 	server := thread.create_and_start(proc() {
 		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
 			running.server = server
@@ -748,21 +749,28 @@ a_record_keeps_the_seed :: proc(t: ^testing.T) {
 	app: App
 	testing.expect_value(t, open_to_try(&app, test_contract, nil), "")
 	defer close(&app)
+	answer_to :: proc(app: ^App, line: string) -> (got, record: string) {
+		told, problem := read_told(app, line)
+		fmt.assertf(problem == "", "%s", problem)
+		turn: ^Turn
+		turn, got = retell(app, &told, "a line")
+		return got, line_of(turn, told.line.input)
+	}
 	story := "2026-12-23T09:00:00Z\t-\tGET /throw\t{}\t200\t-\t-"
-	journal := strings.builder_make()
-	testing.expect_value(t, replay(&app, "story", story, journal = &journal), 1) // nobody knows the number before, and the journal has it
-	line := strings.trim_space(strings.to_string(journal))
-	columns := strings.split(line, "\t")
+	first, record := answer_to(&app, story)
+	columns := strings.split(record, "\t")
 	testing.expect_value(t, len(columns), 8)
-	testing.expect_value(t, replay(&app, "record", line), 0)
-	testing.expect_value(t, replay(&app, "record", line), 0)
+	again, _ := answer_to(&app, story)
+	from_record, _ := answer_to(&app, record)
+	testing.expect_value(t, again, first)
+	testing.expect_value(t, from_record, first)
 	// The same line with the seed of another turn gets another number.
 	columns[7] = strings.repeat("ab", 32)
-	testing.expect_value(t, replay(&app, "record", strings.join(columns, "\t")), 1)
-	// And without the seed it is a story again, which gets its seed from the line.
-	testing.expect_value(t, replay(&app, "story", strings.join(columns[:7], "\t")), 0)
+	other, _ := answer_to(&app, strings.join(columns, "\t"))
+	testing.expect(t, other != first)
 	columns[7] = "ab"
-	testing.expect_value(t, replay(&app, "record", strings.join(columns, "\t")), 1)
+	_, problem := read_line(strings.join(columns, "\t"))
+	testing.expect_value(t, problem, "the eighth column is the seed of the random numbers of the turn: 64 hex digits")
 }
 
 // An answer of 500 says which request it was, as its lines on stderr do. Other answers do not.
