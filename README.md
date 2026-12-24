@@ -12,7 +12,7 @@
 
 ---
 
-**Documentation**: this page, and [how to write handlers](AGENTS.md)
+**Documentation**: this page, [how to write handlers](AGENTS.md), and [what is guaranteed](SPEC.md)
 
 **Source code**: [github.com/noppakorn-11417/runik](https://github.com/noppakorn-11417/runik)
 

@@ -25,7 +25,8 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 - `@unique(TitleTaken) title` means that no two rows may have the same value here. The database sees to that. Whoever comes later gets the failure that is named, and the handler does not have to do anything. If the operation does not declare that failure, the operation is at fault, and the answer is 500.
 - `@index("customer", "placed")` says which fields rows are found by. `find` by a field without an index goes through the whole table.
 - The generator refuses everything that the framework cannot do yet, with the line in `contract.tsp`. The whole list is in `runik-tsp/test/refused.tsp`.
-- `accepted.txt` keeps the hashes of the contract and the stories that a human has accepted. `./check` says when a file has changed since then.
+- `accepted.txt` keeps the hashes of what a human has accepted: the contract, `contract.gen.odin`, `database.gen.odin` and the stories. `./check` says when a file has changed since then. The two `.gen.odin` files are compiled into the app, and without Node nothing compares them with `contract.tsp`.
+- Only the two files that `./generate` writes have a name that ends in `.gen.odin`. The lint refuses any other file with such a name, because every tool leaves these files out.
 
 ## The order of things
 
@@ -36,7 +37,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 **A handler can start again.** When the answer of the database is not there yet, that run of the handler ends right there. Once the answer comes, the handler starts again from its first line, and gets the answers to what it has asked before at once. The time, the input and the answers are the same every time, so it does the same every time. While it waits, no thread stands still, and the app holds on to nothing. A handler that asks something else when it starts again gets a 500.
 
-**Two turns that touch the same row.** The database decides. Turns that write always give the same result as if they had gone one at a time. The one that loses starts the whole turn again, with nothing left of the round before. After it has lost 8 times it gets to run alone, and after more than 64 the answer is 503.
+**Two turns that touch the same row.** The database decides. Turns that write always give the same result as if they had gone one at a time. The one that loses starts the whole turn again, with nothing left of the round before. After it has lost 8 times it gets to run alone, and after more than 64 the answer is 503. While it runs alone, writes to *every* table wait, and not only to those that it touches, because nobody knows at its start what it will write. Turns that have lost that often stand in line, for no longer than the app waits for the database (5 seconds). After that the answer is 503.
 
 ## The SQL of an app
 
@@ -70,7 +71,8 @@ These are the limits of one turn. Going over one gives a 500. The first time tha
 
 | What | How much |
 |---|---|
-| Work | 200 million instructions (about 0.1 seconds). Asking the database costs 200 more for each question, 2,000 for each write, and 1 for every 8 bytes that come back |
+| Work from the first line to the last | 200 million instructions (about 0.1 seconds). Asking the database costs 200 more for each question, and 1 for every 4 bytes that go in or out |
+| Work of all the starts together | 1,000 million instructions (about 0.5 seconds). A handler starts again each time an answer comes, so work that it does again counts again |
 | Questions | 1,000, writes included |
 | Memory | 16 MB, with a stack of 64 KB in it |
 | Data that is read | 16 MB |
@@ -80,22 +82,31 @@ For now, safety comes before speed. The plan is a way in Odin alone that protect
 
 ## Postgres
 
-`DATABASE_URL` says where the database is. The user in it has to own the tables and be able to create roles. The app talks to Postgres through `libpq`.
+`DATABASE_URL` says where the database is. The user in it has to own the tables and be able to create roles. The app talks to Postgres through `libpq`. It needs the connection of this owner only to open: Postgres reads every query for every role that has SQL ahead of time, and then the app closes that connection. So no request waits for it, or fails when it breaks.
+
+An app with queries opens only on Postgres 17 and 18. The check of a query reads the form that Postgres itself keeps of it, and another version may write that in another way: on 16, a change of every row with `where id = id` went through without a warning. An app without queries opens on any version.
+
+PgBouncer works in session mode only. Each connection of the app has statements that were prepared on it, and settings of its own (how long to wait, the time zone). In transaction mode the next statement may go to another connection of the server, which has neither.
 
 **Tables**
 
 - Each `@table` is one table and each field one column, with the same names as in the JSON. A list or a model inside is `jsonb`, a time is `timestamptz`, and Postgres counts the `id`.
-- A new field that is optional (`?`) gets its column by itself. For anything that could lose data, such as another type, or a new required field in a table that has rows, the app does not open. It names every column that does not fit, until a human has dealt with it.
+- A new field that is optional (`?`) gets its column by itself, when an operation writes that table. For anything that could lose data, such as another type, or a new required field in a table that has rows, the app does not open. It names every column that does not fit, until a human has dealt with it.
 - A table that was there before can be used, when each column fits its field. Columns that the contract does not know are left alone.
 - When `@unique` is added and the table already has a value twice, the app does not open.
+- The indexes that the app makes are called `runik_<table>.<columns with a comma in between>_key` when they are unique, and `..._idx` when they are not. The name of a table or a field has no dot in it, so two tables never get the same name for an index, and nobody else picks a name like this. A plain index that is there already, on the same columns in the same order, will do, whatever its name is.
+- When the indexes are made, the app asks Postgres whether every `@unique` really has one: unique, valid, checked at once by every statement (and not at the commit), over every row, and on exactly that column. If one does not, the app does not open, and says what is in the way.
+- A unique index that somebody else made on the column of a `@unique` does the same work. When there is one that no `@unique` explains, the app warns about it once on stderr, and a value that it refuses gives a 500. When it is one that the app itself made (a name like the one above) for a `@unique` that has been taken out since, the app does not open. It says how to put the `@unique` back, and gives the `drop index` to run. It never drops an index by itself.
 - Tables from an earlier version still work, and the ids count on from where they were. `hetianxia_ids` and `hetianxia_journal` are no longer used, and are not deleted.
 - Data can be changed directly while the app is open. The app sees it at once.
 
-**Tables of somebody else.** When no operation writes a table, the app only reads it and changes nothing about it.
+**Tables of somebody else.** When no operation writes a table, the app only reads it and changes nothing about it. A field without a column keeps the app from opening, with its name. A missing index is a warning of one line on stderr. When there is no such table at all, the app makes it.
 
 **Rights.** Every operation runs with a role that has only the rights in the contract (`runik_<number>`). Should the core or the adapter make a mistake, Postgres still refuses what goes beyond them.
 
-**Connections** are made when they are needed. Each thread can have 2 to 8, and all together no more than half of `max_connections`, or what `DATABASE_CONNECTIONS` says. A turn that finds no free connection waits in line. When a connection breaks while a turn waits for its answer, that turn gets a 503, and the next request connects again. Several programs can use the same database at the same time.
+**Connections** are made when they are needed. Each thread can have 2 to 8. `DATABASE_CONNECTIONS` is the most that the app has while it answers requests, and half of `max_connections` when nobody sets it. With less than 2 the app does not open. When it is not enough for a thread on every processor, the app uses fewer threads, and says in one line what the setting would have to be. Several programs can use the same database at the same time.
+
+A turn that finds no free connection waits in line, and who comes first is served first. It waits no longer than the app waits for the database (5 seconds), and no more than 8,192 turns wait on one thread. Beyond that the answer is 503, and stderr says why. A turn that has waited too long gets no connection any more, because nobody waits for its answer. When a connection breaks while a turn waits for its answer, that turn gets a 503, and the next request connects again. The way to the server and back, measured when a connection is made, does not count as the time of a query.
 
 ## What is guaranteed
 
@@ -137,6 +148,8 @@ time  caller  operation  input  status  response  writes
 
 The step `caught` of `./check` looks at whether the stories notice a handler that is wrong. It writes a copy of the handlers and the SQL that has every small mistake it can make, switches them on one at a time, and runs the stories. A mistake that no story notices needs another story, or a reason in `<app>/uncaught.txt`, which a human has to accept with `./accept`. This copy is not in the program that `./release` builds.
 
+In a block with nothing in it to make wrong, such as a `case` that only returns a value, the mistake is to stop the program right there, so every story that gets there notices it. When none does, `./check` says "no story goes into ...", and somebody has to write one that does.
+
 ## Commands
 
 ```
@@ -144,9 +157,10 @@ The step `caught` of `./check` looks at whether the stories notice a handler tha
 ./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it
 ./release [app]                  builds the program for production, which runs the handlers in the sandbox
 ./generate [app]                 turns contract.tsp into code and writes queries.txt (needs Node)
-./check [--json] [app]           checks everything, in 8 steps
+./check [--json] [--strict] [app] checks everything, in 8 steps. --strict counts a step that was skipped, or ran only in part, as failed (for CI)
 ./accept [app]                   a human accepts the contract, stories and queries.txt that check waits for
 build/notes_release serve [port] opens only the app, with the database that DATABASE_URL names
+    --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story
 build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs
 build/notes stories <dir>        runs every story, and says which outcomes have no story yet
@@ -155,6 +169,8 @@ build/notes stories <dir>        runs every story, and says which outcomes have 
 ```
 
 `build/notes`, which `./check` makes, has no sandbox. So it refuses to `serve`, unless it is told to with `serve --native`, which is for measuring speed and for debugging. `build/notes_release`, which `./release` makes, has the sandbox. The other commands work the same in both.
+
+`serve` opens an app at 127.0.0.1 unless it is told otherwise, so no other machine gets in. For an app that has to be reached from elsewhere, such as one in a container, there is `--address 0.0.0.0`. But the framework has no login yet: the app does not ask who sends a request. Whoever opens it to a network has to put something in front of it that asks first. `./serve` is always at 127.0.0.1. `--record` does not go together with `--address`, because a record writes everything that a client sends into a file. With an address that cannot be read, such as one with a port in it or the name of a machine, the app does not open, and says why.
 
 For an app with a database, `./check`, the stories and `./fuzz` use `runik_test` in the Postgres of `compose.yaml`, or what `RUNIK_TEST_DATABASE` names.
 
