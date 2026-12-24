@@ -39,7 +39,6 @@ The whole example app is in [`notes/`](notes), and [`hello/`](hello) is one with
 - **Strict requests.** A missing field, a wrong type or a number out of range is a 400 before the handler runs.
 - **One request is one transaction.** When it fails, everything it wrote is undone. Two requests at the same moment have the same result as one after the other, and nobody has to think about that in a handler.
 - **Handlers run in a sandbox.** One that crashes, never ends or takes too much memory only fails its own request. It can reach the tables its contract names, and nothing else: no files, no network, no clock.
-- **Data in Postgres.** The framework makes the tables fit the contract, and each operation runs with a role that has only the rights the contract gives. `serve --record` writes down every request while you try the app, and `replay` sends them to tomorrow's code.
 - **One command, `./check`,** tests everything, including under AddressSanitizer. It also makes your handlers wrong, in one place at a time, and names every mistake that no story would notice. It gives the file and line of each problem, and points out what still needs review.
 
 ## What does not work yet
