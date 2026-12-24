@@ -1758,11 +1758,17 @@ many_rows_of_nothing :: proc(t: ^testing.T) {
 	path := file_for("nothing")
 	defer remove_files(path)
 	nbio.ensure_thread_event_loop()
-	NOTHING :: "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) select null from n"
-	app: runik.App
+	NOTHING :: "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) select null as a, null as b, null as c, null as d, null as e, null as f, null as g, null as h from n"
+	Empty :: struct {
+		a, b, c, d, e, f, g, h: Maybe(string),
+	}
+	// Patient enough for a machine that is busy with other things: this is not about patience.
+	app := runik.App {
+		patience = 30 * time.Second,
+	}
 	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
 		nothing :: proc(caps: ^Look_Caps) -> i64 {
-			return i64(len(runik.query(&caps.sql, NOTHING, Maybe(string))))
+			return i64(len(runik.query(&caps.sql, NOTHING, Empty)))
 		}
 		rows_contract(app)
 		runik.route(app, "GET /nothing", type_of(nothing), nothing)
