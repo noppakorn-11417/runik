@@ -382,6 +382,13 @@ test :: proc() -> Step {
 	expect :: proc(problems: ^[dynamic]Problem, command: []string) -> bool {
 		output, exit_code := run(command)
 		if exit_code != 0 {
+			// Only the first problems are shown, and the tests that pass print warnings of the app too.
+			rest := output
+			for line in strings.split_lines_iterator(&rest) {
+				if strings.has_prefix(line, "[ERROR]") {
+					append(problems, Problem{message = line})
+				}
+			}
 			append(problems, ..problems_in(output))
 		}
 		return exit_code == 0

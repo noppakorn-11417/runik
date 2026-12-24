@@ -1,0 +1,16 @@
+Nobody tells a turn that waits for a connection that it waited too long.
+
+expect: test FAILED
+shows: nobody tells those who wait that they waited too long
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -882,7 +882,7 @@
+ // watch_waiting sets the timer of the thread for the turn that waits longest, unless it is set. The queues go
+ // first come, first served, so the one at the front of each is the first who waits too long.
+ watch_waiting :: proc(store: ^Store) {
+-	if my.expiry != nil {
++	if true {
+ 		return
+ 	}
+ 	// While a connection is being made, those that wait for one wait for it, and hear when it fails.

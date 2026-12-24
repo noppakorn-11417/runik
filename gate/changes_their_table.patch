@@ -1,0 +1,19 @@
+The adapter adds a column to a table that no operation writes.
+
+expect: test FAILED
+shows: expected strings.contains(problem, "note") to be true
+
+--- a/runik/postgres/postgres.odin
++++ b/runik/postgres/postgres.odin
+@@ -861,9 +861,9 @@
+ 		}
+ 	}
+ 	// A table that no operation writes is somebody else's, and the app does not change it.
+-	changes := written || len(existing) == 0
++	changes := true
+ 	for i in 0 ..< int(fields.field_count) {
+-		if !present[i] && !changes {
++		if false {
+ 			wrong(&problems, "table %s has no column %s for %v.%s, and no operation writes the table, so the app does not add it: add the column, or take the field out", table.name, runik.json_name(fields, i), table.type, fields.names[i])
+ 		}
+ 	}
