@@ -74,6 +74,8 @@ Store :: struct {
 	// Turns that read, and took too long on the thread that brought them, and the threads for them.
 	slow:         [dynamic]Waiting,
 	slow_came:    sync.Cond,
+	watched:      sync.Cond, // a queue that was empty has a turn, or the store closes
+	watcher:      ^thread.Thread,
 	// Why a turn hears 503 when the queue that it waits in is too long, or it waited longer than the app is patient.
 	many_changes, late_change, many_slow, late_slow: string,
 	slow_threads: [SLOW_THREADS]Slow,
@@ -148,6 +150,7 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	// The threads live longer than this procedure, so nothing of theirs comes from the scratch memory above.
 	context.allocator = heap()
 	store.writer_thread = thread.create_and_start_with_poly_data(store, write_what_waits)
+	store.watcher = thread.create_and_start_with_poly_data(store, watch_queues)
 	for &slow, i in store.slow_threads {
 		slow.store = store
 		store.threads[i] = thread.create_and_start_with_poly_data(&slow, read_what_is_slow)
@@ -287,7 +290,11 @@ close :: proc(app: ^runik.App) {
 	store.is_over = true
 	sync.cond_signal(&store.arrived)
 	sync.cond_broadcast(&store.slow_came)
+	sync.cond_signal(&store.watched)
 	sync.unlock(&store.lock)
+	if store.watcher != nil {
+		thread.destroy(store.watcher)
+	}
 	if store.writer_thread != nil {
 		thread.destroy(store.writer_thread) // which waits for it to end
 	}

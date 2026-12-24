@@ -833,8 +833,9 @@ the_queue_for_the_writer_ends :: proc(t: ^testing.T) {
 	sync.post(&holding.seen)
 	thread.join(holder)
 	thread.destroy(holder)
-	testing.expect(t, holding.written && holding.in_time)
-	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from rows"), "held")
+	// The holder had the writer for longer than a change may, so nothing of it is saved either.
+	testing.expect(t, !holding.written && holding.in_time)
+	testing.expect_value(t, look(t, path, "select count(*) from rows"), "0")
 	testing.expect_value(t, suite.ask(&holding.app, "POST /row").status, 204)
 }
 
@@ -881,6 +882,167 @@ the_queue_for_slow_questions_ends :: proc(t: ^testing.T) {
 	testing.expect(t, tick_until(&waiter.has_step))
 	testing.expect_value(t, waiter.step, runik.Step.Done)
 	testing.expect_value(t, finish(&waiter, true), runik.Step.Done)
+}
+
+// Counts to ?1.
+@(private = "file")
+COUNT_TO :: "with recursive n(i) as (select 1 union all select i + 1 from n where i < ?1) select count(*) from n"
+// Changes every row, after it counted to ?1.
+@(private = "file")
+CHANGE_AFTER :: "update rows set name = name || '.' where id > 0 and (with recursive n(i) as (select 1 union all select i + 1 from n where i < ?1) select count(*) from n) > 0"
+
+@(private = "file")
+busy_contract :: proc(app: ^runik.App) {
+	// Many questions, each of them shorter than the app is patient.
+	count_long :: proc(caps: ^Look_Caps) -> i64 {
+		sum: i64
+		for _ in 0 ..< 400 {
+			for n in runik.query(&caps.sql, COUNT_TO, i64, i64(200_000)) {
+				sum += n
+			}
+		}
+		return sum
+	}
+	count :: proc(caps: ^Look_Caps) -> []i64 {
+		return runik.query(&caps.sql, COUNT_TO, i64, i64(200_000))
+	}
+	change_long :: proc(caps: ^Change_Caps) -> i64 {
+		sum: i64
+		for _ in 0 ..< 30 {
+			sum += i64(runik.execute(&caps.sql, CHANGE_AFTER, i64(1_000_000)))
+		}
+		return sum
+	}
+	runik.table(app, "rows", Row)
+	runik.route(app, "POST /row", type_of(add_row), add_row)
+	runik.route(app, "GET /count/long", type_of(count_long), count_long)
+	runik.route(app, "GET /count", type_of(count), count)
+	runik.route(app, "POST /change/long", type_of(change_long), change_long)
+	runik.queries(app, {{name = "count.sql", data = transmute([]byte)string(COUNT_TO)}, {name = "change.sql", data = transmute([]byte)string(CHANGE_AFTER)}})
+}
+
+// One thread that serves a thousand clients, which ask again each time they hear 503, while a turn holds the
+// writer. Neither waits for the other: the thread goes on serving.
+@(test)
+the_writer_never_holds_up_a_thread :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("held_up")
+	defer remove_files(path)
+	Shared :: struct {
+		app:   runik.App,
+		done:  sync.Sema,
+		turns: int,
+	}
+	@(static) shared: Shared
+	shared = {}
+	nbio.ensure_thread_event_loop()
+	shared.app.patience = 300 * time.Millisecond
+	testing.expect_value(t, runik.open(&shared.app, rows_contract, path), "")
+	holder := new(runik.Turn)
+	testing.expect_value(t, by_hand(&shared.app, holder, route_of(&shared.app, "POST /row")), runik.Step.Waits)
+	testing.expect(t, tick_until(&holder.has_step))
+	server := thread.create_and_start(proc() {
+		context.allocator = context.temp_allocator
+		nbio.ensure_thread_event_loop()
+		turns := make([]runik.Turn, 1000)
+		route := route_of(&shared.app, "POST /row")
+		for &turn in turns {
+			by_hand(&shared.app, &turn, route)
+		}
+		for start := time.tick_now(); time.tick_since(start) < 2 * time.Second; {
+			nbio.tick(5 * time.Millisecond)
+			for &turn in turns {
+				if turn.has_step {
+					sync.atomic_add(&shared.turns, 1)
+					by_hand(&shared.app, &turn, route)
+				}
+			}
+		}
+		// The loop of this thread ends with it, so the last ones are waited for.
+		for &turn in turns {
+			for !turn.has_step {
+				nbio.tick(5 * time.Millisecond)
+			}
+		}
+		sync.post(&shared.done)
+	})
+	if !testing.expectf(t, sync.wait_with_timeout(&shared.done, 20 * time.Second), "the thread that serves hangs after %d turns", sync.atomic_load(&shared.turns)) {
+		os.exit(1) // neither the thread nor the app can be ended any more
+	}
+	thread.join(server)
+	thread.destroy(server)
+	testing.expect(t, sync.atomic_load(&shared.turns) >= 1000)
+	// It had the writer for longer than a change may, so nothing of it is saved.
+	testing.expect_value(t, finish(holder, true), runik.Step.Lost)
+	runik.close(&shared.app)
+	testing.expect_value(t, look(t, path, "select count(*) from rows"), "0")
+}
+
+// A turn that waits for a thread for slow questions hears 503 when the app has been patient long enough, also
+// while the thread goes from one question of another turn to the next.
+@(test)
+a_wait_for_a_slow_thread_ends_in_time :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("slow_wait")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	@(static) app: runik.App
+	app = {patience = 2 * time.Second}
+	testing.expect_value(t, runik.open(&app, busy_contract, path), "")
+	defer runik.close(&app)
+	holders: [SLOW_THREADS]^thread.Thread
+	for &holder in holders {
+		holder = thread.create_and_start(proc() {
+			nbio.ensure_thread_event_loop()
+			suite.ask(&app, "GET /count/long")
+			free_all(context.temp_allocator)
+		})
+	}
+	time.sleep(200 * time.Millisecond)
+	started := time.tick_now()
+	waiter := suite.ask(&app, "GET /count")
+	took := time.tick_since(started)
+	for holder in holders {
+		thread.join(holder)
+		thread.destroy(holder)
+	}
+	testing.expect_value(t, waiter.status, 503)
+	testing.expect(t, took < 3500 * time.Millisecond, fmt.tprint("a turn waited", took, "for a slow thread"))
+}
+
+// A turn that changes rows has the writer for a second, however many questions it asks. Then it fails, and the
+// next one gets the writer.
+@(test)
+a_turn_has_the_writer_for_a_second :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("long_change")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	Shared :: struct {
+		app:  runik.App,
+		long: suite.Answer,
+		took: time.Duration,
+	}
+	@(static) shared: Shared
+	shared = {}
+	testing.expect_value(t, runik.open(&shared.app, busy_contract, path), "")
+	defer runik.close(&shared.app)
+	testing.expect_value(t, suite.ask(&shared.app, "POST /row").status, 204)
+	long := thread.create_and_start(proc() {
+		nbio.ensure_thread_event_loop()
+		started := time.tick_now()
+		shared.long = suite.ask(&shared.app, "POST /change/long")
+		shared.long.fault = strings.clone(shared.long.fault, context.allocator)
+		shared.took = time.tick_since(started)
+	})
+	time.sleep(200 * time.Millisecond)
+	testing.expect_value(t, suite.ask(&shared.app, "POST /row").status, 204)
+	thread.join(long)
+	thread.destroy(long)
+	testing.expect_value(t, shared.long.status, 500)
+	testing.expect(t, strings.contains(shared.long.fault, "queries/change.sql: it took longer than 1s, and every other change waits for it"), shared.long.fault)
+	testing.expect(t, shared.took < 3 * time.Second, fmt.tprint("the turn had the writer for", shared.took))
+	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from rows"), "one one")
 }
 
 // Many clients ask for the same unique value at the same moment, from two programs on one file. One gets it,

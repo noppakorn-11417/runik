@@ -80,6 +80,7 @@ Held :: struct {
 	conn:    ^Conn,
 	writes:  bool,
 	given:   bool, // the writer or a slow thread has given it a connection, so begin is done
+	until:   time.Tick, // when its time with the writer is over
 	slow:    bool, // a question took too long on the thread that serves, so it runs on a slow thread
 	worker:  ^Slow, // that one
 	changes: [dynamic]Change,
@@ -122,10 +123,8 @@ SLOW_THREADS :: 2
 WRITE_LIMIT :: 1 * time.Second
 
 // At most so many turns wait for the writer, and so many for the threads for slow questions. One that waits
-// longer than the app is patient hears 503: the thread that it waits for looks at the queue this often while
-// it waits itself.
+// longer than the app is patient hears 503: see watch_queues.
 MOST_WAITING :: 4096
-LOOK_AGAIN :: 10 * time.Millisecond
 
 // No answer brings more than this.
 LIMIT :: 16 * 1024 * 1024
@@ -454,22 +453,73 @@ wait_in :: proc(store: ^Store, queue: ^[dynamic]Waiting, came: ^sync.Cond, t: ^r
 	}
 	append(queue, Waiting{t, time.tick_now()})
 	sync.cond_signal(came)
+	if len(queue) == 1 {
+		sync.cond_signal(&store.watched)
+	}
 	sync.unlock(&store.lock)
 	return .Waits
 }
 
-// give_up answers the turns at the front of a queue that waited longer than the app is patient. The store is
-// locked.
-give_up :: proc(store: ^Store, queue: ^[dynamic]Waiting, late: string) {
-	n := 0
-	for n < len(queue) && time.tick_since(queue[n].since) > store.app.patience {
-		go_on(queue[n].turn, .Lost)
-		n += 1
+// watch_queues is a thread that answers every turn with 503 that waited longer than the app is patient, for
+// the writer or for a thread for slow questions, whatever those do meanwhile. It sleeps until the first of
+// them is due. A turn is handed to the loop of its thread only when no lock is held: that loop may be full,
+// and its thread may wait for the lock just then.
+watch_queues :: proc(store: ^Store) {
+	patience := store.app.patience
+	late_changes := make([dynamic]^runik.Turn)
+	late_slow := make([dynamic]^runik.Turn)
+	defer delete(late_changes)
+	defer delete(late_slow)
+	for {
+		sync.lock(&store.lock)
+		if store.is_over {
+			sync.unlock(&store.lock)
+			return
+		}
+		take_late :: proc(queue: ^[dynamic]Waiting, patience: time.Duration, late: ^[dynamic]^runik.Turn) {
+			n := 0
+			for n < len(queue) && time.tick_since(queue[n].since) >= patience {
+				append(late, queue[n].turn)
+				n += 1
+			}
+			remove_range(queue, 0, n)
+		}
+		take_late(&store.waiting, patience, &late_changes)
+		take_late(&store.slow, patience, &late_slow)
+		if len(late_changes) == 0 && len(late_slow) == 0 {
+			first: time.Tick
+			for queue in ([][dynamic]Waiting{store.waiting, store.slow}) {
+				if len(queue) > 0 && (first == {} || time.tick_diff(queue[0].since, first) > 0) {
+					first = queue[0].since
+				}
+			}
+			if first == {} {
+				sync.cond_wait(&store.watched, &store.lock)
+			} else {
+				sync.cond_wait_with_timeout(&store.watched, &store.lock, patience - time.tick_since(first))
+			}
+		}
+		sync.unlock(&store.lock)
+		for list in ([]^[dynamic]^runik.Turn{&late_changes, &late_slow}) {
+			if len(list) == 0 {
+				continue
+			}
+			runik.say_lost(store.late_change if list == &late_changes else store.late_slow)
+			for t in list {
+				go_on(t, .Lost)
+			}
+			clear(list)
+		}
 	}
-	if n > 0 {
-		remove_range(queue, 0, n)
-		runik.say_lost(late)
+}
+
+// next_of takes the turn at the front of a queue, or nothing when it is empty.
+next_of :: proc(store: ^Store, queue: ^[dynamic]Waiting) -> (w: Waiting, ok: bool) {
+	sync.guard(&store.lock)
+	if len(queue) == 0 {
+		return
 	}
+	return pop_front(queue), true
 }
 
 ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
@@ -493,8 +543,11 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	}
 	conn := h.conn
 	switch {
+	case h.writes && time.tick_diff(h.until, time.tick_now()) >= 0:
+		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", min(WRITE_LIMIT, t.app.patience))
+		return .Refused
 	case h.writes:
-		conn.until = time.tick_add(time.tick_now(), min(WRITE_LIMIT, t.app.patience))
+		conn.until = h.until
 	case:
 		conn.most = BUDGET
 	}
@@ -528,6 +581,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 }
 
 finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
+	wanted, keep := keep, keep
 	h := (^Held)(t.held)
 	store := h.store
 	conn := h.conn
@@ -551,6 +605,11 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	}
 	// The writer waits for this turn, and goes on when it hears what became of it.
 	defer sync.sema_post(&store.ended)
+	if keep && time.tick_diff(h.until, time.tick_now()) >= 0 {
+		// Its handler had the writer for longer than a change may: every other change waited for it.
+		runik.say_lost(fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, min(WRITE_LIMIT, t.app.patience)))
+		keep = false
+	}
 	if keep && go(conn, conn.release) {
 		store.last = .Saves
 		return .Waits
@@ -558,82 +617,72 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	go(conn, conn.undo)
 	go(conn, conn.release)
 	store.last = .Undone
-	return .Done if !keep else .Lost
+	return .Lost if wanted else .Done
 }
 
-// write_what_waits is the thread that writes. While it saves, more turns arrive, and those are saved
-// together the next time. A turn that comes alone does not wait for others. Nothing of a turn is looked at
-// after it heard how it went: it may be gone then.
+// write_what_waits is the thread that writes. It takes the turns that wait one after the other, as long as a
+// group may take, and saves them together. While it saves, more turns arrive, and those are saved together the
+// next time. A turn that comes alone does not wait for others. Nothing of a turn is looked at after it heard
+// how it went: it may be gone then.
 write_what_waits :: proc(store: ^Store) {
 	conn := &store.writer
 	patience := store.app.patience
-	batch := make([dynamic]Waiting)
 	saving := make([dynamic]^runik.Turn) // those whose answer waits for the save
-	defer delete(batch)
 	defer delete(saving)
 	for {
-		clear(&batch)
 		clear(&saving)
-		{
-			sync.guard(&store.lock)
-			for {
-				give_up(store, &store.waiting, store.late_change)
-				if len(store.waiting) > 0 {
-					break
-				}
-				if store.is_over {
-					return
-				}
-				sync.cond_wait(&store.arrived, &store.lock)
-			}
-			batch, store.waiting = store.waiting, batch
+		sync.lock(&store.lock)
+		for len(store.waiting) == 0 && !store.is_over {
+			sync.cond_wait(&store.arrived, &store.lock)
 		}
+		if len(store.waiting) == 0 {
+			sync.unlock(&store.lock)
+			return
+		}
+		first := store.waiting[0].since
+		sync.unlock(&store.lock)
+
 		sync.lock(&store.writing)
-		// `immediate` takes the place of the writer at once. Another program on the same file makes this wait, as
-		// long as the first of the group may still wait.
-		store.busy_until = time.tick_add(batch[0].since, patience)
+		// `immediate` takes the place of the writer at once. Another program on the same file makes this wait,
+		// as long as the first turn may still wait.
+		store.busy_until = time.tick_add(first, patience)
 		is_open := go(conn, conn.begin_write)
 		store.busy_until = {}
-		problem := "" if is_open else fmt.tprintf("%s: %s", store.path, sq.message(conn.db))
+		if !is_open {
+			problem := fmt.tprintf("%s: %s", store.path, sq.message(conn.db))
+			sync.unlock(&store.writing)
+			// The first one waited as long as it may. The others try again.
+			sync.lock(&store.lock)
+			w: Waiting
+			if len(store.waiting) > 0 && store.waiting[0].since == first {
+				w = pop_front(&store.waiting)
+			}
+			sync.unlock(&store.lock)
+			if w.turn != nil {
+				runik.say_lost(problem)
+				go_on(w.turn, .Lost)
+			}
+			free_all(context.temp_allocator)
+			continue
+		}
 		begun := time.tick_now()
-		done := 0
-		for &w, i in batch {
-			if done >= TOGETHER_MOST || (done > 0 && time.tick_since(begun) > TOGETHER_FOR) {
+		for done := 0; done < TOGETHER_MOST && (done == 0 || time.tick_since(begun) <= TOGETHER_FOR); done += 1 {
+			w, ok := next_of(store, &store.waiting)
+			if !ok {
 				break
 			}
-			done += 1
 			t := w.turn
-			switch {
-			case t == nil:
-				continue // it heard 503 while it waited
-			case time.tick_since(w.since) > patience:
-				runik.say_lost(store.late_change)
-				go_on(t, .Lost)
-				continue
-			case !is_open || !go(conn, conn.savepoint):
-				if problem == "" {
-					problem = fmt.tprintf("%s: %s", store.path, sq.message(conn.db))
-				}
-				runik.say_lost(problem)
+			if !is_open || !go(conn, conn.savepoint) {
+				runik.say_lost(fmt.tprintf("%s: %s", store.path, sq.message(conn.db)))
 				go_on(t, .Lost)
 				continue
 			}
 			h := (^Held)(t.held)
 			h.conn, h.given = conn, true
+			h.until = time.tick_add(time.tick_now(), min(WRITE_LIMIT, patience))
 			store.last = .Open
 			go_on(t, .Done)
-			for !sync.sema_wait_with_timeout(&store.ended, LOOK_AGAIN) {
-				// Those after it may wait too long meanwhile.
-				for &later in batch[i + 1:] {
-					if later.turn != nil && time.tick_since(later.since) > patience {
-						runik.say_lost(store.late_change)
-						go_on(later.turn, .Lost)
-						later.turn = nil
-					}
-				}
-				sync.guard(&store.lock)
-				give_up(store, &store.waiting, store.late_change)
-			}
+			sync.sema_wait(&store.ended)
 			if store.last == .Saves {
 				append(&saving, t)
 			}
@@ -646,16 +695,6 @@ write_what_waits :: proc(store: ^Store) {
 				clear(&saving)
 				is_open = go(conn, conn.begin_write)
 			}
-		}
-		if done < len(batch) {
-			rest := make([dynamic]Waiting, context.temp_allocator)
-			for w in batch[done:] {
-				if w.turn != nil {
-					append(&rest, w)
-				}
-			}
-			sync.guard(&store.lock)
-			inject_at(&store.waiting, 0, ..rest[:])
 		}
 		is_saved := is_open && go(conn, conn.commit)
 		if is_open && !is_saved {
@@ -679,11 +718,7 @@ read_what_is_slow :: proc(slow: ^Slow) {
 		t: ^runik.Turn
 		{
 			sync.guard(&store.lock)
-			for {
-				give_up(store, &store.slow, store.late_slow)
-				if len(store.slow) > 0 || store.is_over {
-					break
-				}
+			for len(store.slow) == 0 && !store.is_over {
 				sync.cond_wait(&store.slow_came, &store.lock)
 			}
 			if len(store.slow) == 0 {
@@ -712,9 +747,7 @@ read_what_is_slow :: proc(slow: ^Slow) {
 			{
 				sync.guard(&store.lock)
 				for slow.asked == nil && !slow.ends {
-					if !sync.cond_wait_with_timeout(&slow.woken, &store.lock, LOOK_AGAIN) {
-						give_up(store, &store.slow, store.late_slow) // those that wait for this thread
-					}
+					sync.cond_wait(&slow.woken, &store.lock)
 				}
 				if slow.ends {
 					break
