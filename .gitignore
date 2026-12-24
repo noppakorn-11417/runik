@@ -1,5 +1,11 @@
+# Made on this computer
 /.odin/
 /build/
+/node_modules/
 /.env
 .DS_Store
-/node_modules/
+
+# Plans, decisions and reviews: notes of ours that nobody needs to use the framework
+/docs/
+/review/
+*.pdf

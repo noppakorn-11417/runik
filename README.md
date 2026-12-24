@@ -72,7 +72,6 @@ To change a `contract.tsp` you also need Node 22 or newer. Run `./generate` afte
 ## Documentation
 
 - [SPEC.md](SPEC.md): what happens to a request, and what is guaranteed (in Thai)
-- [docs/adr](docs/adr): decisions, what they cost, and when to look at them again
 
 ## License
 
