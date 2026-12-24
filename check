@@ -5,7 +5,7 @@
 #
 # Exit code: 0 all is well, 1 something failed, 2 only a human is needed, for ./accept.
 cd "$(dirname "$0")" || exit 1
-[ -x .odin/odin ] && [ -f .odin/wasmtime/version ] && [ -f .odin/sqlite/version ] || { echo "run ./setup first"; exit 1; }
+[ -x .odin/odin ] && [ -f .odin/wasmtime/version ] && [ -f .odin/sqlite/version ] && [ -f .odin/brotli/version ] && [ -f .odin/libdeflate/version ] || { echo "run ./setup first"; exit 1; }
 mkdir -p build
 
 RUNIK_TEST_DATABASE=$(tools/test_database)

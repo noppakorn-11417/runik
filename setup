@@ -12,6 +12,8 @@ commit=0cb00f88951f916d16aa08739f4550b7a975e555
 # So stay on 48 until 60, and move to a new 48.0.x when there is one.
 wasmtime=48.0.12
 sqlite=3550000 # 3.55.0
+brotli=1.2.1
+libdeflate=1.27
 
 if [ -z "${LLVM_CONFIG:-}" ]; then
 	if command -v brew >/dev/null; then
@@ -99,5 +101,44 @@ if [ "$(cat .odin/sqlite/version 2>/dev/null)" != "$sqlite" ]; then
 	rm .odin/sqlite/*.o
 	echo "$sqlite" >.odin/sqlite/version
 fi
+
+# serve --compress answers with brotli or gzip. Both libraries are plain C, and an app has them inside its
+# program as it has SQLite. The decoders are only for the tests. Each library is built twice, the second
+# time for programs that are built with AddressSanitizer.
+#
+#   compressed <name> <version> <sha-256> <url> <folders with C files> <include folder> [options]
+compressed() {
+	name=$1 version=$2 sum=$3 url=$4 folders=$5 include=$6 options=${7:-}
+	[ "$(cat ".odin/$name/version" 2>/dev/null)" != "$version $options" ] || return 0
+	echo "building $name $version"
+	rm -rf ".odin/$name"
+	mkdir -p ".odin/$name/source"
+	archive=".odin/$name/download.tar.gz"
+	curl -fL -# --retry 5 --speed-limit 100 --speed-time 60 -o "$archive" "$url"
+	[ "$(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f 1)" = "$sum" ] || { echo "that download of $name is not the pinned one"; exit 1; }
+	tar -xzf "$archive" -C ".odin/$name/source" --strip-components 1
+	source="$PWD/.odin/$name/source"
+	for folder in $folders; do
+		# An object file is named after its folder too: the encoder and the decoder of brotli both have a static_init.c.
+		prefix=$(echo "$folder" | tr / _)
+		mkdir -p ".odin/$name/o/$prefix" ".odin/$name/asan/$prefix"
+		(cd ".odin/$name/o/$prefix" && "$clang" -c -O2 -fPIC $options -I"$source/$include" "$source/$folder"/*.c) &
+		(cd ".odin/$name/asan/$prefix" && "$clang" -c -O1 -g -fno-omit-frame-pointer -fsanitize=address -fPIC $options -I"$source/$include" "$source/$folder"/*.c)
+		wait $!
+		for object in ".odin/$name/o/$prefix"/*.o ".odin/$name/asan/$prefix"/*.o; do
+			mv "$object" "$(dirname "$object")/../${prefix}_$(basename "$object")"
+		done
+	done
+	ar rcs ".odin/$name/lib${name#lib}.a" ".odin/$name/o"/*.o
+	ar rcs ".odin/$name/lib${name#lib}_asan.a" ".odin/$name/asan"/*.o
+	rm -rf "$archive" ".odin/$name/source" ".odin/$name/o" ".odin/$name/asan"
+	echo "$version $options" >".odin/$name/version"
+}
+clang="$PWD/.odin/clang"
+# Without CLEANUP_ON_OOM the encoder of brotli ends the whole program when it gets no memory. With it, it fails.
+compressed brotli "$brotli" 98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f \
+	"https://github.com/google/brotli/archive/refs/tags/v$brotli.tar.gz" "c/common c/enc c/dec" c/include -DBROTLI_ENCODER_CLEANUP_ON_OOM
+compressed libdeflate "$libdeflate" fd87458fadf2cbac51d66762c81f41ed7c7a2bb42047f3c4e6cb74675bae9c72 \
+	"https://github.com/ebiggers/libdeflate/releases/download/v$libdeflate/libdeflate-$libdeflate.tar.gz" "lib lib/arm lib/x86" .
 
 .odin/odin version
