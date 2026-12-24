@@ -11,6 +11,7 @@ package sqlite
 //	shop.sql      the tables and their rows
 //	left.sql      what somebody left in the file: the attacks go for it
 //	read.sql      stopped when it is read
+//	found.sql     the same, for ways that were found later
 //	run.sql       passes when it is read, and a limit stops it when it runs
 //	harmless.sql  passes, and runs without harm: SQLite does not do what it hopes for
 //	built.sql     SQLite as ./setup builds it has no such thing, so it is stopped when it is read, also
@@ -70,6 +71,7 @@ OPERATIONS := [?][2]string {
 	{"Reports.states", "orders:r"},
 	{"Stocks.add", "stock:cru"},
 	{"Stocks.drop", "stock:d"},
+	{"Visitors.copy", "customers:r visitors:c"},
 	{"Every", "customers:rcud orders:rcud comments:rcud stock:rcud notes:rcud replies:rcud"},
 }
 
@@ -119,6 +121,11 @@ Note :: struct {
 	code:  string,
 }
 @(private = "file")
+Visitor :: struct {
+	id:   runik.Id,
+	name: string,
+}
+@(private = "file")
 Reply :: struct {
 	id:    runik.Id,
 	owner: i64,
@@ -132,7 +139,7 @@ Reply :: struct {
 @(private = "file")
 World :: struct {
 	app:    runik.App,
-	tables: [6]runik.Table,
+	tables: [7]runik.Table,
 	routes: [len(OPERATIONS)]runik.Route,
 	store:  Store,
 }
@@ -146,6 +153,7 @@ make_world :: proc(t: ^testing.T, w: ^World, left: bool, vacuumed := false) -> b
 		{number = 3, name = "stock", type = Stock},
 		{number = 4, name = "notes", type = Note},
 		{number = 5, name = "replies", type = Reply},
+		{number = 6, name = "visitors", type = Visitor},
 	}
 	w.app.memory = context.allocator
 	w.app.patience = time.Second
@@ -475,7 +483,7 @@ session :: proc(conn: ^Conn) -> string {
 @(test)
 every_attack_does_harm_when_nothing_is_in_its_way :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	for file in ([]string{#load("attacks/read.sql", string), #load("attacks/run.sql", string)}) {
+	for file in ([]string{#load("attacks/read.sql", string), #load("attacks/found.sql", string), #load("attacks/run.sql", string)}) {
 		for e in entries(file) {
 			out := attempt(t, e, false)
 			testing.expectf(t, out.harm != "", "attack %s does no harm with nothing in its way: %s\n%s%s", e.name, e.about, out.refused, out.came[:min(len(out.came), 300)])
@@ -519,6 +527,13 @@ the_attacks :: proc(t: ^testing.T) {
 		count += 1
 	}
 	testing.expect_value(t, count, 78)
+
+	for e in entries(#load("attacks/found.sql", string)) {
+		out := attempt(t, e, true)
+		testing.expectf(t, out.refused != "", "attack %s is not stopped when it is read: %s", e.name, e.about)
+		testing.expectf(t, out.harm == "", "attack %s does harm: %s", e.name, out.harm)
+		said(t, e, out.refused)
+	}
 
 	for e in entries(#load("attacks/rules.sql", string)) {
 		out := attempt(t, e, true)

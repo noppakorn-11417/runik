@@ -9,6 +9,7 @@ create table stock (id integer primary key autoincrement, item text not null, "l
 create unique index stock_item on stock (item);
 create table notes (id integer primary key autoincrement, owner integer not null, title text not null, body text not null, code text not null) strict;
 create unique index notes_code on notes (code);
+create table visitors (id integer primary key autoincrement, name text not null) strict;
 create table replies (id integer primary key autoincrement, owner integer not null, note integer not null references notes on delete cascade,
   text text not null) strict;
 create index orders_customer on orders (customer, placed);
@@ -17,6 +18,7 @@ create index orders_placed on orders (placed);
 create index comments_order on comments ("order");
 
 insert into customers (name) values ('Ann Lee'), ('Bo Lee Ann');
+insert into sqlite_sequence (name, seq) values ('visitors', 100);
 insert into stock (item, "left", price) values ('tea', 13, 30);
 insert into orders (customer, state, total, placed, paid, lines) values
   (1, 'paid', 80, 1798016404000000, 1798016405000000, '[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]'),

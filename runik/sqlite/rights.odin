@@ -253,7 +253,8 @@ authorize :: proc "c" (user: rawptr, action: sq.Action, a, b, db_name, via: cstr
 			}
 			return deny(conn, name, "it creates %s, and %s has no @creates(%v)", name, who, table.type)
 		case .UPDATE:
-			if column == "id" {
+			// SQLite names the id ROWID when the query calls it rowid, oid or _rowid_.
+			if column == "id" || column == "ROWID" {
 				return deny(conn, "id", "it writes id of %s. SQLite counts it itself: leave id out", name)
 			}
 			if .Update in may {
@@ -492,15 +493,20 @@ look_at :: proc(conn: ^Conn, role: ^Role, who: string, ops: []Op) -> (why: strin
 		case "Vacuum":
 			return "it is VACUUM: a query is one select, insert, update or delete", "vacuum"
 		case "Insert":
-			// A new row gets the id that NewRowid makes for it, and an insert that brings its own id jumps over
-			// that step. The step names the table, and a row that an update writes again has a flag.
+			// A new row gets the id that NewRowid makes for it. An insert that brings its own id jumps over that
+			// step, and one that copies whole rows of a table that is alike has none. The step names the table,
+			// and a row that an update writes again has a flag.
 			if _, ours := store.numbers[op.p4]; !ours || op.p5 & IS_UPDATE != 0 {
 				continue
 			}
+			made := false
 			for maker, from in ops[:at] {
-				if maker.code == "NewRowid" && maker.p1 == op.p1 && maker.p2 == op.p3 && from > 0 && ops[from - 1].code == "NotNull" && ops[from - 1].p2 == from + 1 {
-					return fmt.tprintf("it writes id of %s. SQLite counts it itself: leave id out", op.p4), "id"
+				if maker.code == "NewRowid" && maker.p1 == op.p1 && maker.p2 == op.p3 {
+					made = !(from > 0 && ops[from - 1].code == "NotNull" && ops[from - 1].p2 == from + 1)
 				}
+			}
+			if !made {
+				return fmt.tprintf("it writes id of %s. SQLite counts it itself: leave id out", op.p4), "id"
 			}
 		case "Delete":
 			// `or replace` deletes a row that is in the way without asking. A delete that a statement asks for
