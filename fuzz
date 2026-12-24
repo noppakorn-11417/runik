@@ -11,7 +11,6 @@ set -eu
 cd "$(dirname "$0")"
 app=${1:-notes}
 examples=${2:-200}
-port=8097
 root=$PWD
 export ODIN_CLANG_PATH="$root/.odin/clang" ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0 # as in ./check
 command -v uvx >/dev/null || { echo "install uv first: https://docs.astral.sh/uv"; exit 1; }
@@ -42,15 +41,15 @@ allow-x00 = false
 unsupported_method.enabled = false
 not_a_server_error.expected-statuses = ["2xx", "3xx", "4xx", "501"]
 END
-./app serve $port --record record.tsv >server.log 2>&1 &
+./app serve 0 --record record.tsv >server.log 2>&1 & # any port that is free, and it says which
 server=$!
-until curl -s -o /dev/null -m 1 "127.0.0.1:$port/"; do
+until url=$(grep -m 1 -o 'http://127\.0\.0\.1:[0-9]*' server.log); do
 	kill -0 "$server" 2>/dev/null || { cat server.log; exit 1; }
 	sleep 0.1
 done
 
 result=0
-uvx schemathesis@4.36.5 run openapi.json --url "http://127.0.0.1:$port" --max-examples "$examples" --no-color || result=1
+uvx schemathesis@4.36.5 run openapi.json --url "$url" --max-examples "$examples" --no-color || result=1
 kill -TERM "$server" # a shell without job control has its children ignore INT
 wait "$server" || { result=1; cat server.log; }
 server=
