@@ -24,6 +24,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "core:unicode/utf8"
 
 adapter := runik.Adapter {
 	name     = "postgres",
@@ -876,48 +877,34 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		return err.message
 	}
 
-	// The unique indexes that are there already, besides the primary key: their names, their plain columns in
-	// order, whether that is all of them (no expression, no where), and whether a constraint owns them.
-	there, there_err := sql(db, fmt.aprintf(`select i.relname, coalesce(string_agg(a.attname, ',' order by k.n) filter (where k.attnum > 0), ''),
-			(x.indpred is null and 0 <> all(x.indkey::int2[]))::text, exists (select from pg_constraint c where c.conindid = x.indexrelid)::text
-		from pg_index x join pg_class i on i.oid = x.indexrelid cross join lateral unnest(x.indkey::int2[]) with ordinality k(attnum, n)
-			left join pg_attribute a on a.attrelid = x.indrelid and a.attnum = k.attnum
-		where x.indrelid = %s::regclass and x.indisunique and not x.indisprimary and x.indisvalid
-		group by i.relname, x.indpred, x.indkey, x.indexrelid order by i.relname`, literal(db, fmt.aprintf(`"%s".%s`, store.schema, name))))
-	if there_err.message != "" {
-		return there_err.message
-	}
 	// One that holds all columns of a @unique means the same: a value that it refuses gives the failure of the
 	// contract. When it is exactly that, the app makes no second one.
-	contract_columns :: proc(fields: ^runtime.Type_Info_Struct, index: ^runik.Index) -> []string {
-		columns := make([]string, len(index.fields))
-		for field, i in index.fields {
-			columns[i] = runik.json_name(fields, field)
-		}
-		return columns
+	relation := literal(db, fmt.aprintf(`"%s".%s`, store.schema, name))
+	there, there_err := indexes_of(db, relation)
+	if there_err != "" {
+		return there_err
 	}
 	made := make([]bool, len(table.indexes))
 	for row in there {
-		explained := false
-		columns := strings.split(row[1], ",") if row[1] != "" else nil
-		for &index, n in table.indexes {
-			wanted := contract_columns(fields, &index)
-			if !index.unique || !all_in(wanted, columns) {
+		if row.unique && row.valid {
+			explained := false
+			for &index, n in table.indexes {
+				wanted := contract_columns(fields, &index)
+				if index.unique && all_in(wanted, row.columns) {
+					explained = true
+					made[n] ||= holds(row, wanted)
+				}
+			}
+			if explained || rights & {.Create, .Update} == {} {
 				continue
 			}
-			explained = true
-			store.taken[strings.clone(row[0], store.app.memory)] = &index
-			made[n] ||= row[2] == "true" && len(columns) == len(wanted)
+			if row.name == own_index(table.name, row.columns) {
+				// The framework made it for a @unique that is gone. It refuses what the contract now allows.
+				return fmt.aprintf(`table %s has the unique index "%s" on %s, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "%s"."%s"`, table.name, row.name, strings.join(row.columns, ", "), store.schema, row.name)
+			}
+			// Somebody else made it, maybe for a reason that a contract cannot say, such as lower(email).
+			fmt.eprintfln(`runik: table %s has the unique index "%s", which the contract does not name: a value that it refuses gives a 500`, table.name, row.name)
 		}
-		if explained || rights & {.Create, .Update} == {} {
-			continue
-		}
-		if row[0] == fmt.tprintf("%s_%s_key", table.name, strings.join(columns, "_")) && row[2] == "true" && row[3] == "false" {
-			// The framework made it for a @unique that is gone. It refuses what the contract now allows.
-			return fmt.aprintf(`table %s has the unique index "%s" on %s, and the contract has no @unique for it any more: put @unique back, or drop the index with: drop index "%s"."%s"`, table.name, row[0], row[1], store.schema, row[0])
-		}
-		// Somebody else made it, maybe for a reason that a contract cannot say, such as lower(email).
-		fmt.eprintfln(`runik: table %s has the unique index "%s", which the contract does not name: a value that it refuses gives a 500`, table.name, row[0])
 	}
 
 	// What the contract says about the fields: rows are found by them, or their value is in one row only.
@@ -925,19 +912,13 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 		if made[n] {
 			continue
 		}
+		wanted := contract_columns(fields, &index)
 		columns := strings.builder_make()
-		label := strings.builder_make()
-		strings.write_string(&label, table.name)
-		for field, i in index.fields {
-			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", runik.json_name(fields, field))
-			fmt.sbprintf(&label, "_%s", runik.json_name(fields, field))
+		for column, i in wanted {
+			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", column)
 		}
-		is_unique := index.unique
-		strings.write_string(&label, "_key" if is_unique else "_idx")
-		if is_unique {
-			store.taken[strings.clone(strings.to_string(label), store.app.memory)] = &index
-		}
-		_, err = sql(db, fmt.aprintf(`create %sindex if not exists "%s" on %s (%s)`, "unique " if is_unique else "", strings.to_string(label), name, strings.to_string(columns)))
+		label := own_index(table.name, wanted) if index.unique else fmt.aprintf("%s_%s_idx", table.name, strings.join(wanted, "_"))
+		_, err = sql(db, fmt.aprintf(`create %sindex if not exists "%s" on %s (%s)`, "unique " if index.unique else "", label, name, strings.to_string(columns)))
 		switch {
 		case err.state == UNIQUE_VIOLATION:
 			_, _, which := strings.partition(err.message, "DETAIL:")
@@ -946,7 +927,106 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 			return err.message
 		}
 	}
+
+	// `if not exists` does nothing when something of that name is there, whatever it is. So the catalog says
+	// whether each @unique holds now. Its names are the ones that a refused value brings: Postgres cuts a name
+	// at 63 bytes.
+	there, there_err = indexes_of(db, relation)
+	if there_err != "" {
+		return there_err
+	}
+	for &index in table.indexes {
+		if !index.unique {
+			continue
+		}
+		wanted := contract_columns(fields, &index)
+		found := false
+		for row in there {
+			found ||= holds(row, wanted)
+			if row.unique && row.valid && all_in(wanted, row.columns) {
+				store.taken[strings.clone(row.name, store.app.memory)] = &index
+			}
+		}
+		if found {
+			continue
+		}
+		ours := own_index(table.name, wanted)
+		for row in there {
+			if row.name != ours {
+				continue
+			}
+			why := make([dynamic]string)
+			if !row.unique {append(&why, "it is not unique")}
+			if !row.valid {append(&why, "it is not valid, as a failed create index concurrently leaves it")}
+			if !row.immediate {append(&why, "Postgres checks it only at commit")}
+			if !row.whole {append(&why, "it holds for some rows only, or for an expression")}
+			if len(row.columns) != len(wanted) || !all_in(wanted, row.columns) {append(&why, fmt.tprintf("it is on %s", strings.join(row.columns, ", ")))}
+			return fmt.aprintf(`table %s needs a unique index on %s, and "%s" is in the way: %s. Drop it: drop index "%s"."%s"`, table.name, strings.join(wanted, ", "), ours, strings.join(why[:], ", "), store.schema, ours)
+		}
+		return fmt.aprintf("table %s has no unique index on %s that Postgres checks at once", table.name, strings.join(wanted, ", "))
+	}
 	return ""
+}
+
+// An index of a table, as the catalog has it.
+@(private = "file")
+Index_Row :: struct {
+	name:      string,
+	columns:   []string, // the plain columns of its key, in order
+	unique:    bool,
+	valid:     bool,
+	immediate: bool, // Postgres checks it at each statement, not at commit
+	whole:     bool, // no where, and no expression
+}
+
+// indexes_of reads the indexes of a table, besides its primary key.
+@(private = "file")
+indexes_of :: proc(db: ^Database, relation: string) -> (indexes: []Index_Row, problem: string) {
+	rows, err := sql(db, fmt.aprintf(`select i.relname,
+			coalesce(string_agg(a.attname, ',' order by k.n) filter (where k.attnum > 0 and k.n <= x.indnkeyatts), ''),
+			x.indisunique::text, x.indisvalid::text, x.indimmediate::text, (x.indpred is null and 0 <> all(x.indkey::int2[]))::text
+		from pg_index x join pg_class i on i.oid = x.indexrelid cross join lateral unnest(x.indkey::int2[]) with ordinality k(attnum, n)
+			left join pg_attribute a on a.attrelid = x.indrelid and a.attnum = k.attnum
+		where x.indrelid = %s::regclass and not x.indisprimary
+		group by i.relname, x.indisunique, x.indisvalid, x.indimmediate, x.indpred, x.indkey, x.indnkeyatts order by i.relname`, relation))
+	if err.message != "" {
+		return nil, err.message
+	}
+	indexes = make([]Index_Row, len(rows))
+	for row, i in rows {
+		indexes[i] = {row[0], strings.split(row[1], ",") if row[1] != "" else nil, row[2] == "true", row[3] == "true", row[4] == "true", row[5] == "true"}
+	}
+	return
+}
+
+// holds says whether an index keeps a value of these columns in one row only, at once and for every row.
+@(private = "file")
+holds :: proc(row: Index_Row, columns: []string) -> bool {
+	return row.unique && row.valid && row.immediate && row.whole && len(row.columns) == len(columns) && all_in(columns, row.columns)
+}
+
+// Postgres keeps at most so many bytes of a name.
+MOST_NAME :: 63
+
+// own_index is the name of the unique index that the framework makes for these columns, as Postgres keeps it.
+// Nobody else names an index so, so one with that name and no @unique is one that the framework left.
+@(private = "file")
+own_index :: proc(table: string, columns: []string) -> string {
+	name := fmt.aprintf("runik_%s_%s_key", table, strings.join(columns, "_"))
+	cut := min(len(name), MOST_NAME)
+	for cut < len(name) && !utf8.rune_start(name[cut]) {
+		cut -= 1
+	}
+	return name[:cut]
+}
+
+@(private = "file")
+contract_columns :: proc(fields: ^runtime.Type_Info_Struct, index: ^runik.Index) -> []string {
+	columns := make([]string, len(index.fields))
+	for field, i in index.fields {
+		columns[i] = runik.json_name(fields, field)
+	}
+	return columns
 }
 
 @(private = "file")
