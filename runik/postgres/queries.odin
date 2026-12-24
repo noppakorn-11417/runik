@@ -82,6 +82,9 @@ begin
     exception when insufficient_privilege then
       -- The role is what it was before: Postgres takes back all that the block did.
       denied[i] := sqlerrm;
+    when query_canceled or lock_not_available or connection_exception or operator_intervention then
+      -- A limit of time or of a lock, or the server going away, says nothing about the query.
+      raise;
     when others then
       return query select 0, 'no', sqlerrm, '';
       deallocate runik_check;
@@ -90,7 +93,9 @@ begin
   end loop;
   begin
     execute format('create function pg_temp.runik_look(%s) returns %s language sql begin atomic %s' || E'\n; end', q.types, case q.gives when 0 then 'void' else 'setof record' end, q.text);
-  exception when others then
+  exception when query_canceled or lock_not_available or connection_exception or operator_intervention then
+    raise;
+  when others then
     return query select 0, 'no', case
       when sqlerrm ~ ' is not yet supported in unquoted SQL function body$' or sqlerrm = 'SELECT ... INTO is not allowed here'
         then 'it is ' || substring(sqlerrm from '^(.*) is not ') || ': a query is one select, insert, update, delete or merge'
@@ -253,6 +258,12 @@ begin
   deallocate runik_check;
 end $reader$;`
 
+// not_asked says whether a fault of Postgres means that it could not answer, whatever the query: a limit of time
+// or of a lock that the database or the address sets, or a connection that goes.
+not_asked :: proc(state: string) -> bool {
+	return state == QUERY_CANCELED || state == LOCK_NOT_AVAILABLE || strings.has_prefix(state, "08") || strings.has_prefix(state, "57P")
+}
+
 // learn_to_read gives this connection the function that reads a query. `tables` are the tables of the contract:
 // a refusal names the model of a table, as the rights of the contract do.
 learn_to_read :: proc(db: ^Database, schema: string, tables: []^runik.Table) -> (problem: string) {
@@ -301,10 +312,13 @@ read_query_as :: proc(db: ^Database, roles: []string, who, file, text: string, t
 	sync.unlock(&db.lock)
 	defer pq.clear(prepared)
 	if pq.resultStatus(prepared) != COMMAND_OK {
+		problem := strings.clone_from_cstring(pq.resultErrorField(prepared, 'M'))
 		if lost = broken(db); lost != "" {
 			return
 		}
-		problem := strings.clone_from_cstring(pq.resultErrorField(prepared, 'M'))
+		if not_asked(string(pq.resultErrorField(prepared, 'C'))) {
+			return abouts, problem
+		}
 		if problem == "cannot insert multiple commands into a prepared statement" {
 			problem = "it holds more than one statement. A query is one: put the other in a file of its own"
 		}
@@ -322,10 +336,13 @@ read_query_as :: proc(db: ^Database, roles: []string, who, file, text: string, t
 	}
 	rows, err := sql(db, fmt.aprintf("select * from pg_temp.runik_check(array[%s]::name[], %s)", strings.to_string(list), literal(db, who)))
 	if err.message != "" {
+		sql(db, "deallocate runik_check")
 		if lost = broken(db); lost != "" {
 			return
 		}
-		sql(db, "deallocate runik_check")
+		if not_asked(err.state) {
+			return abouts, err.message
+		}
 		refused := said(file, text, err.message, 0)
 		for &about in abouts {
 			about.refused = refused
