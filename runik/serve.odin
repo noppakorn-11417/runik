@@ -8,6 +8,7 @@ import "core:nbio"
 import "core:net"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -32,16 +33,19 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_initializer   = gather,
 		thread_deinitializer = write_gathered,
 	})
-	socket: nbio.TCP_Socket // of ./dev, which hands it over to the next program
+	socket: net.TCP_Socket
 	when DEV {
-		if socket, problem = dev_listen(&server, address, port); problem != "" {
-			return
-		}
+		socket, problem = dev_listen(address, port) // ./dev hands it over to the next program
 	} else {
-		if err := http.listen(&server); err != nil {
-			return fmt.aprintf("cannot listen on port %d: %v", port, err)
-		}
+		socket, problem = listen_on(address, port)
 	}
+	if problem != "" {
+		return
+	}
+	when !DEV {
+		defer net.close(socket)
+	}
+	server.endpoint, _ = net.bound_endpoint(socket)
 	defer http.server_destroy(&server)
 
 	native: ^thread.Thread
@@ -66,6 +70,32 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		return fmt.aprintf("%v", err)
 	}
 	return ""
+}
+
+// listen_on opens a port. What a server that was just stopped has left of its connections does not keep the next one
+// from its port: that is Reuse_Address. It gets a b32, because core:net of dev-2026-12a takes a byte of a pointer for
+// the value of a bool, and that is zero in one start of sixteen.
+@(private)
+listen_on :: proc(address: net.Address, port: int) -> (socket: net.TCP_Socket, problem: string) {
+	open :: proc(endpoint: net.Endpoint) -> (socket: net.TCP_Socket, err: net.Network_Error) {
+		created := net.create_socket(net.family_from_endpoint(endpoint), .TCP) or_return
+		socket = created.(net.TCP_Socket)
+		net.set_option(socket, .Reuse_Address, b32(true)) or_return
+		net.bind(socket, endpoint) or_return
+		if posix.listen(posix.FD(socket), 1000) != .OK {
+			return socket, net.Listen_Error.Unknown
+		}
+		net.set_blocking(socket, false) or_return
+		return
+	}
+	err: net.Network_Error
+	if socket, err = open({address if address != nil else net.IP4_Loopback, port}); err != nil {
+		if socket != {} {
+			net.close(socket)
+		}
+		return {}, fmt.aprintf("cannot listen on port %d: %v", port, err)
+	}
+	return
 }
 
 @(private)
