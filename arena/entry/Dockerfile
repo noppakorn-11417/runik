@@ -4,7 +4,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 ARG SOURCE=https://github.com/noppakorn-11417/runik.git
 ARG COMMIT=put here by ./make
 WORKDIR /runik
-RUN git init -q . && git fetch -q --depth 1 "$SOURCE" "$COMMIT" && git -c advice.detachedHead=false checkout -q FETCH_HEAD && ./setup
+RUN git init -q . && git fetch -q --depth 1 "$SOURCE" "$COMMIT" && git -c advice.detachedHead=false checkout -q FETCH_HEAD
+RUN ./setup
+# The framework has this app among its examples. Only the files next to this Dockerfile are used.
+RUN rm -r arena
 COPY . arena/
 RUN ./release arena
 

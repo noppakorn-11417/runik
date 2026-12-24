@@ -116,10 +116,9 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 	spot: Spot
 	rest := text
 	line = 1
-	skipped := 0
+	skipped := 0 // lines of a tag itself
 	for rest != "" {
 		line += skipped
-		skipped = 0
 		start := strings.index(rest, "{{")
 		html := rest if start < 0 else rest[:start]
 		rest = rest[len(html):]
@@ -134,6 +133,7 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 		}
 		mark := tag[0] if tag != "" else 0
 		line += strings.count(html, "\n")
+		skipped = strings.count(tag, "\n")
 		if mark == '#' || mark == '^' || mark == '/' || mark == '!' {
 			// A tag that shows nothing takes its line with it when it is alone there.
 			before := html[strings.last_index_byte(html, '\n') + 1:]
@@ -142,7 +142,7 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 			if begins && after != "" && strings.trim_space(before) == "" && strings.trim_space(after) == "" {
 				html = html[:len(html) - len(before)]
 				rest = rest[len(after):]
-				skipped = 1
+				skipped += 1
 			}
 		}
 		walk(&spot, html)

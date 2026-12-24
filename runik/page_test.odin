@@ -76,6 +76,7 @@ a_page_that_cannot_be_right_is_refused :: proc(t: ^testing.T) {
 	for c in ([][2]string {
 			// Names.
 			{"\n\n{{titel}}", "3: Order has no field titel"},
+			{"{{! two\nlines }}\n{{#sent}}\n{{/sent}}\n{{titel}}", "5: Order has no field titel"},
 			{"{{#lines}}\n\n{{amount}}{{/lines}}", "3: Line has no field amount"},
 			{"{{rating.stars}}", "1: Rating has no field stars"},
 			{"{{customer.score}}", "1: customer may be missing: write {{#customer}} ... {{/customer}} around its fields"},

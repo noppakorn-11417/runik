@@ -25,7 +25,11 @@ export LLVM_CONFIG
 if [ ! -x .odin/odin ] || [ "$(git -C .odin rev-parse HEAD)" != "$commit" ]; then
 	rm -rf .odin
 	git init -q .odin
-	git -C .odin fetch -q --depth 1 https://github.com/odin-lang/Odin.git "$commit"
+	for try in 1 2 3; do # it is a large download, and it starts from nothing when the line drops
+		git -C .odin fetch -q --depth 1 https://github.com/odin-lang/Odin.git "$commit" && break
+		[ "$try" -lt 3 ] || exit 1
+		sleep 3
+	done
 	git -C .odin -c advice.detachedHead=false checkout -q FETCH_HEAD
 	(cd .odin && ./build_odin.sh release)
 fi
