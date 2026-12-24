@@ -2,3 +2,4 @@
 # power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
 GET /hello	1 KB
 POST /hello/sum	1 KB
+GET /json/:count	16 KB

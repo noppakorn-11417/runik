@@ -141,10 +141,17 @@ add_route :: proc(app: ^App, route: Route) {
 		row := cap.types[2].variant.(^runtime.Type_Info_Array).elem
 		allowed := cap.types[3].variant.(^runtime.Type_Info_Array).elem.variant.(^runtime.Type_Info_Array).count
 		table := table_of(app, row.id)
+		rights := transmute(Rights)u8(allowed)
 		if table == nil {
+			if data := data_of(app, row.id); data != nil {
+				if rights != {.Read} {
+					complain(app, r.loc, "%s: nobody writes the rows of %s, which stand in data/%s.json", r.pattern, data.name, data.name)
+				}
+				append(&r.data_caps, Grant{at = fields.offsets[i], table = data, rights = rights})
+				continue
+			}
 			complain(app, r.loc, "%s: no table holds %v", r.pattern, row.id)
 		}
-		rights := transmute(Rights)u8(allowed)
 		append(&r.grants, Grant{at = fields.offsets[i], table = table, rights = rights})
 		r.writes ||= rights & {.Create, .Update, .Delete} != {}
 		r.stores = true

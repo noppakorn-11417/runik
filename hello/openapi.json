@@ -112,6 +112,58 @@
           }
         }
       }
+    },
+    "/json/{count}": {
+      "get": {
+        "operationId": "Items_items",
+        "description": "The first items, each with what `m` of it would cost.",
+        "parameters": [
+          {
+            "name": "count",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0,
+              "maximum": 1000
+            }
+          },
+          {
+            "name": "m",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 1
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Listing"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -168,6 +220,116 @@
           "sum": {
             "type": "integer",
             "format": "int64"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Runik.Id": {
+        "type": "integer",
+        "format": "int64",
+        "description": "The id of a row. The framework hands them out, counting from 1 for each table."
+      },
+      "Rating": {
+        "type": "object",
+        "required": [
+          "score",
+          "count"
+        ],
+        "properties": {
+          "score": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Offer": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "category",
+          "price",
+          "quantity",
+          "active",
+          "tags",
+          "rating",
+          "total"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Runik.Id"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "price": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rating": {
+            "$ref": "#/components/schemas/Rating"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "An item as it is offered: with its total for a number of each."
+      },
+      "Listing": {
+        "type": "object",
+        "required": [
+          "items",
+          "count"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Offer"
+            }
           },
           "count": {
             "type": "integer",

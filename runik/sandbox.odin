@@ -623,6 +623,11 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			table = grant.table
 		}
 	}
+	for grant in t.route.data_caps {
+		if q.table < 0 && -1 - q.table < len(t.app.data) && grant.table == t.app.data[-1 - q.table] && NEEDS[q.verb] <= grant.rights {
+			table = grant.table
+		}
+	}
 	if table == nil {
 		return stop(v, fmt.aprintf("it asks to %v table %d, which the contract does not let it", q.verb, q.table))
 	}

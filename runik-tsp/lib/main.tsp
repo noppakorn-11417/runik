@@ -38,6 +38,12 @@ extern dec database(target: Namespace, name: valueof string);
 extern dec table(target: Model, name: valueof string);
 
 /**
+ * Rows of this model stand in data/<name>.json of the app: a JSON list of rows in the order of their ids. Nobody
+ * writes them, and no database has them: an operation reads them with `@reads`, as it reads a table.
+ */
+extern dec data(target: Model, name: valueof string);
+
+/**
  * Rows are looked for by this field, so the database keeps them sorted by it. On a model it names the
  * fields that rows are looked for by together, in their order: `@index("customer", "placed")`.
  */

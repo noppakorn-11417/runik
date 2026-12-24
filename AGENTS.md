@@ -118,6 +118,13 @@ What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /a
 
 `./dev notes` serves the app as `./serve` does, with the same database, and takes over what you save: a handler, a query, a page or a file of `web/` within a second, a change of the contract or of the framework after it has built a new program. When what you saved does not compile, or the lint, the database or the page reader refuses it, the app answers as before, and the terminal says why, with the file and the line. `./check` is still what says whether a change is right.
 
+## Rows that come with the app
+
+A model with `@data("dataset")` in the contract has its rows in `data/dataset.json` of the app: a JSON list of rows in the order of their ids. Nobody writes them. An operation with `@reads(Item)` reads them with `read`, `exists` and `find`, as it reads a table, and does not have to know where they stand: `runik.find(&caps.dataset, limit = 5)` gives the first five. No query reads them.
+
+- A row that does not fit its model, or an id that is not after the one before, keeps the app from opening, with the file and the row.
+- In a story the rows are there from the start. `serve --data <folder>` reads `<folder>/dataset.json` instead of the file inside the program.
+
 ## Stories
 
 A story is a file `notes/stories/<name>.tsv` that starts from an empty app. Each line is one request and what has to come back, in seven columns with one tab between them:

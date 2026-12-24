@@ -56,6 +56,12 @@ table :: proc(app: ^App, name: string, $Row: typeid, loc := #caller_location) {
 	add_table(app, name, Row, loc)
 }
 
+// data ties a row type to rows that nobody writes, in data/<name>.json of the app. The framework answers them
+// itself, and no database sees them: see data.odin.
+data :: proc(app: ^App, name: string, $Row: typeid, loc := #caller_location) {
+	add_data(app, name, Row, loc)
+}
+
 // index says that rows of a table are looked for by these fields, in this order. The database keeps them
 // sorted that way.
 index :: proc(app: ^App, $Row: typeid, fields: ..string, loc := #caller_location) {
@@ -148,6 +154,7 @@ Route :: struct {
 	failures: [dynamic]Failure_Kind, // that the handler can return
 	taken:    [dynamic]typeid, // the failures that the framework finds itself, for a value that is not unique
 	grants:   [dynamic]Grant,
+	data_caps: [dynamic]Grant, // of the rows of @data that it reads, which the framework answers itself
 	writes:   bool, // it may change rows
 	stores:   bool, // it has a table, so it needs the database
 	sql:      Rights, // of its SQL, empty when it has none

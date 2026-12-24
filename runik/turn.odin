@@ -15,7 +15,9 @@ import "core:unicode/utf8"
 
 App :: struct {
 	routes:      [dynamic]Route,
-	tables:      [dynamic]^Table,
+	tables:      [dynamic]^Table, // of the database
+	data:        [dynamic]^Table, // of @data, which no adapter sees: see data.odin
+	data_folder: string, // where the files of @data are read from, "" for those inside the program
 	queries:     map[u64]^Query, // the SQL of the app, by the hash of its text
 	pages:       []runtime.Load_Directory_File,
 	web:         map[string]^Web_File, // by path, see web.odin
@@ -163,6 +165,7 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	app.memory = context.allocator
 	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
+	app.data.allocator = context.allocator
 	app.waiting.allocator = context.allocator
 	app.queries = make(map[u64]^Query)
 	contract(app)
@@ -199,10 +202,15 @@ close :: proc(app: ^App) {
 		free(table)
 	}
 	delete(app.tables)
+	for table in app.data {
+		free(table)
+	}
+	delete(app.data)
 	for r in app.routes {
 		delete(r.failures)
 		delete(r.taken)
 		delete(r.grants)
+		delete(r.data_caps)
 		if r.page != nil {
 			delete(r.page.pieces)
 			free(r.page)
@@ -539,6 +547,13 @@ ask_adapter :: proc(t: ^Turn, q: Ask) -> (answer: ^Ask, goes_on: bool) {
 		}
 		return answer, true
 	}
+	if q.table != nil && q.table.is_data && n < MOST_QUESTIONS {
+		// No database has these rows, and nothing waits for them.
+		answer = new_clone(q, t.memory)
+		answer.rows = rows_of_data(answer, t.memory)
+		append(&t.heard, answer)
+		return answer, true
+	}
 	switch {
 	case !t.begun:
 		fail(t, "it asks for rows, and this app has no database")
@@ -801,11 +816,11 @@ perform :: proc(t: ^Turn) {
 	above: int
 	t.frames = uintptr(&above)
 	caps := new_value(type_info_of(t.route.caps))
+	Raw_Cap :: struct {
+		turn:  ^Turn,
+		table: ^Table,
+	}
 	for grant in t.route.grants {
-		Raw_Cap :: struct {
-			turn:  ^Turn,
-			table: ^Table,
-		}
 		at := uintptr(caps) + grant.at
 		switch {
 		case grant.is_sql || grant.waits:
@@ -815,6 +830,9 @@ perform :: proc(t: ^Turn) {
 		case:
 			(^Raw_Cap)(at)^ = {t, grant.table}
 		}
+	}
+	for grant in t.route.data_caps {
+		(^Raw_Cap)(uintptr(caps) + grant.at)^ = {t, grant.table}
 	}
 
 	context.user_ptr = t

@@ -31,3 +31,48 @@ model Total {
   sum: int64;
   count: int32;
 }
+
+/** The items on offer. They stand in data/dataset.json, and nobody writes them. */
+@data("dataset")
+model Item {
+  id: Id;
+  name: string;
+  category: string;
+  price: int32;
+  quantity: int32;
+  active: boolean;
+  tags: string[];
+  rating: Rating;
+}
+
+model Rating {
+  score: int32;
+  count: int32;
+}
+
+/** An item as it is offered: with its total for a number of each. */
+model Offer {
+  id: Item.id;
+  name: string;
+  category: string;
+  price: int32;
+  quantity: int32;
+  active: boolean;
+  tags: string[];
+  rating: Rating;
+  total: int64;
+}
+
+model Listing {
+  items: Offer[];
+  count: int32;
+}
+
+@route("/json")
+interface Items {
+  /** The first items, each with what `m` of it would cost. */
+  @get
+  @route("/{count}")
+  @reads(Item)
+  items(@path @minValue(0) @maxValue(1000) count: int32, @query m?: int64 = 1): Listing;
+}

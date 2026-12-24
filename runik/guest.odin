@@ -24,6 +24,7 @@ foreign host {
 App :: struct {
 	is_ready:    bool, // the contract has been read
 	tables:      [dynamic]typeid, // in the order of the contract
+	data:        [dynamic]typeid, // of @data, in that order too
 	routes:      [dynamic]Route, // in that order too
 	fingerprint: u64,
 }
@@ -99,6 +100,12 @@ when DEV {
 @(private)
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.tables, row_type)
+	mix_table(&app.fingerprint, name, row_type)
+}
+
+@(private)
+add_data :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
+	append(&app.data, row_type)
 	mix_table(&app.fingerprint, name, row_type)
 }
 
@@ -208,6 +215,12 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 	for row_type, i in this_app.tables {
 		if row_type == Row {
 			question.table = i
+		}
+	}
+	// The rows of @data count from -1 down, and the host answers them itself.
+	for row_type, i in this_app.data {
+		if row_type == Row {
+			question.table = -1 - i
 		}
 	}
 	rows := answer([]Row, question)

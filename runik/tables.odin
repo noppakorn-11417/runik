@@ -15,6 +15,10 @@ Table :: struct {
 	type:    typeid, // of a row
 	id_at:   uintptr, // offset of the field `id`
 	indexes: [dynamic]Index,
+	// For a table of @data, which is in App.data and not in App.tables: its rows, one after the other in the
+	// order of their ids. See data.odin.
+	is_data: bool,
+	rows:    runtime.Raw_Slice,
 }
 
 // Index is a promise of the contract about some fields: rows are found by them, and when it is unique, no

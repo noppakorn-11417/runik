@@ -28,6 +28,7 @@ USAGE :: `usage:
                         program has to have their module inside, as ./release builds it
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
                         The app asks nobody who they are: whatever can reach the address can use it
+    --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
     --record <file>     for trying things: start from the rows that the file says, in a store of its own,
                         and add every request to the file in the form of a story
     --native            run the handlers as a part of this program, to debug: a handler that crashes takes
@@ -76,6 +77,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			o.no_database = true
 		case rest[i] == "--record" && i + 1 < len(rest):
 			o.record = rest[i + 1]
+			i += 1
+		case rest[i] == "--data" && i + 1 < len(rest):
+			o.data = rest[i + 1]
 			i += 1
 		case rest[i] == "--address" && i + 1 < len(rest):
 			o.address = rest[i + 1]
@@ -134,6 +138,7 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 Options :: struct {
 	argument:    string, // the port, the file or the folder
 	address:     string,
+	data:        string,
 	record:      string,
 	memory:      string,
 	native:      bool,
@@ -175,7 +180,7 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		app.learns = true
 	}
 	defer close(&app)
-	app.no_database = o.no_database
+	app.no_database, app.data_folder = o.no_database, o.data
 	if o.record != "" {
 		if problem = open_to_try(&app, contract, nil if o.native else module); problem != "" {
 			return
@@ -184,7 +189,7 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 			return
 		}
 	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if o.native else module); problem != "" {
-		return
+		return strings.clone(problem) // close gives back what the app said
 	}
 	app.quiet = o.quiet
 	return serve(&app, address, port, proc(server: ^http.Server) {

@@ -57,11 +57,11 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
           name: table,
           type: `runik.Cap(${row}, ${row}_Id, ${set(rights)}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
         })),
-        // SQL may do what the operation may do with all of its tables together.
-        ...(caps.length > 0
+        // SQL may do what the operation may do with all of its tables together. No database has the rows of @data.
+        ...(caps.some(({ data }) => !data)
           ? [{
             name: "sql",
-            type: `runik.Sql(${set(RIGHTS.filter((right) => caps.some(({ rights }) => rights.includes(right))))}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
+            type: `runik.Sql(${set(RIGHTS.filter((right) => caps.some(({ rights, data }) => !data && rights.includes(right))))}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
           }]
           : []),
         ...(waits ? [{ name: "wait", type: "runik.Wait" }] : []),
@@ -73,7 +73,7 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   blocks.push([
     "contract :: proc(app: ^runik.App) {",
     ...(operations.some(({ page }) => page !== undefined) ? ['\trunik.pages(app, #load_directory("pages"))'] : []),
-    ...tables.flatMap(({ name, row, indexes, uniques }) => [
+    ...tables.flatMap(({ name, row, indexes, uniques, data }) => data ? [`\trunik.data(app, "${name}", ${row})`] : [
       `\trunik.table(app, "${name}", ${row})`,
       ...uniques.map(({ field, failure }) => `\trunik.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
       ...indexes.map((fields) => `\trunik.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
@@ -82,8 +82,13 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
       `\trunik.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""}${page === undefined ? "" : `, page = "${page}"`})`),
     ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
     // In the sandbox the files would only be copied before every turn.
-    ...(web.length > 0
-      ? ["\twhen ODIN_OS != .Freestanding {", ...web.map((folder) => `\t\trunik.web(app, ${JSON.stringify(folder)}, #load_directory(${JSON.stringify(folder)}))`), "\t}"]
+    ...(web.length > 0 || tables.some(({ data }) => data)
+      ? [
+        "\twhen ODIN_OS != .Freestanding {",
+        ...tables.filter(({ data }) => data).map(({ name, row }) => `\t\trunik.data_rows(app, ${row}, #load("data/${name}.json", string))`),
+        ...web.map((folder) => `\t\trunik.web(app, ${JSON.stringify(folder)}, #load_directory(${JSON.stringify(folder)}))`),
+        "\t}",
+      ]
       : []),
     "}",
   ]);

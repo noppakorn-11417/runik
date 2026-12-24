@@ -91,6 +91,13 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - All of this is behind one switch, `DEV` in `runik/question.odin`. A program of `./release` has none of it.
 - A client that keeps its connection open loses it when a new program gets the port, as when a server closes. It can connect again at once.
 
+## Rows that come with the app
+
+- `@data("name")` on a model instead of `@table`: its rows stand in `data/name.json` of the app, a JSON list of rows, sorted by id and each id once. The file is inside the program, as the pages are, and is read once when the app opens. `serve --data <folder>` reads `<folder>/name.json` instead.
+- Nobody writes these rows: `@creates`, `@updates`, `@deletes`, `@unique`, `@index` and SQL are refused by the emitter. An operation reads them with `@reads` and the same words as a table.
+- The core answers `read`, `exists` and `find` of these rows itself, at once and without waiting. No adapter sees such a table: not when it opens, not in the rights of an operation, not in `queries.txt`. An app with nothing but `@data` has no `database.gen.odin` and opens without `DATABASE_URL`.
+- A file that does not fit its model, or an id that is not after the one before, keeps the app from opening, with the file and the row. In a story the rows are there from the start. `./dev` takes over a changed file.
+
 ## Sandbox
 
 `./release` compiles the handlers into a WebAssembly module and puts it inside the program, and the handlers run in there. A program that is built the ordinary way runs the handlers directly, for debugging and for AddressSanitizer. The handler files are the same ones. `./check` runs every story both ways, and a difference in a single column is a failure.

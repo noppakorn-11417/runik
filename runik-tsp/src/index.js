@@ -15,6 +15,7 @@ export const $lib = createTypeSpecLibrary({
   },
   state: {
     tables: { description: "model to the name of its table" },
+    data: { description: "model to the name of the file of its rows" },
     rights: { description: "operation to what it may do with tables" },
     database: { description: "namespace to the name of its adapter" },
     indexes: { description: "model or property to the lists of fields that rows are looked for by" },
@@ -42,6 +43,7 @@ const grant = (right) => (context, operation, ...models) => {
 export const $decorators = {
   Runik: {
     table: (context, model, name) => context.program.stateMap($lib.stateKeys.tables).set(model, name),
+    data: (context, model, name) => context.program.stateMap($lib.stateKeys.data).set(model, name),
     reads: grant("Read"),
     creates: grant("Create"),
     updates: grant("Update"),

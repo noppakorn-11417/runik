@@ -62,7 +62,7 @@ const KNOWN = {
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
     "@reads", "@creates", "@updates", "@deletes", "@page", "@waits",
   ],
-  Model: [...DOCS, "@table", "@index"],
+  Model: [...DOCS, "@table", "@data", "@index"],
   Enum: DOCS,
   EnumMember: DOCS,
   Scalar: DOCS,
@@ -89,6 +89,7 @@ export function readContract(program, lib) {
   }
   const { namespace, operations } = declared[0];
   const tableNames = program.stateMap(lib.stateKeys.tables);
+  const dataNames = program.stateMap(lib.stateKeys.data);
   const rights = program.stateMap(lib.stateKeys.rights);
   const indexes = program.stateMap(lib.stateKeys.indexes);
   const uniques = program.stateMap(lib.stateKeys.uniques);
@@ -123,7 +124,7 @@ export function readContract(program, lib) {
   // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
   const idOf = (property) => {
     for (let at = property; at; at = at.sourceProperty) {
-      if (at.name === "id" && at.model && tableNames.has(at.model) && models.has(at.model)) return `${models.get(at.model)}_Id`;
+      if (at.name === "id" && at.model && (tableNames.has(at.model) || dataNames.has(at.model)) && models.has(at.model)) return `${models.get(at.model)}_Id`;
     }
     return undefined;
   };
@@ -261,7 +262,7 @@ export function readContract(program, lib) {
       if (isTemplateDeclaration(type)) continue;
       if (type.sourceModel && isFailure(type.sourceModel)) failures.set(type, claim(typeName(type.name), type));
       else models.set(type, claim(typeName(type.name), type));
-      if (tableNames.has(type) && models.has(type)) claim(`${models.get(type)}_Id`, type);
+      if ((tableNames.has(type) || dataNames.has(type)) && models.has(type)) claim(`${models.get(type)}_Id`, type);
     }
     for (const type of space.unions.values()) refuse(type, "the framework has no unions: use an enum for a choice of words");
     for (const type of space.scalars.values()) scalars.set(type, claim(typeName(type.name), type));
@@ -313,8 +314,13 @@ export function readContract(program, lib) {
     contract.failures.push({ name, status, docs: docs(type) });
   }
 
+  // A model of @data is a table to an operation, and one that no database has.
   const tables = new Map();
-  for (const [type, table] of tableNames) {
+  const inFiles = new Set(dataNames.keys());
+  for (const type of inFiles) {
+    if (tableNames.has(type)) contradict(type, "rows stand either in a table or in a file of data, not in both");
+  }
+  for (const [type, table] of [...tableNames, ...dataNames]) {
     if (!models.has(type)) {
       refuse(type, "a table belongs in the namespace of the service");
       continue;
@@ -332,13 +338,14 @@ export function readContract(program, lib) {
     tables.set(type, table);
   }
   const inOrder = [...models.keys()].filter((type) => tables.has(type));
-  contract.tables = inOrder.map((type) => ({ name: tables.get(type), row: models.get(type), ...readPromises(type) }));
+  contract.tables = inOrder.map((type) => ({ name: tables.get(type), row: models.get(type), data: inFiles.has(type), ...readPromises(type) }));
+  const stored = contract.tables.filter((table) => !table.data).length;
   // The emitter knows no database by name: whatever stands here is the folder of an adapter.
   if (database !== undefined) {
     if (!isPlain(database)) contradict(namespace, `${database} cannot be the name of a database: it is the name of a folder below runik`);
-    if (tables.size === 0) contradict(namespace, "nothing is stored, so there is no database to pick: drop @database, or add a @table");
+    if (stored === 0) contradict(namespace, "nothing is stored, so there is no database to pick: drop @database, or add a @table");
     contract.database = database;
-  } else if (tables.size > 0) {
+  } else if (stored > 0) {
     contradict(namespace, 'a table needs a database to be in: name one on the namespace, as in @database("postgres")');
   }
   // A model that takes over the fields of a table with `...` gets these words too, without meaning them.
@@ -346,6 +353,7 @@ export function readContract(program, lib) {
     for (const target of targets) {
       const model = target.kind === "ModelProperty" ? target.model : target;
       if (!tables.has(model) && !target.sourceProperty) contradict(target, `${word} belongs in a model with @table`);
+      if (inFiles.has(model) && !target.sourceProperty) contradict(target, `${word} belongs in a model with @table: the rows of @data are found in the order of their ids`);
     }
   }
 
@@ -436,6 +444,7 @@ export function readContract(program, lib) {
     const granted = rights.get(op) ?? [];
     for (const { right, model } of granted) {
       if (!tables.has(model)) contradict(op, `@${{ Read: "reads", Create: "creates", Update: "updates", Delete: "deletes" }[right]}(${model.name}): ${model.name} has no @table`);
+      if (inFiles.has(model) && right !== "Read") contradict(op, `nobody writes the rows of ${model.name}: they stand in data/${tables.get(model)}.json`);
       if (verb === "get" && right !== "Read") contradict(op, `a GET changes nothing, so it cannot have the right to ${right.toLowerCase()} ${model.name}`);
     }
     return inOrder
@@ -444,6 +453,7 @@ export function readContract(program, lib) {
         row: models.get(type),
         rights: RIGHTS.filter((right) => granted.some((grant) => grant.model === type && grant.right === right)),
         uniques: contract.tables.find((table) => table.row === models.get(type)).uniques,
+        data: inFiles.has(type),
       }))
       .filter(({ rights }) => rights.length > 0);
   }

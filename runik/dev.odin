@@ -5,7 +5,7 @@ package runik
 // and what is saved decides what happens:
 //
 //	a handler, a file in queries       the lint and the module of the sandbox, then as below
-//	a file in pages or web             the app opens once more next to the one that serves, and takes its place
+//	a file in pages, data or web       the app opens once more next to the one that serves, and takes its place
 //	contract.tsp                       the emitter writes contract.gen.odin again, and that is the next save
 //	contract.gen.odin, runik/          the program is built again, tried, and takes over the port
 //
@@ -15,7 +15,7 @@ package runik
 // queries, pages and files take the place of the old ones. When something does not work, the terminal says what
 // and where, and the app answers as before.
 //
-// The queries, pages and files of web come from the folders of the app, and not from inside the program. None of
+// The queries, pages, rows of @data and files of web come from the folders of the app, and not from inside the program. None of
 // this is in a program without DEV, so the one of ./release has nothing of it.
 
 import "base:runtime"
@@ -297,7 +297,7 @@ when DEV {
 	@(private = "file")
 	watched :: proc(w: ^Watcher) -> (dirs, files: [dynamic]string) {
 		dirs.allocator, files.allocator = context.temp_allocator, context.temp_allocator
-		append(&dirs, w.dir, fmt.tprintf("%s/queries", w.dir), fmt.tprintf("%s/pages", w.dir), "runik")
+		append(&dirs, w.dir, fmt.tprintf("%s/queries", w.dir), fmt.tprintf("%s/pages", w.dir), fmt.tprintf("%s/data", w.dir), "runik")
 		if w.adapter != "" {
 			append(&dirs, w.adapter)
 		}
@@ -522,7 +522,9 @@ when DEV {
 			reading: Memory
 			defer free_memory(&reading)
 			context.allocator = allocator_of(&reading)
-			check: App
+			check := App {
+				data_folder = dev.app.data_folder,
+			}
 			problem = open(&check, dev.contract, os.get_env("DATABASE_URL", context.temp_allocator))
 			if check.adapter != nil {
 				check.adapter.close(&check)
@@ -532,7 +534,9 @@ when DEV {
 			}
 		}
 		app := dev.app
-		next: App
+		next := App {
+			data_folder = app.data_folder,
+		}
 		fresh := new(Memory, runtime.heap_allocator())
 		{
 			context.allocator = allocator_of(fresh)
@@ -567,6 +571,9 @@ when DEV {
 		app.web, next.web = next.web, app.web
 		for &r, i in app.routes {
 			r.page, next.routes[i].page = next.routes[i].page, r.page
+		}
+		for table, i in app.data {
+			table.rows, next.data[i].rows = next.data[i].rows, table.rows
 		}
 		dev.paused = false
 		parked := dev.parked

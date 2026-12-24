@@ -655,7 +655,7 @@ write_memory :: proc(compiles: bool) -> (reason: string) {
 said_by_program :: proc(dir, output: string) -> []Problem {
 	problems := problems_in(output)
 	for &problem in problems {
-		if strings.has_prefix(problem.file, "queries/") || strings.has_prefix(problem.file, "pages/") || strings.has_prefix(problem.file, "web/") {
+		if strings.has_prefix(problem.file, "queries/") || strings.has_prefix(problem.file, "pages/") || strings.has_prefix(problem.file, "web/") || strings.has_prefix(problem.file, "data/") {
 			problem.file = fmt.aprintf("%s/%s", dir, problem.file)
 		}
 	}
@@ -987,7 +987,7 @@ split_place :: proc(line: string) -> (file: string, number: int, message: string
 		return line[:at], 1, line[at + 4:], true
 	}
 	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
-	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js", ".sql", ".html"}) {
+	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js", ".sql", ".html", ".json"}) {
 		at := strings.index(line, suffix)
 		if at < 0 || strings.contains_any(line[:at], " \t") {
 			continue
