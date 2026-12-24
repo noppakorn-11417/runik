@@ -11,6 +11,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "core:unicode/utf8"
 
 App :: struct {
 	routes:      [dynamic]Route,
@@ -42,7 +43,8 @@ Outcome :: struct {
 	status:   int,
 	allow:    string, // for a 405: the methods this path does have
 	response: string, // JSON, empty when there is no body
-	page:     string, // HTML, which goes to the client instead. Then only a store to try things in has the JSON too
+	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too
+	content:  string, // the Content-Type of `page`, empty for JSON
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
@@ -815,7 +817,8 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		return
 	}
 	t.out.status = 200
-	if t.route.page == nil || t.app.tries {
+	is_text := body_kind(type_info_of(t.route.data)) == .Text
+	if (t.route.page == nil && !is_text) || t.app.tries {
 		ok: bool
 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
@@ -828,8 +831,29 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 			fail(t, problem)
 			return
 		}
-		t.out.page = strings.to_string(b)
+		t.out.page, t.out.content = strings.to_string(b), "text/html; charset=utf-8"
+	} else if is_text {
+		ok: bool
+		if t.out.page, ok = as_text({data, t.route.data}); !ok {
+			fail(t, "the response holds " + UNWRITABLE)
+			return
+		}
+		t.out.content = "text/plain; charset=utf-8"
 	}
+}
+
+// as_text writes a value that is a whole answer the way it would stand in a URL: 55, true, a text as it is,
+// 2026-12-23T09:00:02.000Z.
+@(private)
+as_text :: proc(value: any) -> (text: string, ok: bool) {
+	if value.id == Time {
+		return time_text((^Time)(value.data)^)
+	}
+	if _, is_string := runtime.type_info_base(type_info_of(value.id)).variant.(^runtime.Type_Info_String); is_string {
+		text = (^string)(value.data)^
+		return text, utf8.valid_string(text) && strings.index_byte(text, 0) < 0
+	}
+	return to_json(value) // a number and a bool look the same in JSON
 }
 
 @(private)

@@ -515,8 +515,7 @@ export function readContract(program, lib) {
       contradict(op, answers.length === 0 ? "say what it answers when it succeeds: a model, a list, or void" : "it answers with one thing when it succeeds");
       return { data: "", errors, taken };
     }
-    // TypeSpec sends a bare value as text/plain, and the framework only sends JSON.
-    if (["Scalar", "Enum", "ModelProperty"].includes(answers[0].kind)) refuse(op, "answer with a model or a list: a value on its own has no name and cannot grow");
+    // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
     return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken };
   }
 }

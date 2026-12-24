@@ -112,7 +112,7 @@ Everything_Add_Numbers_Request :: struct {
 
 // POST /add
 // The body is one number, and the query has two more.
-Everything_Add_Three :: #type proc(caps: ^Everything_Add_Three_Caps, input: Everything_Add_Three_Request) -> Sum
+Everything_Add_Three :: #type proc(caps: ^Everything_Add_Three_Caps, input: Everything_Add_Three_Request) -> Money
 Everything_Add_Three_Caps :: struct {
 	now: runik.Time,
 }

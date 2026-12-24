@@ -124,6 +124,30 @@ count_tags :: proc(caps: ^None, input: Tagged) -> Total {
 }
 
 @(private = "file")
+Pair :: struct {a: i64, b: i64}
+@(private = "file")
+sum :: proc(caps: ^None, input: Pair) -> i64 {
+	return input.a + input.b
+}
+
+@(private = "file")
+say_again :: proc(caps: ^None, input: Said) -> string {
+	return input.text
+}
+
+@(private = "file")
+when_now :: proc(caps: ^None) -> Time {
+	return caps.now
+}
+
+@(private = "file")
+Ratio :: struct {a: f64, b: f64}
+@(private = "file")
+divide :: proc(caps: ^None, input: Ratio) -> f64 {
+	return input.a / input.b
+}
+
+@(private = "file")
 Sized :: struct {name: string, size: Size `from:"query"`}
 @(private = "file")
 size_up :: proc(caps: ^None, input: Sized) -> Tag {
@@ -147,6 +171,10 @@ test_contract :: proc(app: ^App) {
 	route(app, "POST /say", type_of(say), say)
 	route(app, "PUT /tags", type_of(count_tags), count_tags)
 	route(app, "POST /sized", type_of(size_up), size_up)
+	route(app, "GET /sum", type_of(sum), sum)
+	route(app, "POST /again", type_of(say_again), say_again)
+	route(app, "GET /when", type_of(when_now), when_now)
+	route(app, "GET /divide", type_of(divide), divide)
 }
 
 @(private = "file")
@@ -256,6 +284,37 @@ a_body_can_be_one_value_and_a_query_comes_with_it :: proc(t: ^testing.T) {
 	expect_call(t, &app, `POST /sized?name=a {"name":"a"}`, 400, `{"error":"invalid","message":"name: this comes in the body, not in the query"}`)
 	expect_call(t, &app, `POST /sized {"name":"a","size":"small"}`, 400, `{"error":"invalid","message":"size: this comes in the query, not in the body"}`)
 	expect_call(t, &app, `POST /sized {"name":"a"}`, 400, `{"error":"invalid","message":"size: missing"}`)
+}
+
+@(test)
+an_answer_of_one_value_is_text :: proc(t: ^testing.T) {
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+	expect_text :: proc(t: ^testing.T, app: ^App, request: string, status: int, text: string, loc := #caller_location) {
+		memory: Memory
+		defer free_memory(&memory)
+		context.allocator = allocator_of(&memory)
+		method, _, rest := strings.partition(request, " ")
+		target, _, body := strings.partition(rest, " ")
+		out, _ := call(app, method, target, body)
+		testing.expect_value(t, out.status, status, loc)
+		testing.expect_value(t, out.page, text, loc)
+		testing.expect_value(t, out.content, "text/plain; charset=utf-8" if status == 200 else "", loc)
+	}
+	expect_text(t, &app, `GET /sum?a=13&b=42`, 200, "55")
+	expect_text(t, &app, `GET /sum?a=13&b=-42`, 200, "-29")
+	expect_text(t, &app, `POST /again ไข่ "ดาว"`, 200, `ไข่ "ดาว"`)
+	expect_text(t, &app, `POST /again`, 200, "")
+	expect_text(t, &app, `GET /divide?a=1&b=4`, 200, "0.25")
+	expect_text(t, &app, `GET /divide?a=0&b=0`, 500, "")
+	expect_call(t, &app, `GET /sum?a=1`, 400, `{"error":"invalid","message":"b: missing"}`)
+
+	context.allocator = context.temp_allocator
+	out, _ := call(&app, "GET", "/when", "")
+	text, _ := time_text(out.now)
+	testing.expect_value(t, out.page, text)
+	testing.expect_value(t, out.response, "") // only a store to try things in needs the JSON
 }
 
 @(test)

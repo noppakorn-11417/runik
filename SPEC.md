@@ -49,6 +49,10 @@ One SQL statement is one file in `<app>/queries/`. It is the SQL of the database
 - **Limits.** A query that takes longer than 5 seconds is stopped, and the answer is 500. A query waits at most half a second for a lock. When it does not get it by then, the whole turn starts again. An answer can be up to 16 MB.
 - **The order of text.** Text columns that the app makes are sorted by their bytes, the same on every machine. For the order of a language, such as Thai, write `order by name collate th`.
 
+## Answers that are one value
+
+An operation that answers with one text, number, bool or time (`sum(...): int64`) answers `text/plain; charset=utf-8`, written as in a URL: `55`, `true`, `2026-12-23T09:00:02.000Z`, a text as it is. Anything else is JSON. In a story, a record and `replay` the column `response` is JSON in either case: `55`, `"a text"`.
+
 ## HTML pages
 
 With `@page("pages/note.html")` on an operation, the client gets an HTML page instead of JSON. A page is written in Mustache: `{{name}}`, `{{#list}}...{{/list}}`, `{{^list}}...{{/list}}` for when there is nothing, and `{{! a remark }}`. A failure is still answered as JSON.

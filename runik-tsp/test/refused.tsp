@@ -232,10 +232,6 @@ interface Answers {
   @get
   only(): NotFound; //! say what it answers when it succeeds: a model, a list, or void
 
-  @route("/d")
-  @get
-  bare(): int64; //! answer with a model or a list: a value on its own has no name and cannot grow
-
   @route("/e")
   @get
   @page("../secret.html")
