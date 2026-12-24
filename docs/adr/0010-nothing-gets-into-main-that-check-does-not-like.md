@@ -60,6 +60,7 @@ These were containers on a Mac. GitHub's own machines may be slower, so we look 
 | The writer of a change also runs `./accept` | `accepted` says that it happened in this pull request. Who it was, only a human can judge |
 | A change makes `./check` itself more lenient | Nothing does this by machine. The files of `./check` are in the changes, and whoever merges has to read them. GitHub can ask a certain person to look at certain files, and we switch that on for `tools/`, `gate/` and `.github/` |
 | A download fails, and a run is red for nothing | The step that failed has a name of its own. Running it again is one click |
+| A test fails by itself, and soon nobody trusts red any more | One did in the trial, in 3 of 18 runs. When an app starts right after another one has ended, Postgres may still hold the lock of the old one, and the new app gives up. That can also happen to somebody who restarts a real app. The app has to wait for the lock for up to a second. This is fixed first |
 | An action of somebody else is replaced by a bad one | Each of the four is pinned by its commit |
 | `./gate/run` complains about a change that is fine | It did in the trial. Ten of its 14 patches failed as soon as a story waited for `./accept`. The copy that it works on now accepts everything first. That belongs to this task |
 | A patch of `gate/` does not fit any more, because the change touched the same lines | `./gate/run` says which one. Whoever changed the lines writes the patch again |
