@@ -101,6 +101,36 @@ throw :: proc(caps: ^None) -> Thrown {
 }
 
 @(private = "file")
+Sum_Of :: struct {a: i64 `from:"query"`, b: i64 `from:"query" default:"1"`, number: i64 `from:"body"`}
+@(private = "file")
+Total :: struct {sum: i64}
+@(private = "file")
+add_up :: proc(caps: ^None, input: Sum_Of) -> Total {
+	return {input.a + input.b + input.number}
+}
+
+@(private = "file")
+Said :: struct {text: string `from:"body"`}
+@(private = "file")
+say :: proc(caps: ^None, input: Said) -> Tag {
+	return {input.text}
+}
+
+@(private = "file")
+Tagged :: struct {tags: []Tag `from:"body"`}
+@(private = "file")
+count_tags :: proc(caps: ^None, input: Tagged) -> Total {
+	return {i64(len(input.tags))}
+}
+
+@(private = "file")
+Sized :: struct {name: string, size: Size `from:"query"`}
+@(private = "file")
+size_up :: proc(caps: ^None, input: Sized) -> Tag {
+	return {fmt.aprintf("%s %v", input.name, input.size)}
+}
+
+@(private = "file")
 test_contract :: proc(app: ^App) {
 	route(app, "POST /items", type_of(add_item), add_item)
 	route(app, "GET /items/:id", type_of(get_item), get_item)
@@ -113,6 +143,10 @@ test_contract :: proc(app: ^App) {
 	route(app, "POST /items/clear", type_of(fixed), fixed)
 	route(app, "GET /now", type_of(what_time), what_time)
 	route(app, "GET /throw", type_of(throw), throw)
+	route(app, "POST /add", type_of(add_up), add_up)
+	route(app, "POST /say", type_of(say), say)
+	route(app, "PUT /tags", type_of(count_tags), count_tags)
+	route(app, "POST /sized", type_of(size_up), size_up)
 }
 
 @(private = "file")
@@ -181,6 +215,47 @@ requests_are_put_together_and_checked :: proc(t: ^testing.T) {
 	// Only the routes that fit best: GET /items/:id would take "clear" as an id, and say that it is none.
 	out, _ = call(&app, "PUT", "/items/clear", "")
 	testing.expect_value(t, out.allow, "POST")
+}
+
+@(test)
+a_body_can_be_one_value_and_a_query_comes_with_it :: proc(t: ^testing.T) {
+	app: App
+	expect_open(t, &app)
+	defer close(&app)
+
+	expect_call(t, &app, `POST /add?a=13&b=42 20`, 200, `{"sum":75}`)
+	expect_call(t, &app, `POST /add?a=13 20`, 200, `{"sum":34}`)
+	expect_call(t, &app, `POST /add?a=13&b=-42 -20`, 200, `{"sum":-49}`)
+	// as strict as a part of the URL
+	for body in ([]string{" 20", "20\n", "20 ", "2 0", "020", "20.0", "0x14", `"20"`, "twenty"}) {
+		expect_call(t, &app, fmt.tprintf("POST /add?a=1 %s", body), 400, `{"error":"invalid","message":"number: wrong type"}`)
+	}
+	expect_call(t, &app, `POST /add?a=1`, 400, `{"error":"invalid","message":"number: missing"}`)
+	expect_call(t, &app, `POST /add 20`, 400, `{"error":"invalid","message":"a: missing"}`)
+	expect_call(t, &app, `POST /add?a=1&number=2 20`, 400, `{"error":"invalid","message":"number: this comes in the body, not in the query"}`)
+	expect_call(t, &app, `POST /add?a=1&a=2 20`, 400, `{"error":"invalid","message":"a: given twice"}`)
+	expect_call(t, &app, `POST /add?a=1&c=2 20`, 400, `{"error":"invalid","message":"c: unknown field"}`)
+
+	expect_call(t, &app, `POST /say ไข่ ดาว`, 200, `{"text":"ไข่ ดาว"}`)
+	expect_call(t, &app, `POST /say`, 200, `{"text":""}`)
+	expect_call(t, &app, "POST /say a\xffb", 400, `{"error":"invalid","message":"text: not a text that can be stored"}`)
+	expect_call(t, &app, "POST /say a\x00b", 400, `{"error":"invalid","message":"text: not a text that can be stored"}`)
+	expect_call(t, &app, `POST /say?text=a b`, 400, `{"error":"invalid","message":"this route takes no query"}`)
+
+	expect_call(t, &app, `PUT /tags [{"text":"a"},{"text":"b"}]`, 200, `{"sum":2}`)
+	expect_call(t, &app, `PUT /tags []`, 200, `{"sum":0}`)
+	expect_call(t, &app, `PUT /tags`, 400, `{"error":"invalid","message":"tags: missing"}`)
+	expect_call(t, &app, `PUT /tags [{"text":1}]`, 400, `{"error":"invalid","message":"tags.0.text: wrong type"}`)
+	expect_call(t, &app, `PUT /tags [{"text":"a"}] x`, 400, `{"error":"invalid","message":"tags: not valid JSON"}`)
+	expect_call(t, &app, `PUT /tags [`, 400, `{"error":"invalid","message":"tags: not valid JSON"}`)
+
+	// a field of the JSON object is not one of the query, and the other way round
+	expect_call(t, &app, `POST /sized?size=large {"name":"a"}`, 200, `{"text":"a large"}`)
+	expect_call(t, &app, `POST /sized?size=large {"name":"a","size":"small"}`, 400, `{"error":"invalid","message":"size: this comes in the query, not in the body"}`)
+	expect_call(t, &app, `POST /sized?size=large&name=a`, 400, `{"error":"invalid","message":"name: this comes in the body, not in the query"}`)
+	expect_call(t, &app, `POST /sized?name=a {"name":"a"}`, 400, `{"error":"invalid","message":"name: this comes in the body, not in the query"}`)
+	expect_call(t, &app, `POST /sized {"name":"a","size":"small"}`, 400, `{"error":"invalid","message":"size: this comes in the query, not in the body"}`)
+	expect_call(t, &app, `POST /sized {"name":"a"}`, 400, `{"error":"invalid","message":"size: missing"}`)
 }
 
 @(test)

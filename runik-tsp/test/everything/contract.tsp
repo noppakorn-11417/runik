@@ -158,6 +158,16 @@ interface Customers {
 @post
 op addNumbers(...Numbers): Sum;
 
+/** The body is one number, and the query has two more. */
+@route("/add")
+@post
+op addThree(@query a: int64, @query @minValue(0) b?: int64 = 1, @body number: Money): Sum;
+
+/** The body is one list of models. */
+@route("/lines")
+@put
+op countLines(@body @maxItems(20) lines: OrderLine[]): Sum;
+
 namespace Admin {
   @route("/ping")
   @get

@@ -110,6 +110,28 @@ Everything_Add_Numbers_Request :: struct {
 	double:   f64 `rule:"max=1000000000000"`,
 }
 
+// POST /add
+// The body is one number, and the query has two more.
+Everything_Add_Three :: #type proc(caps: ^Everything_Add_Three_Caps, input: Everything_Add_Three_Request) -> Sum
+Everything_Add_Three_Caps :: struct {
+	now: runik.Time,
+}
+Everything_Add_Three_Request :: struct {
+	a:      i64 `from:"query"`,
+	b:      i64 `from:"query" rule:"min=0" default:"1"`,
+	number: Money `from:"body"`,
+}
+
+// PUT /lines
+// The body is one list of models.
+Everything_Count_Lines :: #type proc(caps: ^Everything_Count_Lines_Caps, input: Everything_Count_Lines_Request) -> Sum
+Everything_Count_Lines_Caps :: struct {
+	now: runik.Time,
+}
+Everything_Count_Lines_Request :: struct {
+	lines: []Order_Line `from:"body" rule:"max=20"`,
+}
+
 // GET /ping
 Admin_Ping :: #type proc(caps: ^Admin_Ping_Caps) -> Empty
 Admin_Ping_Caps :: struct {
@@ -238,6 +260,8 @@ contract :: proc(app: ^runik.App) {
 	runik.unique(app, Customer, "name", Name_Taken)
 	runik.unique(app, Customer, "code")
 	runik.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
+	runik.route(app, "POST /add", Everything_Add_Three, everything_add_three)
+	runik.route(app, "PUT /lines", Everything_Count_Lines, everything_count_lines)
 	runik.route(app, "GET /ping", Admin_Ping, admin_ping)
 	runik.route(app, "POST /orders", Orders_Create, orders_create)
 	runik.route(app, "GET /orders", Orders_List, orders_list)

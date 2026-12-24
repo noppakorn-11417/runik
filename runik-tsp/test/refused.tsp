@@ -173,15 +173,23 @@ interface Inputs {
 
   @route("/d")
   @post
-  queried(@query name: string): void; //! a POST takes its input from the path and the body: drop @query
+  queried(@query names: string[], @body name: string): void; //! a part of the URL is one number, text, bool, enum or time
 
   @route("/e")
   @post
-  bare(@body name: string): void; //! the body is a model with a name
+  fallback(@body name: string = "nobody"): void; //! a body is always there, so it has no default
 
   @route("/f")
   @post
   maybe(@body thing?: Plain): void; //! a body is always there: make its fields optional instead
+
+  @route("/f2")
+  @post
+  optional(@body count?: int32): void; //! a body is always there
+
+  @route("/f3")
+  @post
+  same(@query name: string, @body name2: Plain[], @query("name2") other: string): void; //! two parts of the input are called other
 
   @route("/g")
   @get

@@ -64,6 +64,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - Fail only with the types in the `_Error` of the operation: `return {}, Not_Found{"no such note"}`. The text is for people. Failing undoes everything the operation wrote. Succeed with `return note, nil`, or give the results names, as above, and write `return`.
 - Every table has its own type of id. The id of an order does not fit where the id of a note belongs, and turning one into the other, as in `Note_Id(order.id)`, is a mistake.
 - The framework has checked the input against the contract before your handler runs: types, lengths, limits, missing and unknown fields. Do not check them again.
+- In `contract.gen.odin`, a field of the input with `from:"query"` came in the query, also for a POST, and one with `from:"body"` is the whole body, such as a number or a list. To the handler they are fields like the others: `input.a + input.number`.
 - An operation that takes nothing has only `caps`.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.

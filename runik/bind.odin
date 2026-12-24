@@ -5,13 +5,15 @@ import "base:runtime"
 import "core:fmt"
 import "core:net"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
 
 // bind reads a request into the input of its operation. Every field has one place: the path when the
-// pattern names it, else the body, or the query for a method that has no body. Something in any other
-// place is refused, because ignoring it would hide a mistake of the client.
+// pattern names it, else the body, or the query for a method that has no body. Where a method has a body,
+// the tag of a field can say `from:"query"`, and `from:"body"` for the one field that is the whole body.
+// Something in any other place is refused, because ignoring it would hide a mistake of the client.
 @(private)
 bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
@@ -52,47 +54,144 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		}
 	}
 
-	if has_body(r) {
-		if query != "" {
-			return wrong(reader, "this route takes no query")
+	if !has_body(r) {
+		if strings.trim_space(body) != "" {
+			return wrong(reader, "this route takes no body")
 		}
-		if strings.trim_space(body) == "" {
-			return true
-		}
-		NO_OBJECT :: "the body is not a JSON object"
-		start_reading(reader, body)
-		if peek(reader) != '{' {
-			return wrong(reader, NO_OBJECT)
-		}
-		if read_fields(reader, fields, input, given) && at_end(reader) {
-			return true
-		}
+		return read_query(reader, fields, input, given, query, is_marked = false)
+	}
+
+	if query != "" && from(fields, "query") < 0 {
+		return wrong(reader, "this route takes no query")
+	}
+	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
+	if whole := from(fields, "body"); whole >= 0 {
+		read_whole_body(reader, fields, input, given, whole, body) or_return
+	} else if strings.trim_space(body) != "" {
+		read_object(reader, fields, input, given, body) or_return
+	}
+	return read_query(reader, fields, input, given, query, is_marked = true)
+}
+
+// read_object reads a body that is a JSON object with fields of the input.
+@(private = "file")
+read_object :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, body: string) -> bool {
+	NO_OBJECT :: "the body is not a JSON object"
+	start_reading(reader, body)
+	if peek(reader) != '{' {
+		return wrong(reader, NO_OBJECT)
+	}
+	before := slice.clone(given)
+	if !read_fields(reader, fields, input, given) || !at_end(reader) {
 		if !is_json(body) {
 			reader.problem = NO_OBJECT
 		}
 		return false
 	}
-	if strings.trim_space(body) != "" {
-		return wrong(reader, "this route takes no body")
-	}
-	pairs, _ := strings.replace_all(query, "+", " ")
-	for pair in strings.split_iterator(&pairs, "&") {
-		if pair != "" {
-			name, _, value := strings.partition(pair, "=")
-			read_url_part(reader, fields, input, given, name, value) or_return
+	for i in 0 ..< int(fields.field_count) {
+		if given[i] && !before[i] && place_of(fields, i) == "query" {
+			return wrong(reader, fmt.aprintf("%s: this comes in the query, not in the body", json_name(fields, i)))
 		}
 	}
 	return true
 }
 
+// read_query reads the pairs of the query. Where the method has a body, only a field marked for the query
+// takes one.
 @(private = "file")
-read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, encoded_name, encoded_text: string) -> bool {
+read_query :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, query: string, is_marked: bool) -> bool {
+	pairs, _ := strings.replace_all(query, "+", " ")
+	for pair in strings.split_iterator(&pairs, "&") {
+		if pair != "" {
+			name, _, value := strings.partition(pair, "=")
+			read_url_part(reader, fields, input, given, name, value, "query" if is_marked else "") or_return
+		}
+	}
+	return true
+}
+
+// read_whole_body reads the one field that is the whole body: a text, a number, a bool or a time as it would
+// stand in a URL, and anything else as JSON.
+@(private = "file")
+read_whole_body :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, i: int, body: string) -> bool {
+	type, out := fields.types[i], rawptr(uintptr(input) + fields.offsets[i])
+	given[i] = true
+	append(&reader.path, json_name(fields, i))
+	kind := body_kind(type)
+	if body == "" && !(kind == .Text && is_text(type)) {
+		return wrong(reader, "missing")
+	}
+	switch kind {
+	case .Text:
+		read_url_text(reader, body, type, out) or_return
+	case .Json:
+		start_reading(reader, body)
+		if !read_value(reader, type, out) || !at_end(reader) {
+			if !is_json(body) {
+				resize(&reader.path, 1)
+				wrong(reader, NOT_JSON)
+			}
+			return false
+		}
+	}
+	pop(&reader.path)
+	return true
+}
+
+// Body says how a value that is a whole body is written, in a request and in an answer, as TypeSpec says.
+@(private)
+Body :: enum {
+	Json,
+	Text, // text/plain, as in a URL: 55, true, 2026-12-23T09:00:02.000Z
+}
+
+@(private)
+body_kind :: proc(type: ^runtime.Type_Info) -> Body {
+	if type.id == Time {
+		return .Text
+	}
+	#partial switch _ in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String, ^runtime.Type_Info_Integer, ^runtime.Type_Info_Float, ^runtime.Type_Info_Boolean:
+		return .Text
+	}
+	return .Json
+}
+
+@(private = "file")
+is_text :: proc(type: ^runtime.Type_Info) -> bool {
+	_, is_string := runtime.type_info_base(type).variant.(^runtime.Type_Info_String)
+	return is_string
+}
+
+// from finds the field whose tag gives it this place, or -1.
+@(private = "file")
+from :: proc(fields: ^runtime.Type_Info_Struct, place: string) -> int {
+	for i in 0 ..< int(fields.field_count) {
+		if place_of(fields, i) == place {
+			return i
+		}
+	}
+	return -1
+}
+
+@(private = "file")
+place_of :: proc(fields: ^runtime.Type_Info_Struct, i: int) -> string {
+	return reflect.struct_tag_get(reflect.Struct_Tag(fields.tags[i]), "from")
+}
+
+// read_url_part reads one part of the path or of the query. A field that has a place of its own takes only
+// what comes from there.
+@(private = "file")
+read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, encoded_name, encoded_text: string, place := "") -> bool {
 	name, name_ok := net.percent_decode(encoded_name)
 	text, text_ok := net.percent_decode(encoded_text)
 	if !name_ok || !text_ok {
 		return wrong(reader, "the URL is not valid percent-encoding")
 	}
 	append(&reader.path, name)
+	if i := field_named(fields, name); place != "" && i >= 0 && place_of(fields, i) != place {
+		return wrong(reader, "this comes in the body, not in the query")
+	}
 	i := claim(reader, fields, name, given) or_return
 	read_url_text(reader, text, fields.types[i], rawptr(uintptr(input) + fields.offsets[i])) or_return
 	pop(&reader.path)

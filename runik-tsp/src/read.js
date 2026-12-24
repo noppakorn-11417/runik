@@ -433,14 +433,16 @@ export function readContract(program, lib) {
       .filter(({ rights }) => rights.length > 0);
   }
 
-  // Path, query and body come together in one struct. The framework takes the query of a GET or DELETE and
-  // the body of everything else, so each field has one place.
+  // Path, query and body come together in one struct, so each name is used once. A field without a mark comes
+  // from the path when the pattern names it, else from the query of a GET or DELETE, and from the JSON object of
+  // the body of everything else. A field that comes from the query of a request with a body says so, and so does
+  // one that is the whole body.
   function readInput(http) {
     const isBodiless = BODILESS.includes(http.verb);
     const fields = [];
     const names = new Map();
-    const add = (property, wire, parameter = property) => {
-      const field = readField(property, { wire, isInput: true });
+    const add = (property, wire, parameter = property, from = undefined) => {
+      const field = { ...readField(property, { wire, isInput: true }), from };
       if (names.has(field.name) || [...names.values()].includes(field.wire)) contradict(parameter, `two parts of the input are called ${field.name}`);
       names.set(field.name, field.wire);
       fields.push(field);
@@ -459,18 +461,21 @@ export function readContract(program, lib) {
           break;
         case "query":
           needsScalar(property);
-          if (!isBodiless) refuse(property, `a ${http.verb.toUpperCase()} takes its input from the path and the body: drop @query`);
-          add(property, part.options.name);
+          add(property, part.options.name, property, isBodiless ? undefined : "query");
           break;
         case "body":
         case "bodyRoot":
           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: use @query`);
-          if (!models.has(property.type)) {
-            refuse(property, "the body is a model with a name");
-            break;
+          if (property.optional) {
+            refuse(property, models.has(property.type) ? "a body is always there: make its fields optional instead" : "a body is always there");
           }
-          if (property.optional) refuse(property, "a body is always there: make its fields optional instead");
-          for (const inner of property.type.properties.values()) add(inner, inner.name, property);
+          if (models.has(property.type)) {
+            for (const inner of property.type.properties.values()) add(inner, inner.name, property);
+          } else {
+            // A text, a number, a list: the body is that one value, as TypeSpec sends it.
+            if (property.defaultValue !== undefined) refuse(property, "a body is always there, so it has no default");
+            add(property, property.name, property, "body");
+          }
           break;
         case "bodyProperty":
           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: put @query before ${property.name}`);

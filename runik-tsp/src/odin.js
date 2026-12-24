@@ -7,9 +7,10 @@ const struct = (name, fields) => {
   const width = Math.max(...fields.map((field) => field.name.length)) + 2;
   return [
     `${name} :: struct {`,
-    ...fields.flatMap(({ name, wire, type, rule, fallback, docs }) => {
+    ...fields.flatMap(({ name, wire, from, type, rule, fallback, docs }) => {
       const tags = [
         wire !== undefined && wire !== name ? `json:"${wire}"` : "",
+        from !== undefined ? `from:"${from}"` : "",
         rule ? `rule:"${rule}"` : "",
         fallback !== undefined ? `default:"${fallback}"` : "",
       ].filter((tag) => tag !== "").join(" ");

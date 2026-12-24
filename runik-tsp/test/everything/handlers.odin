@@ -69,6 +69,14 @@ everything_add_numbers :: proc(caps: ^Everything_Add_Numbers_Caps, input: Everyt
 	return {f64(input.tiny) + f64(input.u_medium) + input.double / 2}
 }
 
+everything_add_three :: proc(caps: ^Everything_Add_Three_Caps, input: Everything_Add_Three_Request) -> Sum {
+	return {f64(input.a + input.b + i64(input.number))}
+}
+
+everything_count_lines :: proc(caps: ^Everything_Count_Lines_Caps, input: Everything_Count_Lines_Request) -> Sum {
+	return {f64(len(input.lines))}
+}
+
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	return {}
 }
