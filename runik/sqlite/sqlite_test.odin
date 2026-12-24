@@ -746,6 +746,107 @@ a_slow_change_is_stopped :: proc(t: ^testing.T) {
 	testing.expect_value(t, look(t, path, "select count(*), count(*) filter (where name like '%!') from rows"), fmt.tprintf("%d 0", shared.saved))
 }
 
+// hold writes a row and keeps the writer until somebody has looked.
+@(private = "file")
+holding: Meeting
+
+@(private = "file")
+hold :: proc(caps: ^Writes) {
+	runik.create(&caps.rows, Row{name = "held"})
+	sync.post(&holding.half_way)
+	holding.in_time = sync.wait_with_timeout(&holding.seen, 5 * time.Second)
+}
+
+// A change waits for the writer at most as long as the app is patient, and at most MOST_WAITING of them wait.
+// The others hear 503 at once, and nothing of them is in the file. Nobody hears anything after that.
+@(test)
+the_queue_for_the_writer_ends :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("writer_queue")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	holding = {}
+	holding.app.patience = 300 * time.Millisecond
+	testing.expect_value(t, runik.open(&holding.app, proc(app: ^runik.App) {
+		rows_contract(app)
+		runik.route(app, "POST /hold", type_of(hold), hold)
+	}, path), "")
+	defer runik.close(&holding.app)
+	holder := thread.create_and_start(proc() {
+		nbio.ensure_thread_event_loop()
+		holding.written = suite.ask(&holding.app, "POST /hold").status == 204
+		free_all(context.temp_allocator)
+	})
+	testing.expect(t, sync.wait_with_timeout(&holding.half_way, 10 * time.Second))
+
+	started := time.tick_now()
+	testing.expect_value(t, suite.show(suite.ask(&holding.app, "POST /row")), `503 {"error":"unavailable","message":"the database cannot be reached"}`)
+	took := time.tick_since(started)
+	testing.expect(t, took >= 300 * time.Millisecond && took < 2 * time.Second, fmt.tprint("a change waited", took))
+
+	turns := make([]runik.Turn, MOST_WAITING + 1)
+	for &turn in turns[:MOST_WAITING] {
+		testing.expect_value(t, by_hand(&holding.app, &turn, route_of(&holding.app, "POST /row")), runik.Step.Waits)
+	}
+	testing.expect_value(t, by_hand(&holding.app, &turns[MOST_WAITING], route_of(&holding.app, "POST /row")), runik.Step.Lost)
+	for &turn in turns[:MOST_WAITING] {
+		testing.expect(t, tick_until(&turn.has_step))
+		testing.expect_value(t, turn.step, runik.Step.Lost)
+	}
+
+	sync.post(&holding.seen)
+	thread.join(holder)
+	thread.destroy(holder)
+	testing.expect(t, holding.written && holding.in_time)
+	testing.expect_value(t, look(t, path, "select group_concat(name, ' ') from rows"), "held")
+	testing.expect_value(t, suite.ask(&holding.app, "POST /row").status, 204)
+}
+
+// A turn waits for a thread for slow questions at most as long as the app is patient, and then hears 503.
+@(test)
+the_queue_for_slow_questions_ends :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("slow_queue")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	q := runik.Ask{verb = .Query, query = app.queries[hash_of(SLOW)], row = type_info_of(i64)}
+	// make_slow lets a turn find out that it is slow, and has it wait for a thread of its own.
+	make_slow :: proc(t: ^testing.T, app: ^runik.App, turn: ^runik.Turn, q: runik.Ask) {
+		testing.expect_value(t, by_hand(app, turn, route_of(app, "GET /slow")), runik.Step.Done)
+		asks_by_hand(turn, q)
+		testing.expect(t, turn.has_step && turn.step == .Again)
+		turn.has_step = false
+		testing.expect_value(t, begin(turn), runik.Step.Waits)
+	}
+	// Both threads have a turn, which asks nothing for now.
+	holders: [SLOW_THREADS]runik.Turn
+	for &holder in holders {
+		make_slow(t, &app, &holder, q)
+		testing.expect(t, tick_until(&holder.has_step))
+		testing.expect_value(t, holder.step, runik.Step.Done)
+	}
+	waiter: runik.Turn
+	make_slow(t, &app, &waiter, q)
+	started := time.tick_now()
+	testing.expect(t, tick_until(&waiter.has_step))
+	took := time.tick_since(started)
+	testing.expect_value(t, waiter.step, runik.Step.Lost)
+	testing.expect(t, took >= 300 * time.Millisecond && took < 2 * time.Second, fmt.tprint("a slow turn waited", took))
+	for &holder in holders {
+		testing.expect_value(t, finish(&holder, true), runik.Step.Done)
+	}
+	// Then a thread is free again.
+	make_slow(t, &app, &waiter, q)
+	testing.expect(t, tick_until(&waiter.has_step))
+	testing.expect_value(t, waiter.step, runik.Step.Done)
+	testing.expect_value(t, finish(&waiter, true), runik.Step.Done)
+}
+
 // Many clients ask for the same unique value at the same moment, from two programs on one file. One gets it,
 // every other hears that it is taken, and each program sees what the other saved.
 @(test)

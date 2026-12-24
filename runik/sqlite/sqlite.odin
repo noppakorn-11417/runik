@@ -20,6 +20,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:thread"
+import "core:time"
 
 adapter := runik.Adapter {
 	name     = "sqlite",
@@ -59,9 +60,10 @@ Store :: struct {
 	writer:       Conn,
 	writing:      sync.Mutex,
 	writer_thread: ^thread.Thread,
+	busy_until:   time.Tick, // how long the writer waits for another program that writes the file, zero for the patience of the app
 	lock:         sync.Mutex, // of what follows, and of Slow
 	arrived:      sync.Cond,
-	waiting:      [dynamic]^runik.Turn, // turns that write, until the writer takes them
+	waiting:      [dynamic]Waiting, // turns that write, until the writer takes them
 	is_over:      bool,
 	ended:        sync.Sema, // a turn that had the writer is done with it
 	last:         enum u8 {
@@ -70,8 +72,10 @@ Store :: struct {
 		Saves,
 	}, // what became of that turn
 	// Turns that read, and took too long on the thread that brought them, and the threads for them.
-	slow:         [dynamic]^runik.Turn,
+	slow:         [dynamic]Waiting,
 	slow_came:    sync.Cond,
+	// Why a turn hears 503 when the queue that it waits in is too long, or it waited longer than the app is patient.
+	many_changes, late_change, many_slow, late_slow: string,
 	slow_threads: [SLOW_THREADS]Slow,
 	threads:      [SLOW_THREADS]^thread.Thread,
 	readers:      [dynamic]^Conn, // every connection that reads, to close them
@@ -105,10 +109,14 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 		numbers = make(map[string]int, app.memory),
 		taken   = make(map[string]^runik.Index, app.memory),
 		read    = make(map[u64]bool, app.memory),
-		waiting = make([dynamic]^runik.Turn, heap()),
-		slow    = make([dynamic]^runik.Turn, heap()),
+		waiting = make([dynamic]Waiting, heap()),
+		slow    = make([dynamic]Waiting, heap()),
 		readers = make([dynamic]^Conn, heap()),
 	}
+	store.many_changes = fmt.aprintf("%d requests that change rows wait for the file already, which takes one change at a time", MOST_WAITING, allocator = app.memory)
+	store.late_change = fmt.aprintf("a request that changes rows waited longer than %v for the file, which takes one change at a time", app.patience, allocator = app.memory)
+	store.many_slow = fmt.aprintf("%d requests that read for long wait already for the %d threads for slow questions", MOST_WAITING, SLOW_THREADS, allocator = app.memory)
+	store.late_slow = fmt.aprintf("a request that reads for long waited longer than %v for one of the %d threads for slow questions", app.patience, SLOW_THREADS, allocator = app.memory)
 	app.held = store
 	register_clock()
 	for table in app.tables {
