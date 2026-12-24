@@ -354,7 +354,14 @@ opened :: proc(_: ^nbio.Operation, o: ^Opening) {
 	line.state = .Ready
 	my.pause = 0
 	listen(line)
+	// Who waited for this connection waited for the server to let it in, not behind other turns. So the
+	// patience counts from now.
+	now := time.tick_now()
+	for i in 0 ..< queue.len(my.waiting) {
+		queue.get_ptr(&my.waiting, i)^.waits_since = now
+	}
 	wake()
+	watch_waiting(o.store)
 }
 
 // down is where a connection breaks or cannot be made. Every turn that waits for it hears that it is lost.
@@ -878,8 +885,16 @@ watch_waiting :: proc(store: ^Store) {
 	if my.expiry != nil {
 		return
 	}
+	// While a connection is being made, those that wait for one wait for it, and hear when it fails.
+	opening := false
+	for line in my.lines {
+		opening ||= line.state == .Opening
+	}
 	oldest: time.Tick
 	for q in ([]^queue.Queue(^Held){&my.waiting, &my.lane}) {
+		if q == &my.waiting && opening {
+			continue
+		}
 		if queue.len(q^) > 0 && (oldest == {} || time.tick_diff(queue.front(q).waits_since, oldest) > 0) {
 			oldest = queue.front(q).waits_since
 		}
@@ -890,7 +905,14 @@ watch_waiting :: proc(store: ^Store) {
 	due := store.app.patience - time.tick_since(oldest)
 	my.expiry = nbio.timeout_poly(max(due, 0), store, proc(_: ^nbio.Operation, store: ^Store) {
 		my.expiry = nil
+		opening := false
+		for line in my.lines {
+			opening ||= line.state == .Opening
+		}
 		for q in ([]^queue.Queue(^Held){&my.waiting, &my.lane}) {
+			if q == &my.waiting && opening {
+				continue
+			}
 			for queue.len(q^) > 0 && waited_too_long(queue.front(q)) {
 				give_up(queue.pop_front(q))
 			}

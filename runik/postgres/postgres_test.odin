@@ -1349,3 +1349,23 @@ the_version_of_the_server :: proc(t: ^testing.T) {
 	testing.expect_value(t, fits_version(17, true), "")
 	testing.expect_value(t, fits_version(18, true), "")
 }
+
+// A turn that waits while its connection is being made waits for the server to let it in, not behind other
+// turns: a server far away does not make it give up.
+@(test)
+waiting_for_a_connection_being_made :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "being_made", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	far, far_url := far_away(url, 40 * time.Millisecond)
+	defer stop_far(far)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, far_url), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "GET /rows").status, 200)
+}
