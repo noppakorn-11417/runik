@@ -185,6 +185,18 @@ postgres_admits_one_app :: proc(t: ^testing.T) {
 	third: App
 	expect_open(t, &third, url)
 	close(&third)
+
+	// The server frees the lock of an app a moment after the app has ended. Here that moment is long.
+	tell(t, &admin, "select pg_advisory_lock(hashtextextended('hetianxia admits', 0))")
+	freeing := thread.create_and_start_with_data(&admin, proc(admin: rawptr) {
+		context.allocator = context.temp_allocator
+		time.sleep(300 * time.Millisecond)
+		sql((^Database)(admin), "select pg_advisory_unlock(hashtextextended('hetianxia admits', 0))")
+	})
+	defer thread.destroy(freeing)
+	fourth: App
+	expect_open(t, &fourth, url)
+	close(&fourth)
 }
 
 @(test)

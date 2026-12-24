@@ -61,6 +61,8 @@ TUPLES_OK :: 2
 SQLSTATE :: 'C'
 @(private = "file")
 NOT_NULL_VIOLATION :: "23502"
+@(private = "file")
+LOCK_NOT_AVAILABLE :: "55P03"
 
 @(private)
 is_database :: proc(store: string) -> bool {
@@ -137,12 +139,13 @@ open_tables :: proc(app: ^App) -> (problem: string) {
 	if problem = dial(db); problem != "" {
 		return
 	}
-	// The server has to notice a lost connection just as soon, because the lock is only free again then.
-	locked, err := sql(db, `
+	// The server has to notice a lost connection just as soon, because the lock is only free again then. Also
+	// after an app has ended the server needs a moment to free it, so the next app waits for it.
+	_, err := sql(db, `
 		set client_min_messages = warning; set client_encoding = 'UTF8'; set timezone = 'UTC';
 		set tcp_user_timeout = 10000; set tcp_keepalives_idle = 5; set tcp_keepalives_interval = 2; set tcp_keepalives_count = 3;
-		select pg_try_advisory_lock(hashtextextended('hetianxia ' || current_schema(), 0))`)
-	if err.message == "" && locked[0][0] != "t" {
+		set lock_timeout = '1s'; select pg_advisory_lock(hashtextextended('hetianxia ' || current_schema(), 0)); set lock_timeout = 0`)
+	if err.state == LOCK_NOT_AVAILABLE {
 		return "another app is using this database"
 	}
 	if err.message == "" {
