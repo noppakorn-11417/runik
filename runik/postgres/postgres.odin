@@ -340,15 +340,23 @@ share_lines :: proc(store: ^Store) -> (each: int, problem: string) {
 		return 0, fmt.aprintf("the app may have %d connections to the database, and needs 2 at least: set DATABASE_CONNECTIONS, or raise max_connections (%d)", together, allowed)
 	}
 	processors := os.get_processor_core_count()
-	threads := min(processors, together / 2)
+	threads: int
+	each, threads = shares(together, processors)
 	if !store.tries && threads < processors {
 		store.app.threads = threads
-		fmt.eprintfln("runik: %d connections to the database are enough for %d threads, and there are %d processors: set DATABASE_CONNECTIONS to %d, or raise max_connections, to use all of them", together, threads, processors, 2 * processors)
+		fmt.eprintfln("runik: %d connections to the database give %d of %d processors a thread: set DATABASE_CONNECTIONS to %d, or raise max_connections, to use them all", together, threads, processors, 2 * processors)
 	}
 	if !store.tries && together > allowed {
 		fmt.eprintfln("runik: the app may have %d connections, and the database allows %d: lower DATABASE_CONNECTIONS, or some requests get a 503 when many come at once", together, allowed)
 	}
-	return clamp(together / threads, 2, MOST_LINES), ""
+	return each, ""
+}
+
+// shares says how many threads answer with so many connections together, two at least for each, and how many
+// connections each of them has.
+shares :: proc(together, processors: int) -> (each, threads: int) {
+	threads = min(processors, together / 2)
+	return clamp(together / threads, 2, MOST_LINES), threads
 }
 
 @(private = "file")

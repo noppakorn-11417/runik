@@ -1063,20 +1063,14 @@ unique_indexes_of_somebody_else :: proc(t: ^testing.T) {
 // two for each processor, fewer threads answer.
 @(test)
 connections_have_a_ceiling :: proc(t: ^testing.T) {
-	context.allocator = context.temp_allocator
-	admin: Database
-	url := schema_for(t, "ceiling", &admin)
-	if url == "" {return}
-	defer pq.finish(admin.conn)
-	// Other tests read this too while it is set: 6 lets each of them open.
-	os.set_env("DATABASE_CONNECTIONS", "6")
-	app: runik.App
-	problem := runik.open(&app, rows_contract, url)
-	os.unset_env("DATABASE_CONNECTIONS")
-	defer runik.close(&app)
-	testing.expect_value(t, problem, "")
-	threads := app.threads if app.threads > 0 else os.get_processor_core_count()
-	testing.expect(t, threads * (^Store)(app.held).lines_each <= 6, fmt.tprintf("%d threads of %d connections", threads, (^Store)(app.held).lines_each))
+	// Not through DATABASE_CONNECTIONS: the tests that open apps at the same time would read it too.
+	for together in ([]int{2, 3, 6, 7, 20, 100}) {
+		each, threads := shares(together, 10)
+		testing.expectf(t, threads * each <= together, "%d connections: %d threads of %d", together, threads, each)
+	}
+	each, threads := shares(6, 10)
+	testing.expect_value(t, threads, 3)
+	testing.expect_value(t, each, 2)
 }
 
 // The way to a database far away is not the time of its statements: a statement that is short there still
