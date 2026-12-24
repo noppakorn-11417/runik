@@ -378,8 +378,12 @@ test :: proc() -> Step {
 		return outcome
 	}
 
+	// The first command that fails is enough to know, and all of them together take minutes.
 	problems: [dynamic]Problem
 	expect :: proc(problems: ^[dynamic]Problem, command: []string) -> bool {
+		if len(problems) > 0 {
+			return false
+		}
 		output, exit_code := run(command)
 		if exit_code != 0 {
 			// Only the first problems are shown, and the tests that pass print warnings of the app too.
