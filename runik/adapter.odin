@@ -31,7 +31,7 @@ Adapter :: struct {
 	// empty, and it is gone after close, also when the program did not get to close it. There the ids of each
 	// table start apart, at 1, 1001, 2001 and so on in the order of the contract, so that a story shows it
 	// when a handler takes the id of one table for the id of another. A query that comes after open is
-	// learned when it is first asked, and only there.
+	// learned when it is first asked, there and when app.learns is set. Any other app refuses it.
 	open:   proc(app: ^App, address: string) -> (problem: string),
 	close:  proc(app: ^App),
 	begin:  proc(t: ^Turn) -> Step,

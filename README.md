@@ -273,6 +273,19 @@ The random numbers of a request come from the machine, and nobody outside can wo
 
 `./generate` also writes `todo/memory.txt`, which says how much memory a request of each operation takes in your stories. When a change makes one take more, `./check` tells you, and the reviewer sees it.
 
+### Change it while it runs
+
+```console
+$ ./dev todo
+runik: takes over what is saved in todo
+http://127.0.0.1:8080
+```
+
+* A handler, a query, a page or a file of `web/` that you save is there at once. A change of the contract builds a new program, which takes over the port.
+* Requests that are being answered end with the old handlers, and none is lost. The rows stay: `./dev` uses the database of `./serve`.
+* When what you saved does not compile, or the database does not take a query, the app answers as before, and the terminal says what is wrong and where.
+* `./release` builds nothing of this into the program.
+
 ### Look around
 
 | | |

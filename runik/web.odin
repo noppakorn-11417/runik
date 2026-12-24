@@ -25,7 +25,11 @@ Web_File :: struct {
 
 // web takes the files of one folder below web of the app, which #load_directory put inside the program. The
 // generated contract calls it for every folder that has files.
-web :: proc(app: ^App, folder: string, files: []runtime.Load_Directory_File) {
+web :: proc(app: ^App, folder: string, files: []runtime.Load_Directory_File, loc := #caller_location) {
+	files := files
+	when DEV {
+		files = read_folder(loc, folder)
+	}
 	below := strings.trim_prefix(strings.trim_prefix(folder, "web"), "/")
 	for file in files {
 		if strings.has_prefix(file.name, ".") {
@@ -71,10 +75,15 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	if file == nil {
 		return false
 	}
+	data := file.data
+	when DEV {
+		// The answer goes out after the app may have taken over another version of the file.
+		data = slice.clone(data, context.temp_allocator)
+	}
 	http.set_header(ctx, .ETag, file.etag)
 	// A browser asks again every time, and mostly hears 304.
 	http.set_header(ctx, .Cache_Control, "no-cache")
-	http.respond_file_content(ctx, file.path, file.data)
+	http.respond_file_content(ctx, file.path, data)
 	return true
 }
 

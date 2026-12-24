@@ -524,6 +524,13 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			return stop(v, "it describes its contract at the wrong time")
 		}
 		v.sees, v.used, v.heap_at = q.value, q.limit, int(q.used)
+		when DEV {
+			seen: []Type_Seen
+			copy_out(v, memory, u64(q.id), type_info_of([]Type_Seen), &seen, 0) or_return
+			if problem := types_differ(seen); problem != "" {
+				return stop(v, problem)
+			}
+		}
 		v.is_done = true
 		return true
 	}

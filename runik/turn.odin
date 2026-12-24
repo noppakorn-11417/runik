@@ -20,6 +20,7 @@ App :: struct {
 	web:         map[string]^Web_File, // by path, see web.odin
 	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
 	threads:     int, // that answer requests at most. 0 is one for each processor, and an adapter may make it fewer
+	learns:      bool, // ./dev gives it queries after it opened, and the adapter reads each when a turn asks it first
 	problem:     string, // the first thing that is wrong with the contract
 	fingerprint: u64, // of the contract, to compare with the one in the sandbox
 	sandbox:     Sandbox,
@@ -131,27 +132,8 @@ MOST_TRIES :: 64
 // in the words of its adapter. With a module, as in the bytes of a .wasm file, the handlers run in the
 // sandbox. The app keeps using context.allocator.
 open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte = nil) -> (problem: string) {
-	app.memory = context.allocator
-	app.routes.allocator = context.allocator
-	app.tables.allocator = context.allocator
-	app.waiting.allocator = context.allocator
-	app.queries = make(map[u64]^Query)
-	contract(app)
-	if app.problem == "" {
-		app.problem = unused_page(app)
-	}
-	if app.problem == "" {
-		app.problem = web_in_the_way(app)
-	}
-	if app.problem != "" {
-		return app.problem
-	}
-	when MODULE != "" {
-		if module != nil {
-			if problem = open_sandbox(app, module); problem != "" {
-				return
-			}
-		}
+	if problem = read_contract(app, contract, module); problem != "" {
+		return
 	}
 	switch {
 	case too_many_adapters:
@@ -170,7 +152,36 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 	return app.adapter.open(app, address)
 }
 
+// read_contract is what open does before the database.
+@(private)
+read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (problem: string) {
+	app.memory = context.allocator
+	app.routes.allocator = context.allocator
+	app.tables.allocator = context.allocator
+	app.waiting.allocator = context.allocator
+	app.queries = make(map[u64]^Query)
+	contract(app)
+	if app.problem == "" {
+		app.problem = unused_page(app)
+	}
+	if app.problem == "" {
+		app.problem = web_in_the_way(app)
+	}
+	if app.problem != "" {
+		return app.problem
+	}
+	when MODULE != "" {
+		if module != nil {
+			return open_sandbox(app, module)
+		}
+	}
+	return ""
+}
+
 close :: proc(app: ^App) {
+	when DEV {
+		dev_close(app)
+	}
 	context.allocator = app.memory
 	if app.adapter != nil {
 		app.adapter.close(app)

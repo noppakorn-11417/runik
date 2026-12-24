@@ -76,6 +76,29 @@ Changed :: struct {
 @(private)
 MISTAKES :: #config(RUNIK_MISTAKES, false)
 
+// DEV is for ./dev, on the machine of whoever writes the app: the program watches the files of its app and
+// takes over what changed, see dev.odin. The program that ./release builds has nothing of it inside, and
+// neither has its module.
+@(private)
+DEV :: #config(RUNIK_DEV, false)
+
+when DEV {
+	// Type_Seen is a type of the app as the module has it. A value crosses with the layout of the program, and the
+	// program of ./dev was built before the handlers that it takes over. So it needs each type as they have it.
+	@(private)
+	Type_Seen :: struct {
+		id:   u64, // a typeid, which is the same number on both sides
+		mix:  u64, // how it lies in memory
+		name: string,
+	}
+
+	@(private)
+	mix_of :: proc(type: ^runtime.Type_Info) -> (mix: u64) {
+		mix_type(&mix, type)
+		return
+	}
+}
+
 @(private)
 MOST_MISTAKES :: 65536
 

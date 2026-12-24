@@ -127,11 +127,12 @@ TRIES_OF_THE_GONE :: `select nspname from pg_namespace where nspname ~ '^runik_t
 Store :: struct {
 	app:       ^runik.App,
 	url:       string,
-	owner:     Database, // makes tables and roles when the app opens. A live app ends it before the first request
+	owner:     Database, // makes tables and roles when the app opens. An app that learns nothing later ends it before the first request
 	schema:    string, // where the tables are
 	session:   string, // what every connection is told first
 	limits:    string, // what one that answers requests is told as well, after it has prepared every statement: preparing waits for locks
 	tries:     bool,
+	learns:    bool, // queries come after it opened, so the owner stays to read them
 	words:     []Words, // the statements of the five words, for each table
 	roles:     []Role, // for each operation
 	taken:     map[string]^runik.Index, // by the name of the unique index in Postgres
@@ -269,6 +270,7 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 		app    = app,
 		url    = strings.clone(address, app.memory),
 		tries  = app.tries,
+		learns = app.tries || app.learns,
 		taken  = make(map[string]^runik.Index, app.memory),
 		lines  = make([dynamic]^Line, app.memory),
 		shapes = make(map[u64]^Shape, app.memory),
@@ -297,7 +299,7 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	if problem = open_tables(store); problem != "" {
 		return strings.clone(problem, caller)
 	}
-	if !store.tries {
+	if !store.learns {
 		// Postgres has said all it has to say. So no request waits for this connection, nor fails when it is gone.
 		pq.finish(store.owner.conn)
 		store.owner.conn = nil
@@ -540,13 +542,13 @@ name_of :: proc(query: ^runik.Query) -> string {
 }
 
 // may_ask says why an operation may not ask a query, or nothing. A live app has read every pair when it opened.
-// A store to try things in asks the owner the first time, and when that connection is gone, `lost` says why:
-// that is nobody's fault, and nothing is remembered.
+// Where queries come later, the owner is asked the first time, and when that connection is gone, `lost` says
+// why: that is nobody's fault, and nothing is remembered.
 @(private = "file")
 may_ask :: proc(store: ^Store, route: ^runik.Route, query: ^runik.Query) -> (said: string, lost: bool) {
 	role := store.roles[route.number].name
 	key := [2]u64{role_key(role), query.key}
-	if !store.tries {
+	if !store.learns {
 		// What a live app read when it opened does not change any more, so nobody waits for anybody here.
 		known: bool
 		if said, known = store.read[key]; !known {
@@ -710,7 +712,7 @@ right_one :: proc(store: ^Store, wrong: ^runik.Query) -> ^Shape {
 }
 
 // learn_late learns a query that was not there when the app opened: a wrong one that caught.odin adds while it
-// tries the stories. A connection prepares it when it needs it first.
+// tries the stories, or one that ./dev takes over. A connection prepares it when it needs it first.
 @(private = "file")
 learn_late :: proc(store: ^Store, query: ^runik.Query) -> (problem: string, lost: bool) {
 	sync.guard(&store.reading)
@@ -1331,7 +1333,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 		case q.query.refused != "":
 			q.problem = q.query.refused
 			return .Refused
-		case !known && !store.tries:
+		case !known && !store.learns:
 			q.problem = "it was not read when the app opened"
 			return .Refused
 		case !known:

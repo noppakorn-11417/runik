@@ -7,6 +7,7 @@ package postgres
 import runik ".."
 import "../suite"
 import "core:fmt"
+import "core:hash"
 import "core:nbio"
 import "core:os"
 import "core:strings"
@@ -146,6 +147,72 @@ the_rows_stay :: proc(t: ^testing.T) {
 	testing.expect_value(t, suite.all(&second), state)
 	testing.expect_value(t, suite.ids(suite.ask(&second, "POST /things", suite.Thing{name = "c"})), "200 3")
 	runik.close(&second)
+}
+
+// A query that comes after the app opened, as ./dev brings one, is read when a turn asks it first. One that the
+// database refuses fails that turn, and the next one again. An app that nobody told of such queries refuses them all.
+@(test)
+a_query_after_open :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "late", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	Note_Id :: distinct runik.Id
+	Note :: struct {
+		id:    Note_Id,
+		title: string,
+	}
+	Caps :: struct {
+		now:   runik.Time,
+		notes: runik.Cap(Note, Note_Id, {.Read, .Create}, runik.No_Failure),
+		sql:   runik.Sql({.Read, .Create}, runik.No_Failure),
+	}
+	TITLES :: "select title from notes order by id"
+	WRONG :: "select title from nothing"
+	create_note :: proc(caps: ^Caps, input: Note) -> Note {
+		return runik.create(&caps.notes, input)
+	}
+	titles :: proc(caps: ^Caps) -> []string {
+		return runik.query(&caps.sql, TITLES, string)
+	}
+	wrong :: proc(caps: ^Caps) -> []string {
+		return runik.query(&caps.sql, WRONG, string)
+	}
+	contract :: proc(app: ^runik.App) {
+		runik.table(app, "notes", Note)
+		runik.route(app, "POST /notes", type_of(create_note), create_note)
+		runik.route(app, "GET /titles", type_of(titles), titles)
+		runik.route(app, "GET /wrong", type_of(wrong), wrong)
+	}
+	bring :: proc(app: ^runik.App) {
+		for file in ([][2]string{{"titles.sql", TITLES}, {"wrong.sql", WRONG}}) {
+			query := new(runik.Query)
+			query^ = {key = hash.fnv64a(transmute([]byte)file[1]), name = file[0], text = file[1]}
+			app.queries[query.key] = query
+		}
+	}
+	app := runik.App {
+		learns = true,
+	}
+	testing.expect_value(t, runik.open(&app, contract, url), "")
+	defer runik.close(&app)
+	suite.ask(&app, "POST /notes", Note{title = "tea"})
+	bring(&app)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /titles")), `200 ["tea"]`)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /titles")), `200 ["tea"]`)
+	for _ in 0 ..< 2 {
+		answer := suite.ask(&app, "GET /wrong")
+		testing.expectf(t, answer.status == 500 && strings.contains(answer.fault, `relation "nothing" does not exist`), "%v", answer)
+	}
+
+	live: runik.App
+	testing.expect_value(t, runik.open(&live, contract, url), "")
+	defer runik.close(&live)
+	bring(&live)
+	late := suite.ask(&live, "GET /titles")
+	testing.expectf(t, late.status == 500 && strings.contains(late.fault, "it was not read when the app opened"), "%v", late)
 }
 
 // A table that an earlier version of the framework made counted its own ids, in hetianxia_ids. Postgres

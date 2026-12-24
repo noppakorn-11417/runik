@@ -109,6 +109,10 @@ What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /a
 - After a new folder below `web/`, run `./generate`. A new file in a folder that is there needs nothing.
 - A page that fetches an operation uses the paths of `openapi.json`, without a library.
 
+## Trying it while it runs
+
+`./dev notes` serves the app as `./serve` does, with the same database, and takes over what you save: a handler, a query, a page or a file of `web/` within a second, a change of the contract or of the framework after it has built a new program. When what you saved does not compile, or the lint, the database or the page reader refuses it, the app answers as before, and the terminal says why, with the file and the line. `./check` is still what says whether a change is right.
+
 ## Stories
 
 A story is a file `notes/stories/<name>.tsv` that starts from an empty app. Each line is one request and what has to come back, in seven columns with one tab between them:
@@ -160,5 +164,7 @@ A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there 
 # Working on the framework
 
 `SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
+
+`./dev` is in `runik/dev.odin`, `dev_darwin.odin` and `dev_linux.odin`, and in a few lines behind `when DEV` elsewhere. `DEV` is set in `runik/question.odin` and only `./dev` sets it, so neither a program of `./release` nor its module has any of it. The step `test` of `./check` compiles it for this system, the other one and the sandbox, since no other program does.
 
 `./check` looks at `notes`, and `./check shop` at another app. After a change in `runik/`, `runik-tsp/` or `tools/`, check `notes`, `shop`, `arena` and `hello`, and run `./gate/run`: it breaks the app in one way after the other and shows that `./check` notices each at the right step. After a change of a `contract.tsp` or of `runik-tsp/`, run `./generate` for the app.

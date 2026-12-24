@@ -57,8 +57,11 @@ LARGEST_PAGE :: 16 * mem.Megabyte
 
 // pages tells the app which pages its operations may answer with: every .html file of its folder pages. The
 // generated contract calls it before it names the operations.
-pages :: proc(app: ^App, files: []runtime.Load_Directory_File) {
+pages :: proc(app: ^App, files: []runtime.Load_Directory_File, loc := #caller_location) {
 	app.pages = files
+	when DEV {
+		app.pages = read_folder(loc, "pages")
+	}
 }
 
 @(private = "file")

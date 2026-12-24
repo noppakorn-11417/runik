@@ -569,7 +569,7 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 
 	shape, known := store.shapes[statement.key]
 	is_late := false
-	if !known && store.tries {
+	if !known && store.learns {
 		sync.guard(&store.lock)
 		shape, is_late = store.late[statement.key]
 		known = is_late

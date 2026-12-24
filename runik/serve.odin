@@ -32,8 +32,15 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_initializer   = gather,
 		thread_deinitializer = write_gathered,
 	})
-	if err := http.listen(&server); err != nil {
-		return fmt.aprintf("cannot listen on port %d: %v", port, err)
+	socket: nbio.TCP_Socket // of ./dev, which hands it over to the next program
+	when DEV {
+		if socket, problem = dev_listen(&server, address, port); problem != "" {
+			return
+		}
+	} else {
+		if err := http.listen(&server); err != nil {
+			return fmt.aprintf("cannot listen on port %d: %v", port, err)
+		}
 	}
 	defer http.server_destroy(&server)
 
@@ -49,10 +56,13 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		}
 		thread.destroy(native) // which waits for it to end
 	}
+	when DEV {
+		dev_watch(app, &server)
+	}
 	opened(&server)
 	gather()
 	defer write_gathered()
-	if err := http.serve(&server); err != nil {
+	if err := http.serve(&server, socket); err != nil {
 		return fmt.aprintf("%v", err)
 	}
 	return ""
@@ -83,6 +93,11 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 
 	front := (^Front)(data)
 	app := front.app
+	when DEV {
+		if !dev_enter(front, ctx) {
+			return // it is answered when the app has taken over a change
+		}
+	}
 	since, now, id := time.tick_now(), time_now(), next_request()
 	// The server leaves out the body of the answer to a HEAD itself.
 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
@@ -94,6 +109,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body))
 	if !fits {
 		if out.status == 404 && answer_with_file(app, ctx) {
+			when DEV {
+				dev_leave()
+			}
 			if !app.quiet {
 				request_line(now, id, method, nil, int(ctx.res.status), since, 0)
 			}
@@ -194,6 +212,9 @@ refused :: proc(app: ^App, ctx: ^http.Ctx, out: Outcome, now: Time, id: u64, met
 // send gives a 500 and a 503 the id of the request, so that whoever sees one can say which it was.
 @(private)
 send :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
+	when DEV {
+		dev_leave()
+	}
 	ctx.res.status = http.Status(out.status)
 	if out.status == 500 || out.status == 503 {
 		http.set_header(ctx, "X-Request-Id", request_id(id))

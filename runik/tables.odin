@@ -100,7 +100,11 @@ rows_of :: proc($Row: typeid, answer: ^Ask) -> []Row {
 
 // queries tells the app which SQL its handlers may run: every .sql file of its folder queries. The generated
 // contract calls it.
-queries :: proc(app: ^App, files: []runtime.Load_Directory_File) {
+queries :: proc(app: ^App, files: []runtime.Load_Directory_File, loc := #caller_location) {
+	files := files
+	when DEV {
+		files = read_folder(loc, "queries")
+	}
 	for file in files {
 		if !strings.has_suffix(file.name, ".sql") {
 			continue
@@ -110,6 +114,9 @@ queries :: proc(app: ^App, files: []runtime.Load_Directory_File) {
 			key  = hash.fnv64a(file.data),
 			name = file.name,
 			text = string(file.data),
+		}
+		when DEV {
+			query.text = lasting_text(query.key, query.text)
 		}
 		app.queries[query.key] = query
 	}

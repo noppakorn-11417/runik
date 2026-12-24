@@ -64,7 +64,36 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	#force_no_inline runtime._startup_runtime()
 	contract(&this_app)
 	this_app.is_ready = true
-	ask_host(&Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(memory.free)})
+	described := Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(memory.free)}
+	when DEV {
+		// The list is only for this question. Memory that is not zero after it would be copied before every turn.
+		before := memory.free
+		types := types_of_app()
+		described.id = Id(address_of(&types))
+		ask_host(&described)
+		runtime.mem_zero(rawptr(before), int(memory.free - before))
+		memory.free = before
+	} else {
+		ask_host(&described)
+	}
+}
+
+when DEV {
+	// types_of_app lists every type that the package of the app declares, for the program of ./dev.
+	@(private)
+	types_of_app :: proc() -> []Type_Seen {
+		app := type_info_of(this_app.routes[0].caps).variant.(^runtime.Type_Info_Named).pkg
+		types: [dynamic]Type_Seen
+		for type in runtime.type_table {
+			if type == nil {
+				continue
+			}
+			if named, is_named := type.variant.(^runtime.Type_Info_Named); is_named && named.pkg == app {
+				append(&types, Type_Seen{transmute(u64)type.id, mix_of(type), named.name})
+			}
+		}
+		return types[:]
+	}
 }
 
 @(private)

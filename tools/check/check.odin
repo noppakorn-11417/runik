@@ -429,6 +429,11 @@ test :: proc() -> Step {
 	append(&problems, ..what_queries_misses())
 	expect(&problems, odin({ODIN, "check", "runik-tsp/test/everything"}, STRICT))
 	expect(&problems, module_of("runik-tsp/test/everything"))
+	// No other program has what ./dev builds in, the watching of files of the other system neither.
+	OTHER_SYSTEM :: "-target:linux_arm64" when ODIN_OS == .Darwin else "-target:darwin_arm64"
+	for target in ([]string{"", OTHER_SYSTEM, "-target:freestanding_wasm64p32"}) {
+		expect(&problems, odin({ODIN, "check", "notes", "-define:RUNIK_DEV=true"}, {target} if target != "" else nil, STRICT))
+	}
 	if has_node {
 		expect(&problems, {"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"})
 	}

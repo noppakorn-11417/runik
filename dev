@@ -1,0 +1,28 @@
+#!/bin/sh
+# Serves an app while you work on it. What you save is there at once: a handler, a query, a page or a file of web
+# within a second, a change of the contract or of the framework after a new program is built. When what you saved
+# does not work, the app answers as before and the terminal says why. The rows are in the same database as with
+# ./serve. ./release builds nothing of this into the program.
+#
+#   ./dev [app] [port]     default notes 8080
+set -eu
+cd "$(dirname "$0")"
+app=notes
+case ${1:-} in
+*[!0-9]*)
+	app=$1
+	shift
+	;;
+esac
+name=$(basename "$app")
+mkdir -p build
+[ -x build/lint ] && [ -z "$(find tools/lint -maxdepth 1 -name '*.odin' -newer build/lint)" ] ||
+	.odin/odin build tools/lint -vet -strict-style -warnings-as-errors -out:build/lint
+# The program builds both of these again itself, with the same flags: see runik/dev.odin.
+tools/module "$app" "$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true
+.odin/odin build "$app" -define:RUNIK_MODULE="$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true -out:"build/${name}_dev"
+if [ -f "$app/database.gen.odin" ]; then
+	DATABASE_URL=$(tools/database "$name")
+	export DATABASE_URL
+fi
+exec "$PWD/build/${name}_dev" serve "$@"

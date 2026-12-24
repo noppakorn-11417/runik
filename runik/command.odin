@@ -11,7 +11,14 @@ import "core:terminal"
 
 // run is the whole main procedure of an app.
 run :: proc(contract: proc(app: ^App)) {
-	os.exit(command(contract, os.args[1:]))
+	when DEV {
+		dev.contract = contract
+	}
+	exit_code := command(contract, os.args[1:])
+	when DEV {
+		hand_over() // to a program that was built again, if there is one
+	}
+	os.exit(exit_code)
 }
 
 @(private)
@@ -82,6 +89,11 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			return caught(contract, args[1], args[2], args[3], args[4])
 		}
 	}
+	when DEV {
+		if name == "opens" {
+			return opens(contract)
+		}
+	}
 	problem := USAGE
 	switch {
 	case name == "serve":
@@ -136,6 +148,9 @@ serve_command :: proc(contract: proc(app: ^App), port_text, record: string, nati
 		return "this program has no sandbox for its handlers. ./release builds one that has, and `serve --native` goes without"
 	}
 	app: App
+	when DEV {
+		app.learns = true
+	}
 	defer close(&app)
 	if record != "" {
 		if problem = open_to_try(&app, contract, nil if native else module); problem != "" {

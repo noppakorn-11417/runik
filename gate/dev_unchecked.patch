@@ -1,0 +1,16 @@
+The code of ./dev does not compile. No program of ./check or ./release has it inside, so only a check of its own sees it.
+
+expect: test FAILED
+shows: runik/dev.odin
+
+--- a/runik/dev.odin
++++ b/runik/dev.odin
+@@ -225,7 +225,7 @@
+ 		}
+ 		context.allocator = allocator_of(dev.memory)
+ 		close_sandbox(&app.sandbox)
+-		app.queries, app.pages, app.web = nil, nil, nil
++		app.queries, app.pages = nil, nil, nil
+ 		for &r in app.routes {
+ 			r.page = nil
+ 		}
