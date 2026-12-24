@@ -21,8 +21,6 @@ mkdir -p build
 # The program builds both of these again itself, with the same flags: see runik/dev.odin.
 tools/module "$app" "$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true
 .odin/odin build "$app" -define:RUNIK_MODULE="$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true -out:"build/${name}_dev"
-if [ -f "$app/database.gen.odin" ]; then
-	DATABASE_URL=$(tools/database "$name")
-	export DATABASE_URL
-fi
+DATABASE_URL=$(tools/database "$name" "$("build/${name}_dev" database)")
+export DATABASE_URL
 exec "$PWD/build/${name}_dev" serve "$@"

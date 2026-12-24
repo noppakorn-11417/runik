@@ -73,7 +73,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 
 ## Queries
 
-A query is a file of its own in `notes/queries/`, in the SQL of Postgres, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on.
+A query is a file of its own in `notes/queries/`, in the SQL of the database that the contract names, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or, on Postgres, `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on. On SQLite they are `?1` and `?2`.
 
 ```sql
 -- Notes after $2 whose title contains $1, in the order they were made. At most $3.
@@ -86,7 +86,7 @@ limit $3
 
 - Use a word of the framework where it is enough. `read` and `update` say what they do, and nobody has to read SQL for them.
 - Every column goes into the field with its name, and every field needs a column. `rating_score` goes into `score` of the field `rating`. For one column, the row can be a plain type: `Note_Id`, `i64`, `string`.
-- A sum of `bigint` is a `numeric` in Postgres: write `sum(total)::bigint`. A list or a struct goes in as `jsonb`, and an empty `Maybe(T)` is null.
+- A sum of `bigint` is a `numeric` in Postgres: write `sum(total)::bigint`. A list or a struct goes in as `jsonb`, on SQLite as text for `json_each`, and an empty `Maybe(T)` is null.
 - A query may do what the contract lets its operation do, and no more. It cannot ask the clock or for a random value. Give it `caps.now`.
 - Say the order when it matters, down to the last one: `order by placed, id`. Text is in the order of its bytes. For names of people write `order by name collate th`.
 - A change that finds no row is no failure for the database. Look at what `execute` says.
@@ -163,7 +163,7 @@ A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there 
 
 # Working on the framework
 
-`SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
+`SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres` or `runik/sqlite`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
 
 `./dev` is in `runik/dev.odin`, `dev_darwin.odin` and `dev_linux.odin`, and in a few lines behind `when DEV` elsewhere. `DEV` is set in `runik/question.odin` and only `./dev` sets it, so neither a program of `./release` nor its module has any of it. The step `test` of `./check` compiles it for this system, the other one and the sandbox, since no other program does.
 

@@ -406,6 +406,15 @@ test :: proc() -> Step {
 		expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/postgres_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/postgres_test_asan"}))
 	}
+	tests = {ODIN, "test", "runik/sqlite"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/sqlite_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sqlite_test_asan"}))
+	for other in ON_BOTH {
+		copy := fmt.aprintf("build/on_sqlite/%s_sqlite", other)
+		if expect(&problems, {"sh", "-c", ON_SQLITE, other, copy}) && expect(&problems, module_of(copy)) && expect(&problems, program_of(copy)) {
+			expect(&problems, {program_path(copy), "stories", fmt.aprintf("%s/stories", other)})
+		}
+	}
 	if expect(&problems, module_of("runik/sandbox_test")) {
 		tests = {ODIN, "test", "runik/sandbox_test", with_module("runik/sandbox_test")}
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
@@ -453,6 +462,15 @@ test :: proc() -> Step {
 }
 
 OTHERS := []string{"hello", "shop", "arena"}
+
+// These run on both databases, with the same handlers and the same stories. Only the line that picks the
+// database is another one, and the queries: runik/sqlite has them in its SQL.
+ON_BOTH := []string{"notes", "shop"}
+ON_SQLITE :: `set -e
+rm -rf "$1"
+mkdir -p "$1/queries"
+for file in "$0"/*.odin; do sed 's#"\.\./runik#"../../../runik#; s#/postgres"#/sqlite"#' "$file" >"$1/$(basename "$file")"; done
+cp "runik/sqlite/$0"/*.sql "$1/queries/"`
 
 // ALL_OF_ODIN is an app whose handlers use everything the lint allows.
 ALL_OF_ODIN :: "tools/mistakes/all_of_odin"
@@ -662,12 +680,12 @@ caught :: proc() -> Step {
 	return passed(NAME, note)
 }
 
-// database_of says where the stories of an app run: in the database that RUNIK_TEST_DATABASE names,
-// for an app that has one. Each run has a store of its own there.
+// database_of says where the stories of an app run: in the Postgres that RUNIK_TEST_DATABASE names. Each run has
+// a store of its own there. SQLite is a part of the program and makes itself a file, so it needs nothing.
 database_of :: proc(dir: string) -> (env: []string, missing: string) {
 	name, _ := run({program_path(dir), "database"})
 	name = strings.trim_space(name)
-	if name == "none" {
+	if name == "none" || name == "sqlite" {
 		return slice.clone([]string{"DATABASE_URL="}), ""
 	}
 	address := os.get_env("RUNIK_TEST_DATABASE", context.allocator)

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds an app for production and serves it. An app with tables gets a database of its own in the Postgres of
-# compose.yaml, which this starts when it is not running.
+# Builds an app for production and serves it. An app on Postgres gets a database of its own in the one of
+# compose.yaml, which this starts when it is not running. An app on SQLite keeps its rows in data/<app>.db.
 #
 #   ./serve [app] [port]     default notes 8080
 set -eu
@@ -14,8 +14,6 @@ case ${1:-} in
 esac
 name=$(basename "$app")
 ./release "$app"
-if [ -f "$app/database.gen.odin" ]; then
-	DATABASE_URL=$(tools/database "$name")
-	export DATABASE_URL
-fi
+DATABASE_URL=$(tools/database "$name" "$("build/${name}_release" database)")
+export DATABASE_URL
 exec "build/${name}_release" serve "$@"

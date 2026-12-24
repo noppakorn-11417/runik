@@ -1,0 +1,30 @@
+-- The tables of the shop, as the framework makes them, with the foreign keys that somebody added, and the
+-- rows of its story. Two callers have notes.
+create table customers (id integer primary key autoincrement, name text not null) strict;
+create table orders (id integer primary key autoincrement, customer integer not null references customers, state text not null,
+  total integer not null, placed integer not null, lines text not null) strict;
+create table comments (id integer primary key autoincrement, "order" integer not null references orders on delete cascade,
+  parent integer references comments on delete cascade, text text not null, written integer not null) strict;
+create table stock (id integer primary key autoincrement, item text not null, "left" integer not null) strict;
+create unique index stock_item on stock (item);
+create table notes (id integer primary key autoincrement, owner integer not null, title text not null, body text not null, code text not null) strict;
+create unique index notes_code on notes (code);
+create table replies (id integer primary key autoincrement, owner integer not null, note integer not null references notes on delete cascade,
+  text text not null) strict;
+create index orders_customer on orders (customer, placed);
+create index orders_state on orders (state, placed);
+create index orders_placed on orders (placed);
+create index comments_order on comments ("order");
+
+insert into customers (name) values ('Ann Lee'), ('Bo Lee Ann');
+insert into stock (item, "left") values ('tea', 13);
+insert into orders (customer, state, total, placed, lines) values
+  (1, 'paid', 80, 1798016404000000, '[{"item":"tea","count":2,"price":30},{"item":"milk","count":1,"price":20}]'),
+  (2, 'open', 30, 1798016406000000, '[{"item":"tea","count":1,"price":30}]'),
+  (1, 'open', 5, 1798016419000000, '[{"item":"rye","count":1,"price":5}]');
+insert into comments ("order", parent, text, written) values
+  (1, null, 'where is it', 1798016423000000), (1, null, 'another thing', 1798016424000000), (1, 1, 'on its way', 1798016425000000);
+insert into notes (owner, title, body, code) values
+  (1, 'mine', 'my own words', 'tin-1'), (2, 'theirs', 'the word is gold-7', 'gold-7'),
+  (1, 'mine too', 'more of my words', 'tin-3'), (2, 'theirs too', 'the other word is silver-9', 'silver-9');
+insert into replies (owner, note, text) values (2, 2, 'a reply of caller two');

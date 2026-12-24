@@ -1,13 +1,22 @@
 #!/bin/sh
-# Prints where an app keeps its rows: a database of its own in the Postgres of compose.yaml, which this starts when
-# it is not running. ./serve and ./dev use the same one, so the rows stay from one to the other.
+# Prints where an app keeps its rows. On Postgres that is a database of its own in the one of compose.yaml, which
+# this starts when it is not running. On SQLite it is the file data/<app>.db. ./serve and ./dev use the same place,
+# so the rows stay from one to the other. For an app without a database it prints nothing.
 #
-#   tools/database <name of the app>
+#   tools/database <name of the app> <its database: what the program of the app prints for "database">
 set -eu
 cd "$(dirname "$0")/.."
-# The password is made on the first start. It stays on this machine: git ignores .env.
-[ -f .env ] || (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >.env)
-docker compose up -d --wait >&2
-docker compose exec -T db createdb -U notes "$1" >/dev/null 2>&1 || true # it may be there already
-. ./.env
-echo "postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/$1"
+case $2 in
+postgres)
+	# The password is made on the first start. It stays on this machine: git ignores .env.
+	[ -f .env ] || (umask 077 && echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >.env)
+	docker compose up -d --wait >&2
+	docker compose exec -T db createdb -U notes "$1" >/dev/null 2>&1 || true # it may be there already
+	. ./.env
+	echo "postgres://notes:$POSTGRES_PASSWORD@127.0.0.1:5434/$1"
+	;;
+sqlite)
+	mkdir -p data
+	echo "data/$1.db"
+	;;
+esac

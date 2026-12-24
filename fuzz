@@ -27,8 +27,8 @@ fi
 tools/module "$app" "$work/app.wasm"
 .odin/odin build "$app" -debug -sanitize:address -define:RUNIK_MODULE="$work/app.wasm" -out:"$work/app"
 .odin/odin build "$app" -debug -sanitize:address -out:"$work/native"
-DATABASE_URL=$(tools/test_database)
-export DATABASE_URL
+[ "$("$work/app" database)" != postgres ] || DATABASE_URL=$(tools/test_database)
+export DATABASE_URL="${DATABASE_URL:-}"
 cd "$work"
 
 # The whole list of what is known to differ from the document, and accepted.

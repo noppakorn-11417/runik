@@ -59,6 +59,7 @@ Procedure :: struct {
 
 Reader :: struct {
 	app:       string,
+	mark:      string, // how the database of the app writes a parameter: $ as in $1, or ? as in ?1
 	routes:    map[string]string, // the type of the caps of an operation, and its pattern
 	columns:   map[string][]string, // of each table
 	constants: map[string]Made, // of the app
@@ -73,7 +74,11 @@ main :: proc() {
 		os.exit(2)
 	}
 	r := Reader {
-		app = strings.trim_suffix(os.args[1], "/"),
+		app  = strings.trim_suffix(os.args[1], "/"),
+		mark = "$",
+	}
+	if picked, err := os.read_entire_file(fmt.aprintf("%s/database.gen.odin", r.app), context.allocator); err == nil && strings.contains(string(picked), `/sqlite"`) {
+		r.mark = "?"
 	}
 	read_contract(&r)
 	read_handlers(&r)
@@ -248,7 +253,7 @@ read_procedure :: proc(r: ^Reader, file: ^ast.File, name: string, lit: ^ast.Proc
 			shown: [dynamic]string
 			parts: [dynamic]string
 			follow(r, &p, arg, &shown, &parts)
-			text := fmt.aprintf("$%d is %s", i + 1, one_line(source_of(file, arg)))
+			text := fmt.aprintf("%s%d is %s", r.mark, i + 1, one_line(source_of(file, arg)))
 			if len(parts) > 0 {
 				text = fmt.aprintf("%s (%s)", text, strings.join(parts[:], "; "))
 			}

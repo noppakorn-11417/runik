@@ -1,0 +1,640 @@
+// SQLite as the database of an app: @database("sqlite") in its contract. The library is a part of the
+// program, so the database is a file, and nothing else has to run. The framework itself knows nothing of
+// what is in here.
+//
+//	the tables of the contract   strict tables. An id is `integer primary key autoincrement`, so the id of a
+//	                             row that is gone is not given again. A time is an integer of microseconds
+//	                             since 1970, a list or a model is JSON in text
+//	rights                       rights.odin: SQLite asks about everything that a statement touches while
+//	                             it reads it, and the program that it makes of a query is looked at
+//	turns                        turns.odin: one thread writes, every thread reads on its own connections
+package sqlite
+
+import runik ".."
+import sq "c"
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+
+adapter := runik.Adapter {
+	name     = "sqlite",
+	open     = open,
+	close    = close,
+	begin    = begin,
+	ask      = ask,
+	finish   = finish,
+	describe = describe,
+	trying   = &trying,
+}
+
+trying := runik.Trying {
+	empty   = empty,
+	changed = changed,
+	apply   = apply,
+}
+
+@(init)
+register :: proc "contextless" () {
+	runik.use(&adapter)
+}
+
+// Store is what an app has open.
+Store :: struct {
+	app:          ^runik.App,
+	path:         string, // of the file
+	tries:        bool,
+	serial:       int, // tells this store from one that had the same address before
+	numbers:      map[string]int, // of the tables, by name
+	words:        []Words, // the statements of the five words, for each table
+	rights:       Rights,
+	roles:        []Role, // for each operation
+	taken:        map[string]^runik.Index, // by the columns as SQLite names them: tags.name
+	read:         map[u64]bool, // the queries that were read when the app opened
+	// The connection that writes. Whoever uses it outside of a turn holds `writing`.
+	writer:       Conn,
+	writing:      sync.Mutex,
+	writer_thread: ^thread.Thread,
+	lock:         sync.Mutex, // of what follows, and of Slow
+	arrived:      sync.Cond,
+	waiting:      [dynamic]^runik.Turn, // turns that write, until the writer takes them
+	is_over:      bool,
+	ended:        sync.Sema, // a turn that had the writer is done with it
+	last:         enum u8 {
+		Open,
+		Undone,
+		Saves,
+	}, // what became of that turn
+	// Turns that read, and took too long on the thread that brought them, and the threads for them.
+	slow:         [dynamic]^runik.Turn,
+	slow_came:    sync.Cond,
+	slow_threads: [SLOW_THREADS]Slow,
+	threads:      [SLOW_THREADS]^thread.Thread,
+	readers:      [dynamic]^Conn, // every connection that reads, to close them
+}
+
+Words :: struct {
+	read, create, update, drop: Statement,
+	find:                       []Statement, // 3 for no field and for each field: forward, newest, newest before a row
+}
+
+// A store to try things in is a file in the folder for temporary files, with the number of the program in
+// its name: runik_try_4711_1.db. One of a program that is gone was not removed by it.
+TRY :: "runik_try_"
+
+@(private = "file")
+serials: int
+// A folder that changes while it is read may not show all of its files. So while this program reads the folder
+// for temporary files, it adds or removes none of its own stores there.
+@(private = "file")
+tries_lock: sync.Mutex
+
+open :: proc(app: ^runik.App, address: string) -> (problem: string) {
+	if !app.tries && (address == "" || strings.contains(address, "://")) {
+		return "this app keeps its rows in a file of SQLite: set DATABASE_URL to its path, such as notes.db"
+	}
+	store := new(Store, app.memory)
+	store^ = {
+		app     = app,
+		tries   = app.tries,
+		serial  = sync.atomic_add(&serials, 1) + 1,
+		numbers = make(map[string]int, app.memory),
+		taken   = make(map[string]^runik.Index, app.memory),
+		read    = make(map[u64]bool, app.memory),
+		waiting = make([dynamic]^runik.Turn, heap()),
+		slow    = make([dynamic]^runik.Turn, heap()),
+		readers = make([dynamic]^Conn, heap()),
+	}
+	app.held = store
+	register_clock()
+	for table in app.tables {
+		store.numbers[table.name] = table.number
+	}
+	if app.tries {
+		sync.lock(&tries_lock)
+		dir := temporary_folder()
+		remove_tries_of_the_gone(dir)
+		store.path = fmt.aprintf("%s/%s%d_%d.db", dir, TRY, os.get_pid(), store.serial, allocator = app.memory)
+		remove_files(store.path)
+		problem = open_conn(&store.writer, store, true)
+		sync.unlock(&tries_lock)
+	} else {
+		store.path = strings.clone(address, app.memory)
+		problem = open_conn(&store.writer, store, true)
+	}
+	if problem != "" {
+		return strings.clone(problem)
+	}
+
+	caller := context.allocator
+	scratch: runtime.Arena
+	defer runtime.arena_destroy(&scratch)
+	context.allocator = runtime.arena_allocator(&scratch)
+	if problem = open_tables(store); problem != "" {
+		return strings.clone(problem, caller)
+	}
+	// The threads live longer than this procedure, so nothing of theirs comes from the scratch memory above.
+	context.allocator = heap()
+	store.writer_thread = thread.create_and_start_with_poly_data(store, write_what_waits)
+	for &slow, i in store.slow_threads {
+		slow.store = store
+		store.threads[i] = thread.create_and_start_with_poly_data(&slow, read_what_is_slow)
+	}
+	return ""
+}
+
+temporary_folder :: proc() -> string {
+	dir := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	return dir if dir != "" else "/tmp"
+}
+
+// remove_tries_of_the_gone removes the stores to try things in of programs that ended without removing them.
+@(private = "file")
+remove_tries_of_the_gone :: proc(dir: string) {
+	files, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil {
+		return
+	}
+	for file in files {
+		if !strings.has_prefix(file.name, TRY) {
+			continue
+		}
+		number, _, _ := strings.partition(file.name[len(TRY):], "_")
+		pid := 0
+		for digit in number {
+			if digit < '0' || digit > '9' {
+				pid = 0
+				break
+			}
+			pid = pid * 10 + int(digit - '0')
+		}
+		if pid > 0 && !process_is_there(pid) {
+			os.remove(file.fullpath)
+		}
+	}
+}
+
+process_is_there :: proc(pid: int) -> bool {
+	return posix.kill(posix.pid_t(pid), .NONE) == .OK || posix.errno() != .ESRCH
+}
+
+remove_files :: proc(path: string) {
+	for suffix in ([]string{"", "-wal", "-shm", "-journal"}) {
+		os.remove(fmt.tprintf("%s%s", path, suffix))
+	}
+}
+
+@(private = "file")
+open_tables :: proc(store: ^Store) -> (problem: string) {
+	app := store.app
+	conn := &store.writer
+	problems := make([dynamic]string)
+	for table in app.tables {
+		if wrong := fit_table(store, table); wrong != "" {
+			append(&problems, wrong)
+		}
+	}
+	if len(problems) > 0 {
+		return strings.join(problems[:], "\n")
+	}
+	if store.tries {
+		// The ids of each table are apart: 1, 1001, 2001. So a story fails when a handler or a query takes
+		// the id of one table for the id of another.
+		for table in app.tables {
+			if problem = run(conn, "insert into sqlite_sequence (name, seq) values (?1, ?2)", table.name, i64(1000 * table.number)); problem != "" {
+				return
+			}
+		}
+	}
+	write_words(store)
+	if problem = make_rights(store); problem != "" {
+		return
+	}
+	store.roles = make([]Role, len(app.routes), app.memory)
+	for &r, n in app.routes {
+		if r.stores {
+			store.roles[n] = make_role(store, &r)
+		}
+	}
+	// Every query is read before the first request, as an operation that may do everything. So an app with a
+	// query that SQLite does not take, or that breaks a rule that holds for everybody, does not open.
+	for query in queries_of(app) {
+		st, why := learn(conn, nil, query)
+		sq.finalize(st)
+		store.read[query.key] = true
+		switch {
+		case why == "":
+		case query.wrong == 0:
+			return why if strings.has_prefix(why, name_of(query)) else fmt.aprintf("%s: %s", name_of(query), why)
+		case:
+			query.refused = strings.clone(why, app.memory)
+		}
+	}
+	return ""
+}
+
+// queries_of gives the queries of an app in the order of their names, the right ones first. Then the app always
+// says the same about them.
+@(private = "file")
+queries_of :: proc(app: ^runik.App) -> []^runik.Query {
+	list := make([]^runik.Query, len(app.queries))
+	i := 0
+	for _, query in app.queries {
+		list[i] = query
+		i += 1
+	}
+	slice.sort_by(list, proc(a, b: ^runik.Query) -> bool {
+		return a.wrong < b.wrong if a.wrong != b.wrong else a.name < b.name
+	})
+	return list
+}
+
+name_of :: proc(query: ^runik.Query) -> string {
+	return fmt.tprintf("queries/%s", query.name)
+}
+
+// is_read says whether a turn may ask a query. A store to try things in also learns one that came after it
+// opened, when it is first asked.
+is_read :: proc(store: ^Store, query: ^runik.Query) -> bool {
+	return store.tries || query.key in store.read
+}
+
+// run runs one statement of the framework with values, and says what went wrong.
+run :: proc(conn: ^Conn, text: string, values: ..any) -> (problem: string) {
+	_, problem = rows(conn, text, ..values)
+	return
+}
+
+close :: proc(app: ^runik.App) {
+	store := (^Store)(app.held)
+	if store == nil {
+		return
+	}
+	context.allocator = heap()
+	sync.lock(&store.lock)
+	store.is_over = true
+	sync.cond_signal(&store.arrived)
+	sync.cond_broadcast(&store.slow_came)
+	sync.unlock(&store.lock)
+	if store.writer_thread != nil {
+		thread.destroy(store.writer_thread) // which waits for it to end
+	}
+	for &slow, i in store.slow_threads {
+		if store.threads[i] != nil {
+			thread.destroy(store.threads[i])
+		}
+		close_conn(&slow.conn)
+	}
+	for conn in store.readers {
+		close_conn(conn)
+		free(conn)
+	}
+	if store.tries {
+		sync.guard(&tries_lock)
+		close_conn(&store.writer)
+		remove_files(store.path)
+	} else {
+		close_conn(&store.writer)
+	}
+	if my.serial == store.serial {
+		delete(my.readers)
+		my = {}
+	}
+	delete(store.readers)
+	delete(store.waiting)
+	delete(store.slow)
+	app.held = nil
+}
+
+// ---- the tables
+
+// column_type is what a field of a row is stored as.
+column_type :: proc(type: ^runtime.Type_Info) -> string {
+	#partial switch _ in runtime.type_info_base(runik.plain_type(type)).variant {
+	case ^runtime.Type_Info_Integer, ^runtime.Type_Info_Boolean:
+		return "INTEGER"
+	case ^runtime.Type_Info_Float:
+		return "REAL"
+	}
+	return "TEXT"
+}
+
+// affinity_of is what SQLite makes of the type that a column was declared with, as its rules say.
+@(private = "file")
+affinity_of :: proc(declared: string) -> string {
+	upper := strings.to_upper(declared)
+	switch {
+	case strings.contains(upper, "INT"):
+		return "INTEGER"
+	case strings.contains(upper, "CHAR"), strings.contains(upper, "CLOB"), strings.contains(upper, "TEXT"):
+		return "TEXT"
+	case upper == "", upper == "ANY", strings.contains(upper, "BLOB"):
+		return "BLOB"
+	case strings.contains(upper, "REAL"), strings.contains(upper, "FLOA"), strings.contains(upper, "DOUB"):
+		return "REAL"
+	}
+	return "NUMERIC"
+}
+
+// fits says whether a field can hold every value of a column, which a read needs, and whether the column can
+// hold every value of the field, which a write needs. Whether a value may be null is checked apart. An
+// integer column holds 64 bits, and a value that does not fit a smaller field is refused when it is read.
+@(private = "file")
+fits :: proc(field: ^runtime.Type_Info, declared: string) -> (reads, writes: bool) {
+	type := runik.plain_type(field)
+	affinity := affinity_of(declared)
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_Integer:
+		ok := affinity == "INTEGER"
+		return ok, ok && (t.signed || type.size < 8)
+	case ^runtime.Type_Info_Boolean:
+		ok := affinity == "INTEGER"
+		return ok, ok
+	case ^runtime.Type_Info_Float:
+		return affinity == "REAL" || affinity == "INTEGER" || affinity == "NUMERIC", affinity == "REAL" || affinity == "NUMERIC"
+	}
+	ok := affinity == "TEXT"
+	return ok, ok || affinity == "BLOB"
+}
+
+// fit_table creates a table, or adds the columns that new fields of its row type need. A table can be there
+// before the app, and have columns that the contract does not name: those are left alone. A column fits when
+// data can go the way the contract lets it go: into the field when the table is read, and into the column as
+// well when an operation writes the table. Nothing is changed in a column that is there, and every column that
+// does not fit is named, one line for each.
+@(private = "file")
+fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
+	conn := &store.writer
+	fields := runik.fields_of(table)
+	// name, type, notnull, dflt_value, pk, hidden: a column that is generated is hidden.
+	existing: [][]string
+	existing, problem = rows(conn, `select name, type, "notnull", dflt_value is not null, pk, hidden, (select count(*) from pragma_table_xinfo(?1) where pk > 0) from pragma_table_xinfo(?1)`, table.name)
+	if problem != "" {
+		return
+	}
+	rights: runik.Rights
+	for r in store.app.routes {
+		for grant in r.grants {
+			if grant.table == table {
+				rights += grant.rights
+			}
+		}
+	}
+	written := rights & {.Create, .Update, .Delete} != {}
+	problems := strings.builder_make()
+	wrong :: proc(problems: ^strings.Builder, format: string, args: ..any) {
+		if len(problems.buf) > 0 {
+			strings.write_byte(problems, '\n')
+		}
+		fmt.sbprintf(problems, format, ..args)
+	}
+
+	present := make([]bool, fields.field_count)
+	for column in existing {
+		at := -1
+		for i in 0 ..< int(fields.field_count) {
+			if runik.json_name(fields, i) == column[0] {
+				at = i
+			}
+		}
+		// Only `integer primary key` is the number of the row, which SQLite gives a new row itself.
+		is_rowid := column[4] == "1" && column[6] == "1" && strings.to_upper(column[1]) == "INTEGER"
+		may_be_null := column[2] == "0" && !is_rowid
+		has_default := column[3] == "1" || is_rowid || column[5] != "0"
+		if at < 0 {
+			if written && !may_be_null && !has_default {
+				wrong(&problems, "table %s, column %s: the contract does not name it, it may not be null and has no default, and operations write this table", table.name, column[0])
+			}
+			continue
+		}
+		present[at] = true
+		type := fields.types[at]
+		field := fmt.aprintf("%v.%s", table.type, fields.names[at])
+		kind := column[1] if column[1] != "" else "without a type"
+		is_id := fields.names[at] == "id"
+		reads, writes := fits(type, column[1])
+		switch {
+		case !reads:
+			wrong(&problems, "table %s, column %s: it is %s, and %s is a %s, which cannot hold every value of it", table.name, column[0], kind, field, runik.type_text(type))
+		case written && !writes && !is_id:
+			wrong(&problems, "table %s, column %s: it is %s, and cannot hold every value of %s, a %s, which operations write", table.name, column[0], kind, field, runik.type_text(type))
+		}
+		switch {
+		case is_id && !is_rowid && .Create in rights:
+			wrong(&problems, "table %s, column id: it is no `integer primary key`, so SQLite gives a new row no id, and operations create rows", table.name)
+		case may_be_null && !runik.is_maybe(type):
+			wrong(&problems, "table %s, column %s: it may be null, and %s is a %s: make the field optional", table.name, column[0], field, runik.type_text(type))
+		case written && !may_be_null && runik.is_maybe(type):
+			wrong(&problems, "table %s, column %s: it may not be null, and operations write %s, which may be empty", table.name, column[0], field)
+		}
+	}
+	if len(problems.buf) > 0 {
+		return strings.to_string(problems)
+	}
+
+	b := strings.builder_make()
+	if len(existing) == 0 {
+		fmt.sbprintf(&b, `create table "%s" (`, table.name)
+		for i in 0 ..< fields.field_count {
+			type := fields.types[i]
+			fmt.sbprintf(&b, `%s"%s" %s`, ", " if i > 0 else "", runik.json_name(fields, i), column_type(type))
+			switch {
+			case fields.names[i] == "id":
+				// With autoincrement the id of a row that is gone is not given again.
+				strings.write_string(&b, " primary key autoincrement")
+			case !runik.is_maybe(type):
+				strings.write_string(&b, " not null")
+			}
+		}
+		strings.write_string(&b, ") strict;")
+	} else {
+		has_rows := false
+		for i in 0 ..< fields.field_count {
+			if present[i] {
+				continue
+			}
+			type := fields.types[i]
+			name := runik.json_name(fields, i)
+			fmt.sbprintf(&b, `alter table "%s" add column "%s" %s`, table.name, name, column_type(type))
+			if !runik.is_maybe(type) {
+				if !has_rows {
+					found, _ := rows(conn, fmt.aprintf(`select 1 from "%s" limit 1`, table.name))
+					has_rows = len(found) > 0
+				}
+				if has_rows {
+					return fmt.aprintf("table %s has rows, and they have no value for the new column %s. Make the new field optional, or give the rows a value first", table.name, name)
+				}
+				// SQLite adds a column that may not be null only with a default, also to a table without rows.
+				zero, _ := runtime.mem_alloc(type.size)
+				fmt.sbprintf(&b, " not null default %s", literal(type, raw_data(zero)))
+			}
+			strings.write_byte(&b, ';')
+		}
+	}
+	if problem = script(conn, strings.to_string(b)); problem != "" {
+		return
+	}
+
+	// What the contract says about the fields: rows are found by them, or their value is in one row only.
+	for &index in table.indexes {
+		columns, label, named := strings.builder_make(), strings.builder_make(), strings.builder_make()
+		strings.write_string(&label, table.name)
+		for field, i in index.fields {
+			name := runik.json_name(fields, field)
+			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", name)
+			fmt.sbprintf(&label, "_%s", name)
+			fmt.sbprintf(&named, "%s%s.%s", ", " if i > 0 else "", table.name, name)
+		}
+		if index.unique {
+			store.taken[strings.clone(strings.to_string(named), store.app.memory)] = &index
+		}
+		statement := fmt.aprintf(`create %sindex if not exists "%s_%s" on "%s" (%s)`, "unique " if index.unique else "", strings.to_string(label), "key" if index.unique else "idx", table.name, strings.to_string(columns))
+		if problem = script(conn, statement); problem == "" {
+			continue
+		}
+		if sq.extended_errcode(conn.db) != .CONSTRAINT_UNIQUE {
+			return
+		}
+		twice, _ := rows(conn, fmt.aprintf(`select %s from "%s" group by %s having count(*) > 1 limit 1`, strings.to_string(columns), table.name, strings.to_string(columns)))
+		return fmt.aprintf("two rows of table %s have the same %s, and the contract says that it is unique. Change one of them first: %s is there twice", table.name, strings.to_string(columns), strings.join(twice[0] if len(twice) > 0 else nil, ", "))
+	}
+	return ""
+}
+
+// write_words writes the SQL of the five words once, for each table.
+@(private = "file")
+write_words :: proc(store: ^Store) {
+	context.allocator = store.app.memory
+	app := store.app
+	store.words = make([]Words, len(app.tables))
+	for table, n in app.tables {
+		fields := runik.fields_of(table)
+		columns, others, places, sets := strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make()
+		count := 0
+		for i in 0 ..< fields.field_count {
+			name := runik.json_name(fields, i)
+			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", name)
+			if fields.names[i] == "id" {
+				continue
+			}
+			count += 1
+			fmt.sbprintf(&others, `%s"%s"`, ", " if count > 1 else "", name)
+			fmt.sbprintf(&places, "%s?%d", ", " if count > 1 else "", count)
+			fmt.sbprintf(&sets, `%s"%s" = ?%d`, ", " if count > 1 else "", name, count + 1)
+		}
+		all := strings.to_string(columns)
+		w := &store.words[n]
+		w.read = statement_of(fmt.aprintf(`select %s from "%s" where "id" = ?1`, all, table.name))
+		w.drop = statement_of(fmt.aprintf(`delete from "%s" where "id" = ?1`, table.name))
+		if count > 0 {
+			w.create = statement_of(fmt.aprintf(`insert into "%s" (%s) values (%s)`, table.name, strings.to_string(others), strings.to_string(places)))
+			w.update = statement_of(fmt.aprintf(`update "%s" set %s where "id" = ?1`, table.name, strings.to_string(sets)))
+		} else {
+			w.create = statement_of(fmt.aprintf(`insert into "%s" default values`, table.name))
+			w.update = statement_of(fmt.aprintf(`update "%s" set "id" = "id" where "id" = ?1`, table.name))
+		}
+		w.find = make([]Statement, 3 * (int(fields.field_count) + 1))
+		for field in -1 ..< int(fields.field_count) {
+			for kind in 0 ..< 3 {
+				// `is` finds an empty field as well, where `=` finds nothing.
+				that := fmt.aprintf(` and "%s" is ?3`, runik.json_name(fields, field)) if field >= 0 else ""
+				w.find[(field + 1) * 3 + kind] = statement_of(fmt.aprintf(`select %s from "%s" where "id" %s ?2%s order by "id"%s limit ?1`, all, table.name, "<" if kind == 2 else ">", that, " desc" if kind > 0 else ""))
+			}
+		}
+	}
+}
+
+// ---- a store to try things in
+
+empty :: proc(app: ^runik.App) -> (problem: string) {
+	store := (^Store)(app.held)
+	if !store.tries {
+		return "this is not a store to try things in"
+	}
+	sync.guard(&store.writing)
+	conn := &store.writer
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "begin;")
+	for table in app.tables {
+		fmt.sbprintf(&b, `delete from "%s"; update sqlite_sequence set seq = %d where name = '%s';`, table.name, 1000 * table.number, table.name)
+	}
+	strings.write_string(&b, "commit;")
+	problem = script(conn, strings.to_string(b))
+	clear(&conn.changes) // of the rows that went just now, which no turn changed
+	return
+}
+
+apply :: proc(app: ^runik.App, writes: []runik.Write) -> (problem: string) {
+	store := (^Store)(app.held)
+	if !store.tries {
+		return "this is not a store to try things in"
+	}
+	sync.guard(&store.writing)
+	conn := &store.writer
+	defer clear(&conn.changes)
+	if problem = script(conn, "begin immediate"); problem != "" {
+		return
+	}
+	for write in writes {
+		table := write.table
+		if write.row == nil {
+			problem = run(conn, fmt.tprintf(`delete from "%s" where "id" = ?1`, table.name), i64(write.id))
+		} else {
+			fields := runik.fields_of(table)
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, `insert or replace into "%s" (`, table.name)
+			for i in 0 ..< fields.field_count {
+				fmt.sbprintf(&b, `%s"%s"`, ", " if i > 0 else "", runik.json_name(fields, i))
+			}
+			strings.write_string(&b, ") values (")
+			values := make([]any, fields.field_count, context.temp_allocator)
+			for i in 0 ..< fields.field_count {
+				fmt.sbprintf(&b, "%s?%d", ", " if i > 0 else "", i + 1)
+				values[i] = any{rawptr(uintptr(write.row) + fields.offsets[i]), fields.types[i].id}
+			}
+			strings.write_byte(&b, ')')
+			problem = run(conn, strings.to_string(b), ..values)
+		}
+		if problem == "" {
+			// The next id is past every id that was ever written, also of a row that is gone again.
+			problem = run(conn, "update sqlite_sequence set seq = ?2 where name = ?1 and seq < ?2", table.name, i64(write.id))
+		}
+		if problem != "" {
+			script(conn, "rollback")
+			return
+		}
+	}
+	return script(conn, "commit")
+}
+
+changed :: proc(t: ^runik.Turn) -> []runik.Write {
+	h := (^Held)(t.held)
+	if h.conn == nil || !h.writes {
+		return nil
+	}
+	app := t.app
+	writes := make([]runik.Write, len(h.changes))
+	for change, i in h.changes {
+		table := app.tables[change.table]
+		writes[i] = {
+			table = table,
+			id    = runik.Id(change.id),
+		}
+		q := runik.Ask {
+			verb  = .Read,
+			table = table,
+			id    = runik.Id(change.id),
+			row   = type_info_of(table.type),
+		}
+		step := ask_conn(h.conn, nil, 0, &q)
+		fmt.assertf(step == .Done, "a row that changed cannot be read: %s", q.problem)
+		if len(q.rows) > 0 {
+			writes[i].row = q.rows[0]
+		}
+	}
+	return writes
+}

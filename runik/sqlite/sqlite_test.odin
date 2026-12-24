@@ -1,0 +1,863 @@
+package sqlite
+
+// The suite of every adapter, on SQLite, and what only this one has: a file that two programs share, one
+// thread that writes for all, questions that take long, tables that were there before the app, and what is
+// left in the folder for temporary files. A test makes its files there, and removes them.
+
+import runik ".."
+import "../suite"
+import sq "c"
+import "core:c"
+import "core:fmt"
+import "core:nbio"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+
+@(test)
+the_words :: proc(t: ^testing.T) {
+	suite.words(t, "")
+}
+
+@(test)
+the_failures :: proc(t: ^testing.T) {
+	suite.failures(t, "")
+}
+
+@(test)
+unique_values :: proc(t: ^testing.T) {
+	suite.unique(t, "")
+}
+
+@(test)
+a_record :: proc(t: ^testing.T) {
+	suite.record(t, "")
+}
+
+@(test)
+sql_of_sqlite :: proc(t: ^testing.T) {
+	suite.queries(t, "",
+		#load("suite/echo.sql", string),
+		#load("suite/kind.sql", string),
+		#load("suite/one.sql", string),
+		#load("suite/grow.sql", string),
+		#load("suite/put_tag.sql", string),
+		#load("suite/ids.sql", string),
+		#load("suite/notes.sql", string),
+		#load("suite/peek.sql", string),
+		#load("suite/spoil.sql", string),
+		#load("suite/broken.sql", string),
+	)
+}
+
+@(test)
+many_at_once :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("many")
+	defer remove_files(path)
+	suite.many_at_once(t, path)
+}
+
+// file_for is the path of a file of SQLite that nobody has, for one test.
+@(private = "file")
+file_for :: proc(name: string) -> string {
+	path := fmt.aprintf("%s/runik_test_%d_%s.db", temporary_folder(), os.get_pid(), name)
+	remove_files(path)
+	return path
+}
+
+// look asks a file with a connection of its own, as anybody can who looks with SQL, and gives the rows as
+// text: the values of a row with spaces between them, and the rows with commas.
+@(private = "file")
+look :: proc(t: ^testing.T, path, text: string, loc := #caller_location) -> string {
+	db: ^sq.DB
+	defer sq.close_v2(db)
+	if !testing.expect_value(t, sq.open_v2(strings.clone_to_cstring(path), &db, {.READWRITE, .CREATE}, nil), sq.Result.OK, loc) {
+		return ""
+	}
+	sq.busy_timeout(db, 5000)
+	b := strings.builder_make()
+	rest := text
+	for len(strings.trim_space(rest)) > 0 {
+		st, after, result := sq.prepare(db, rest)
+		if !testing.expectf(t, result == .OK, "%s: %s", rest, sq.message(db), loc = loc) {
+			return ""
+		}
+		rest = after
+		if st == nil {
+			break
+		}
+		clear(&b.buf)
+		for row := 0; sq.step(st) == .ROW; row += 1 {
+			strings.write_string(&b, ", " if row > 0 else "")
+			for i in 0 ..< int(sq.column_count(st)) {
+				fmt.sbprintf(&b, "%s%s", " " if i > 0 else "", sq.column_string(st, i))
+			}
+		}
+		sq.finalize(st)
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+opens :: proc(path: string, contract: proc(app: ^runik.App)) -> (problem: string) {
+	app: runik.App
+	problem = runik.open(&app, contract, path)
+	runik.close(&app)
+	return
+}
+
+// The rows are in the tables of the contract, as anybody sees them who looks with SQL, and they are there
+// when the app opens again. Ids that were given are not given again.
+@(test)
+the_rows_stay :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("stay")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+
+	first: runik.App
+	testing.expect_value(t, runik.open(&first, suite.contract, path), "")
+	suite.ask(&first, "POST /things", suite.Thing{name = "สมชาย O'Neil \\ \"x\"", parts = {{"ไข่\tไก่", 2}}, kind = .fancy, made = 1_798_016_400_123_456, note = "", order = "1"})
+	suite.ask(&first, "POST /things", suite.Thing{name = "b"})
+	suite.ask(&first, "DELETE /things/:id", suite.By_Id{2})
+	state := suite.all(&first)
+	runik.close(&first)
+
+	testing.expect_value(t, look(t, path, `select name, parts ->> '$[0].count', kind, made, note = '', "sortOrder" from things`), `สมชาย O'Neil \ "x" 2 fancy 1798016400123456 1 1`)
+	second: runik.App
+	testing.expect_value(t, runik.open(&second, suite.contract, path), "")
+	testing.expect_value(t, suite.all(&second), state)
+	testing.expect_value(t, suite.ids(suite.ask(&second, "POST /things", suite.Thing{name = "c"})), "200 3")
+	runik.close(&second)
+}
+
+// A table that somebody else made is used as it is: its own ids, a column that the contract does not name,
+// and rows that are not strict about their types.
+@(test)
+tables_of_somebody_else :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("else")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	Note_Id :: distinct runik.Id
+	Note :: struct {
+		id:    Note_Id,
+		title: string,
+		body:  string,
+	}
+	Caps :: struct {
+		now:   runik.Time,
+		notes: runik.Cap(Note, Note_Id, {.Read, .Create}, runik.No_Failure),
+	}
+	create_note :: proc(caps: ^Caps, input: Note) -> Note {
+		return runik.create(&caps.notes, input)
+	}
+	contract :: proc(app: ^runik.App) {
+		runik.table(app, "notes", Note)
+		runik.route(app, "POST /notes", type_of(create_note), create_note)
+	}
+	look(t, path, `create table notes (id integer primary key, title varchar(20) not null, body text not null, seen integer);
+		insert into notes values (1, 'milk', '', null), (7, 'eggs', '', 1)`)
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, contract, path), "")
+	made := suite.ask(&app, "POST /notes", Note{title = "tea"})
+	testing.expect_value(t, made.response, `{"id":8,"title":"tea","body":""}`)
+	runik.close(&app)
+	testing.expect_value(t, look(t, path, "select group_concat(id || ' ' || title || ' ' || coalesce(seen, '-'), ', ') from (select * from notes order by id)"), "1 milk -, 7 eggs 1, 8 tea -")
+
+	// A title is unique from now on, and two rows have the same one.
+	doubled :: proc(app: ^runik.App) {
+		contract(app)
+		runik.unique(app, Note, "title")
+	}
+	look(t, path, "insert into notes values (9, 'tea', '', null)")
+	testing.expect_value(t, opens(path, doubled), `two rows of table notes have the same "title", and the contract says that it is unique. Change one of them first: tea is there twice`)
+
+	// A column that operations would have to fill, and cannot.
+	look(t, path, "alter table notes add column due integer not null default 0; create table other (id bigint primary key, title text not null, body text not null, at integer not null)")
+	other :: proc(app: ^runik.App) {
+		runik.table(app, "other", Note)
+		runik.route(app, "POST /notes", type_of(create_note), create_note)
+	}
+	testing.expect_value(t, opens(path, other), "table other, column id: it is no `integer primary key`, so SQLite gives a new row no id, and operations create rows\ntable other, column at: the contract does not name it, it may not be null and has no default, and operations write this table")
+}
+
+// A new field that may be empty becomes a column, and so does one that may not, while the table has no rows.
+// What could lose data is left for a human, who reads why.
+@(test)
+the_tables_follow_the_contract :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("follow")
+	defer remove_files(path)
+	things :: proc($Thing: typeid) -> proc(app: ^runik.App) {
+		return proc(app: ^runik.App) {
+			runik.table(app, "thing", Thing)
+		}
+	}
+	{
+		Thing :: struct {
+			id:   runik.Id,
+			name: string,
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "")
+	}
+	{
+		Thing :: struct {
+			id:    runik.Id,
+			name:  string,
+			count: i32,
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "")
+		look(t, path, `insert into thing values (7, 'old', 1)`)
+	}
+	{
+		Thing :: struct {
+			id:    runik.Id,
+			name:  string,
+			count: i32,
+			tags:  Maybe([]string),
+			at:    Maybe(runik.Time),
+			kind:  Maybe(suite.Kind),
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "")
+		testing.expect_value(t, look(t, path, "select group_concat(name || ' ' || type || ' ' || \"notnull\", ', ') from pragma_table_info('thing')"), "id INTEGER 0, name TEXT 1, count INTEGER 1, tags TEXT 0, at INTEGER 0, kind TEXT 0")
+	}
+	{
+		Thing :: struct {
+			id:    runik.Id,
+			name:  Maybe(int),
+			count: f64,
+			tags:  Maybe([]string),
+			at:    Maybe(runik.Time),
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "table thing, column name: it is TEXT, and Thing.name is a Maybe(int), which cannot hold every value of it")
+	}
+	{
+		Thing :: struct {
+			id:    runik.Id,
+			name:  string,
+			count: i32,
+			tags:  []string,
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "table thing, column tags: it may be null, and Thing.tags is a []string: make the field optional")
+	}
+	{
+		Thing :: struct {
+			id:    runik.Id,
+			name:  string,
+			count: i32,
+			size:  i32,
+		}
+		testing.expect_value(t, opens(path, things(Thing)), "table thing has rows, and they have no value for the new column size. Make the new field optional, or give the rows a value first")
+	}
+	testing.expect_value(t, look(t, path, "select group_concat(id || ' ' || name || ' ' || count, ', ') from thing"), "7 old 1")
+}
+
+// An app opens only on a file of SQLite, and says what to do when it is not one.
+@(test)
+what_does_not_open :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	testing.expect_value(t, opens("", suite.contract), "this app keeps its rows in a file of SQLite: set DATABASE_URL to its path, such as notes.db")
+	testing.expect_value(t, opens("postgres://me@127.0.0.1/notes", suite.contract), "this app keeps its rows in a file of SQLite: set DATABASE_URL to its path, such as notes.db")
+	path := file_for("text")
+	defer remove_files(path)
+	_ = os.write_entire_file(path, transmute([]byte)string("a note, and no database at all, as somebody may give by mistake"))
+	testing.expect_value(t, opens(path, suite.contract), fmt.tprintf("%s cannot be opened: file is not a database", path))
+	missing := fmt.tprintf("%s/runik_test_%d_none/notes.db", temporary_folder(), os.get_pid())
+	testing.expect_value(t, opens(missing, suite.contract), fmt.tprintf("%s cannot be opened: unable to open database file", missing))
+}
+
+// SQL that SQLite does not take keeps the app from opening, and says where it is. A query that was made wrong
+// on purpose does not: it says why, and a turn that asks it fails with that.
+@(test)
+sql_that_sqlite_refuses :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("refused")
+	defer remove_files(path)
+	WRONG :: "-- A column that is not there.\nselect id,\n  missing\nfrom rows"
+	testing.expect_value(t, opens(path, proc(app: ^runik.App) {
+		rows_contract(app)
+		runik.queries(app, {{name = "wrong.sql", data = transmute([]byte)string(WRONG)}})
+	}), "queries/wrong.sql:3: no such column: missing")
+
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		rows_contract(app)
+		// As caught.odin makes a query wrong: the text of slow.sql with a mistake in it.
+		query := new(runik.Query, app.memory)
+		query^ = {key = hash_of(WRONG), name = "slow.sql", text = WRONG, wrong = 1}
+		app.queries[query.key] = query
+	}, path), "")
+	defer runik.close(&app)
+	wrong := app.queries[hash_of(WRONG)]
+	testing.expect_value(t, wrong.refused, "queries/slow.sql:3: no such column: missing")
+	turn: runik.Turn
+	testing.expect_value(t, by_hand(&app, &turn, route_of(&app, "GET /slow")), runik.Step.Done)
+	asked := asks_by_hand(&turn, {verb = .Query, query = wrong, row = type_info_of(i64)})
+	testing.expect(t, turn.has_step && turn.step == .Refused && asked.problem == wrong.refused, asked.problem)
+	testing.expect_value(t, finish(&turn, false), runik.Step.Done)
+}
+
+// A store to try things in is a file in the folder for temporary files while it is open, and nothing of it
+// is left after close. One that a program left which did not get to close goes away when the next opens.
+@(test)
+what_is_left_behind :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir := temporary_folder()
+	// A program that is gone, found by its number, and one that is there: the first of all programs.
+	gone := 0
+	for pid := 99_999; pid > 50_000; pid -= 1 {
+		if !process_is_there(pid) {
+			gone = pid
+			break
+		}
+	}
+	testing.expect(t, gone != 0, "every number of a program is in use")
+	left := fmt.tprintf("%s/%s%d_3.db", dir, TRY, gone)
+	living := fmt.tprintf("%s/%s1_3.db", dir, TRY)
+	for name in ([]string{left, fmt.tprintf("%s-wal", left), living}) {
+		_ = os.write_entire_file(name, transmute([]byte)string("x"))
+	}
+	defer os.remove(living)
+
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		tries = true,
+	}
+	testing.expect_value(t, runik.open(&app, suite.contract, ""), "")
+	path := (^Store)(app.held).path
+	testing.expect(t, strings.has_prefix(path, dir), path)
+	// The file, its log, and what the log is found by.
+	parts := [?]string{path, fmt.tprintf("%s-wal", path), fmt.tprintf("%s-shm", path)}
+	testing.expect_value(t, suite.ask(&app, "POST /things", suite.Thing{name = "a"}).status, 200)
+	for part in parts {
+		testing.expect(t, os.exists(part), part)
+	}
+	runik.close(&app)
+	for part in parts {
+		testing.expect(t, !os.exists(part), part)
+	}
+	// A folder that others change meanwhile may not show every file when it is read, and other tests make
+	// files there all the time. So the next stores that open get their chance too.
+	for _ in 0 ..< 5 {
+		if !os.exists(left) && !os.exists(fmt.tprintf("%s-wal", left)) {
+			break
+		}
+		again := runik.App {
+			tries = true,
+		}
+		testing.expect_value(t, runik.open(&again, suite.contract, ""), "")
+		runik.close(&again)
+	}
+	testing.expect(t, !os.exists(left) && !os.exists(fmt.tprintf("%s-wal", left)), "the store of a program that is gone is still there")
+	testing.expect(t, os.exists(living), "the store of a program that is there went away")
+}
+
+// ---- turns next to each other
+
+@(private = "file")
+Row_Id :: distinct runik.Id
+@(private = "file")
+Row :: struct {
+	id:   Row_Id,
+	name: string,
+}
+@(private = "file")
+Writes :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Create}, runik.No_Failure),
+}
+@(private = "file")
+Reads :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Read}, runik.No_Failure),
+}
+@(private = "file")
+Look_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Read}, runik.No_Failure),
+	sql:  runik.Sql({.Read}, runik.No_Failure),
+}
+@(private = "file")
+Change_Caps :: struct {
+	now:  runik.Time,
+	rows: runik.Cap(Row, Row_Id, {.Read, .Update}, runik.No_Failure),
+	sql:  runik.Sql({.Read, .Update}, runik.No_Failure),
+}
+
+@(private = "file")
+Meeting :: struct {
+	app:              runik.App,
+	half_way, seen:   sync.Sema,
+	written, in_time: bool,
+}
+@(private = "file")
+meeting: Meeting
+
+// add_pair stops after its first row until somebody has looked.
+@(private = "file")
+add_pair :: proc(caps: ^Writes) {
+	runik.create(&caps.rows, Row{name = "left"})
+	sync.post(&meeting.half_way)
+	meeting.in_time = sync.wait_with_timeout(&meeting.seen, 5 * time.Second)
+	runik.create(&caps.rows, Row{name = "right"})
+}
+
+@(private = "file")
+add_row :: proc(caps: ^Writes) {
+	runik.create(&caps.rows, Row{name = "one"})
+}
+
+@(private = "file")
+list_rows :: proc(caps: ^Reads) -> []Row {
+	return runik.find(&caps.rows)
+}
+
+// Counts for longer than a question may on the thread that serves, and gives the same every time.
+@(private = "file")
+SLOW :: "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) select count(*) from n"
+// Changes the rows after it counted for longer than a change may take.
+@(private = "file")
+SLOW_CHANGE :: "update rows set name = name || '!' where id > (with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000000) select count(*) from n)"
+// What 'now' is depends on when somebody asks.
+@(private = "file")
+DAYS :: "select date(name) from rows order by id"
+
+@(private = "file")
+rows_contract :: proc(app: ^runik.App) {
+	slow :: proc(caps: ^Look_Caps) -> []i64 {
+		return runik.query(&caps.sql, SLOW, i64)
+	}
+	slow_change :: proc(caps: ^Change_Caps) -> i64 {
+		return i64(runik.execute(&caps.sql, SLOW_CHANGE))
+	}
+	days :: proc(caps: ^Look_Caps) -> []string {
+		return runik.query(&caps.sql, DAYS, string)
+	}
+	runik.table(app, "rows", Row)
+	runik.route(app, "POST /pair", type_of(add_pair), add_pair)
+	runik.route(app, "GET /rows", type_of(list_rows), list_rows)
+	runik.route(app, "POST /row", type_of(add_row), add_row)
+	runik.route(app, "GET /slow", type_of(slow), slow)
+	runik.route(app, "POST /slow", type_of(slow_change), slow_change)
+	runik.route(app, "GET /days", type_of(days), days)
+	runik.queries(app, {
+		{name = "slow.sql", data = transmute([]byte)string(SLOW)},
+		{name = "slow_change.sql", data = transmute([]byte)string(SLOW_CHANGE)},
+		{name = "days.sql", data = transmute([]byte)string(DAYS)},
+	})
+}
+
+@(private = "file")
+route_of :: proc(app: ^runik.App, pattern: string) -> int {
+	for r, i in app.routes {
+		if r.pattern == pattern {
+			return i
+		}
+	}
+	panic(pattern)
+}
+
+// A turn that is still writing keeps nobody waiting who reads, and nobody sees half of it.
+@(test)
+a_turn_is_seen_when_it_is_over :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("seen")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	meeting = {}
+	testing.expect_value(t, runik.open(&meeting.app, rows_contract, path), "")
+	writer := thread.create_and_start(proc() {
+		nbio.ensure_thread_event_loop()
+		meeting.written = suite.ask(&meeting.app, "POST /pair").status == 204
+		free_all(context.temp_allocator)
+	})
+	testing.expect(t, sync.wait_with_timeout(&meeting.half_way, 10 * time.Second))
+	testing.expect_value(t, suite.show(suite.ask(&meeting.app, "GET /rows")), "200 []")
+	sync.post(&meeting.seen)
+	thread.join(writer)
+	thread.destroy(writer)
+	testing.expect(t, meeting.written && meeting.in_time)
+	testing.expect_value(t, suite.show(suite.ask(&meeting.app, "GET /rows")), `200 [{"id":1,"name":"left"},{"id":2,"name":"right"}]`)
+	runik.close(&meeting.app)
+}
+
+// read_twice reads the rows, waits until somebody has added one, and reads them again.
+@(private = "file")
+moment: Meeting
+
+@(private = "file")
+read_twice :: proc(caps: ^Reads) -> [][]Row {
+	views := make([][]Row, 2)
+	views[0] = runik.find(&caps.rows)
+	sync.post(&moment.half_way)
+	moment.in_time = sync.wait_with_timeout(&moment.seen, 5 * time.Second)
+	views[1] = runik.find(&caps.rows)
+	return views
+}
+
+// Every question of a turn that reads sees the same moment, also when a change is saved between two of them.
+@(test)
+a_turn_reads_one_moment :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("moment")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	moment = {}
+	testing.expect_value(t, runik.open(&moment.app, proc(app: ^runik.App) {
+		rows_contract(app)
+		runik.route(app, "GET /twice", type_of(read_twice), read_twice)
+	}, path), "")
+	testing.expect_value(t, suite.ask(&moment.app, "POST /row").status, 204)
+	reader := thread.create_and_start(proc() {
+		nbio.ensure_thread_event_loop()
+		answer := suite.ask(&moment.app, "GET /twice")
+		moment.written = answer.response == `[[{"id":1,"name":"one"}],[{"id":1,"name":"one"}]]`
+		free_all(context.temp_allocator)
+	})
+	testing.expect(t, sync.wait_with_timeout(&moment.half_way, 10 * time.Second))
+	testing.expect_value(t, suite.ask(&moment.app, "POST /row").status, 204)
+	sync.post(&moment.seen)
+	thread.join(reader)
+	thread.destroy(reader)
+	testing.expect(t, moment.written && moment.in_time, "the second question saw another moment than the first")
+	testing.expect_value(t, suite.ids(suite.ask(&moment.app, "GET /rows")), "200 1 2")
+	runik.close(&moment.app)
+}
+
+// An app that only reads a table that is not its own leaves it as it is.
+@(test)
+an_app_that_only_reads :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("reads")
+	defer remove_files(path)
+	SCHEMA :: "select group_concat(type || ' ' || name || ' ' || coalesce(sql, '-'), ', ') from sqlite_schema"
+	look(t, path, "create table rows (id integer primary key, name text not null, seen integer); insert into rows values (3, 'there before', null)")
+	before := look(t, path, SCHEMA)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /rows", type_of(list_rows), list_rows)
+	}, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /rows")), `200 [{"id":3,"name":"there before"}]`)
+	testing.expect_value(t, look(t, path, SCHEMA), before)
+}
+
+// by_hand begins a turn as if its handler ran in the sandbox: nothing waits for an answer, so one thread can
+// have many of them. When a step has to wait, its answer is left in turn.step.
+@(private = "file")
+by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int) -> runik.Step {
+	turn^ = {
+		app    = app,
+		route  = &app.routes[route],
+		now    = 1,
+		memory = context.allocator,
+		thread = sync.current_thread_id(),
+		home   = nbio.current_thread_event_loop(),
+		begun  = true,
+		phase  = .Asks,
+		blocks = true,
+	}
+	return begin(turn)
+}
+
+@(private = "file")
+asks_by_hand :: proc(turn: ^runik.Turn, q: runik.Ask) -> ^runik.Ask {
+	turn.has_step = false
+	asked := new_clone(q)
+	if step := ask(turn, asked); step != .Waits {
+		turn.step, turn.has_step = step, true
+	}
+	return asked
+}
+
+// tick_until lets the event loop go on until something is true, for at most 10 seconds.
+@(private = "file")
+tick_until :: proc(is_true: ^bool) -> bool {
+	for start := time.tick_now(); !is_true^ && time.tick_since(start) < 10 * time.Second; {
+		nbio.tick(10 * time.Millisecond)
+	}
+	return is_true^
+}
+
+// A question that needs more than its budget on the thread that serves starts again on a thread for slow
+// questions. Meanwhile the thread that brought it answers others at once.
+@(test)
+a_slow_question_holds_up_nobody :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("slow")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+
+	slow: runik.Turn
+	testing.expect_value(t, by_hand(&app, &slow, route_of(&app, "GET /slow")), runik.Step.Done)
+	q := runik.Ask{verb = .Query, query = app.queries[hash_of(SLOW)], row = type_info_of(i64)}
+	asks_by_hand(&slow, q)
+	testing.expect(t, slow.has_step && slow.step == .Again, "the question did not stop at its budget")
+	// It starts again from nothing, and waits for a thread of its own.
+	slow.has_step = false
+	testing.expect_value(t, begin(&slow), runik.Step.Waits)
+	testing.expect(t, tick_until(&slow.has_step))
+	testing.expect_value(t, slow.step, runik.Step.Done)
+	answer := asks_by_hand(&slow, q)
+	testing.expect(t, !slow.has_step, "the slow question was answered on the thread that serves")
+
+	quick: runik.Turn
+	started := time.tick_now()
+	testing.expect_value(t, by_hand(&app, &quick, route_of(&app, "GET /rows")), runik.Step.Done)
+	rows := asks_by_hand(&quick, {verb = .Find, row = type_info_of(Row), table = app.tables[0], field = runik.EVERY_ROW, limit = 10})
+	testing.expect(t, quick.has_step && quick.step == .Done)
+	testing.expect_value(t, len(rows.rows), 1)
+	testing.expect_value(t, finish(&quick, true), runik.Step.Done)
+	took := time.tick_since(started)
+	testing.expect(t, took < 100 * time.Millisecond, fmt.tprint("a quick question waited", took))
+
+	testing.expect(t, tick_until(&slow.has_step))
+	testing.expect_value(t, slow.step, runik.Step.Done)
+	testing.expect(t, len(answer.rows) == 1 && (^i64)(answer.rows[0])^ == 1_000_000)
+	testing.expect_value(t, finish(&slow, true), runik.Step.Done)
+	// A handler in this program gets the same, and the thread for slow questions is free again.
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /slow")), "200 [1000000]")
+}
+
+@(private = "file")
+hash_of :: proc(text: string) -> u64 {
+	return statement_of(text).key
+}
+
+// A change that takes longer than a change may is stopped, and fails. The turns that changed rows meanwhile
+// lose nothing: each that heard 204 is saved, and each starts again that shared a transaction with it.
+@(test)
+a_slow_change_is_stopped :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("slow_change")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	Shared :: struct {
+		app:      runik.App,
+		stop:     bool,
+		saved:    int,
+		other:    int,
+	}
+	@(static) shared: Shared
+	shared = {}
+	testing.expect_value(t, runik.open(&shared.app, rows_contract, path), "")
+	defer runik.close(&shared.app)
+	workers: [4]^thread.Thread
+	for &worker in workers {
+		worker = thread.create_and_start(proc() {
+			nbio.ensure_thread_event_loop()
+			for !sync.atomic_load(&shared.stop) {
+				status := suite.ask(&shared.app, "POST /row").status
+				sync.atomic_add(&shared.saved if status == 204 else &shared.other, 1)
+				free_all(context.temp_allocator)
+			}
+		})
+	}
+	started := time.tick_now()
+	slow := suite.ask(&shared.app, "POST /slow")
+	took := time.tick_since(started)
+	// The others go on after it.
+	after := sync.atomic_load(&shared.saved)
+	for waited := time.tick_now(); sync.atomic_load(&shared.saved) < after + 5 && time.tick_since(waited) < 5 * time.Second; {
+		time.sleep(time.Millisecond)
+	}
+	went_on := sync.atomic_load(&shared.saved) - after
+	sync.atomic_store(&shared.stop, true)
+	for worker in workers {
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+	testing.expect_value(t, slow.status, 500)
+	testing.expect(t, strings.contains(slow.fault, "queries/slow_change.sql: it took longer than 1s, and every other change waits for it"), slow.fault)
+	testing.expect(t, took < 3 * time.Second, fmt.tprint("the change was stopped after", took))
+	testing.expect_value(t, shared.other, 0)
+	testing.expect(t, went_on >= 5, fmt.tprint("only", went_on, "rows were added after the change was stopped"))
+	testing.expect_value(t, look(t, path, "select count(*), count(*) filter (where name like '%!') from rows"), fmt.tprintf("%d 0", shared.saved))
+}
+
+// Many clients ask for the same unique value at the same moment, from two programs on one file. One gets it,
+// every other hears that it is taken, and each program sees what the other saved.
+@(test)
+two_programs_on_one_file :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("two")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	Shared :: struct {
+		apps:     [2]runik.App,
+		started:  sync.Barrier,
+		lock:     sync.Mutex,
+		statuses: [dynamic]int,
+	}
+	@(static) shared: Shared
+	shared = {}
+	shared.statuses = make([dynamic]int)
+	CLIENTS :: 16
+	for &app in shared.apps {
+		testing.expect_value(t, runik.open(&app, suite.contract, path), "")
+	}
+	sync.barrier_init(&shared.started, CLIENTS)
+	clients: [CLIENTS]^thread.Thread
+	for &client, i in clients {
+		client = thread.create_and_start_with_poly_data(i, proc(i: int) {
+			nbio.ensure_thread_event_loop()
+			app := &shared.apps[i % 2]
+			sync.barrier_wait(&shared.started)
+			status := suite.ask(app, "POST /tags", suite.Tag{name = "hot", thing = suite.Thing_Id(i)}).status
+			for j in 0 ..< 10 {
+				suite.ask(app, "POST /things", suite.Thing{name = fmt.tprintf("%d %d", i, j)})
+			}
+			sync.guard(&shared.lock)
+			append(&shared.statuses, status)
+			free_all(context.temp_allocator)
+		})
+	}
+	for client in clients {
+		thread.join(client)
+		thread.destroy(client)
+	}
+	taken := 0
+	for status in shared.statuses {
+		taken += int(status == 409)
+	}
+	testing.expect_value(t, len(shared.statuses), CLIENTS)
+	testing.expect_value(t, taken, CLIENTS - 1)
+	for &app in shared.apps {
+		testing.expect_value(t, strings.count(suite.ask(&app, "POST /things/find", suite.Find{limit = 1000}).response, `{"id":`), CLIENTS * 10)
+	}
+	for &app in shared.apps {
+		runik.close(&app)
+	}
+	testing.expect_value(t, look(t, path, "select count(*), count(distinct id) from tags"), "1 1")
+	testing.expect_value(t, look(t, path, "select count(distinct id), max(id) from things"), fmt.tprintf("%d %d", CLIENTS * 10, CLIENTS * 10))
+}
+
+// When the file cannot take the change, the client hears 503 and nothing of the turn is saved. Then the next
+// one is saved again.
+@(test)
+a_file_that_is_full :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("full")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, suite.contract, path), "")
+	defer runik.close(&app)
+	store := (^Store)(app.held)
+	testing.expect_value(t, suite.ask(&app, "POST /things", suite.Thing{name = "a"}).status, 200)
+	full :: proc(store: ^Store, pages: string) {
+		sync.guard(&store.writing)
+		script(&store.writer, fmt.tprintf("pragma max_page_count = %s", pages))
+	}
+	full(store, look(t, path, "pragma page_count"))
+	big := suite.ask(&app, "POST /things", suite.Thing{name = strings.repeat("x", 100_000)})
+	testing.expect_value(t, suite.show(big), `503 {"error":"unavailable","message":"the database did not answer"}`)
+	full(store, "1000000")
+	testing.expect_value(t, suite.ids(suite.ask(&app, "POST /things", suite.Thing{name = "b"})), "200 2")
+	testing.expect_value(t, suite.all(&app), "200 1 2")
+}
+
+// Another program holds the file for longer than the app waits. A change hears 503, reading goes on, and once
+// the file is free again, changes are saved again.
+@(test)
+a_file_that_is_held :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("held")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 200 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	other: ^sq.DB
+	testing.expect_value(t, sq.open_v2(strings.clone_to_cstring(path), &other, {.READWRITE}, nil), sq.Result.OK)
+	defer sq.close_v2(other)
+	testing.expect_value(t, sq.exec(other, "begin immediate", nil, nil, nil), sq.Result.OK)
+	testing.expect_value(t, suite.show(suite.ask(&app, "POST /row")), `503 {"error":"unavailable","message":"the database cannot be reached"}`)
+	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 1")
+	testing.expect_value(t, sq.exec(other, "commit", nil, nil, nil), sq.Result.OK)
+	testing.expect_value(t, suite.ask(&app, "POST /row").status, 204)
+	testing.expect_value(t, suite.ids(suite.ask(&app, "GET /rows")), "200 1 2")
+}
+
+// A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.
+@(test)
+the_clock :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("clock")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, rows_contract, path), "")
+	defer runik.close(&app)
+	look(t, path, "insert into rows (name) values ('2026-12-24 10:00:00')")
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /days")), `200 ["2026-12-24"]`)
+	look(t, path, "insert into rows (name) values ('now')")
+	days := suite.ask(&app, "GET /days")
+	testing.expect_value(t, days.status, 500)
+	testing.expect(t, strings.contains(days.fault, "queries/days.sql: it asks the clock"), days.fault)
+}
+
+// Without a language text has the order of its bytes. A query can ask for Thai.
+@(test)
+the_order_of_text :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("order")
+	defer remove_files(path)
+	BYTES :: "select name from rows order by name"
+	THAI :: "select name from rows order by name collate th, id"
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		by_bytes :: proc(caps: ^Look_Caps) -> []string {
+			return runik.query(&caps.sql, BYTES, string)
+		}
+		in_thai :: proc(caps: ^Look_Caps) -> []string {
+			return runik.query(&caps.sql, THAI, string)
+		}
+		runik.table(app, "rows", Row)
+		runik.route(app, "GET /bytes", type_of(by_bytes), by_bytes)
+		runik.route(app, "GET /thai", type_of(in_thai), in_thai)
+		runik.queries(app, {{name = "bytes.sql", data = transmute([]byte)string(BYTES)}, {name = "thai.sql", data = transmute([]byte)string(THAI)}})
+	}, path), "")
+	defer runik.close(&app)
+	look(t, path, "insert into rows (name) values ('แมว'), ('ขา'), ('เก้า'), ('ฮา'), ('กา'), ('เกา'), ('ก้า')")
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /bytes")), `200 ["กา","ก้า","ขา","ฮา","เกา","เก้า","แมว"]`)
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /thai")), `200 ["กา","ก้า","เกา","เก้า","ขา","แมว","ฮา"]`)
+}
+
+// collate th puts the Thai words of a list where ICU puts them, with a few exceptions that are known.
+@(test)
+thai_words :: proc(t: ^testing.T) {
+	pairs := [?][2]string {
+		{"กา", "ก่า"}, // a tone mark counts after the letters
+		{"ก่า", "กาก"},
+		{"กาง", "เกา"}, // เ is said after ก
+		{"เก", "เก่"},
+		{"ไก่", "ไข่"},
+		{"แกะ", "โกะ"},
+		{"ๆ", "ฯ"},
+		{"a", "b"},
+		{"กา", "กาก"},
+	}
+	for pair in pairs {
+		testing.expectf(t, th_compare(nil, c.int(len(pair[0])), raw_data(pair[0]), c.int(len(pair[1])), raw_data(pair[1])) < 0, "%s is not before %s", pair[0], pair[1])
+		testing.expectf(t, th_compare(nil, c.int(len(pair[1])), raw_data(pair[1]), c.int(len(pair[0])), raw_data(pair[0])) > 0, "%s is not after %s", pair[1], pair[0])
+	}
+	same := "ไก่"
+	testing.expect_value(t, th_compare(nil, c.int(len(same)), raw_data(same), c.int(len(same)), raw_data(same)), 0)
+}

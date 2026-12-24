@@ -11,6 +11,7 @@ commit=0cb00f88951f916d16aa08739f4550b7a975e555
 # Every twelfth version of wasmtime gets security fixes for two years, the others for two months.
 # So stay on 48 until 60, and move to a new 48.0.x when there is one.
 wasmtime=48.0.12
+sqlite=3550000 # 3.55.0
 
 if [ -z "${LLVM_CONFIG:-}" ]; then
 	if command -v brew >/dev/null; then
@@ -63,6 +64,40 @@ if [ "$(cat .odin/wasmtime/version 2>/dev/null)" != "$wasmtime" ]; then
 	tar -xf "$archive" -C .odin/wasmtime --strip-components 1
 	rm "$archive"
 	echo "$wasmtime" >.odin/wasmtime/version
+fi
+
+# SQLite is one C file. An app that keeps its rows in SQLite has all of it inside its program, so every machine
+# has the same one, built the same way. What each option is for:
+#
+#   DQS=0, TRUSTED_SCHEMA=0, OMIT_LOAD_EXTENSION, API_ARMOR    what is wrong is an error, and nothing foreign is loaded
+#   DEFAULT_FOREIGN_KEYS, SYNCHRONOUS=2                        references hold, and saved means on the disk
+#   PREUPDATE_HOOK, BYTECODE_VTAB, COLUMN_METADATA             how the adapter learns what a query does
+#   FTS5, MATH_FUNCTIONS                                       for the queries of an app
+#   THREADSAFE=2                                               a connection stays on one thread, so it needs no lock
+if [ "$(cat .odin/sqlite/version 2>/dev/null)" != "$sqlite" ]; then
+	echo "building SQLite $sqlite"
+	rm -rf .odin/sqlite
+	mkdir .odin/sqlite
+	archive=.odin/sqlite/download.tar.gz
+	curl -fL -# --retry 5 --speed-limit 100 --speed-time 60 -o "$archive" "https://sqlite.org/2026/sqlite-autoconf-$sqlite.tar.gz"
+	# sqlite.org publishes a SHA3-256, which the openssl of macOS does not know. This is the SHA-256 of the same file.
+	[ "$(openssl dgst -sha256 -r "$archive" | cut -d ' ' -f 1)" = 1d9c4569215c99f8e8e1c4a8aa405a89105de45bb1ce010a6bfba9dfa74049e8 ] ||
+		{ echo "that download of SQLite is not the pinned one"; exit 1; }
+	tar -xzf "$archive" -C .odin/sqlite --strip-components 1 "sqlite-autoconf-$sqlite/sqlite3.c" "sqlite-autoconf-$sqlite/sqlite3.h"
+	rm "$archive"
+	options="-fPIC -DSQLITE_DQS=0 -DSQLITE_TRUSTED_SCHEMA=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_API_ARMOR
+		-DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DSQLITE_DEFAULT_SYNCHRONOUS=2 -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2
+		-DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_ENABLE_COLUMN_METADATA
+		-DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_THREADSAFE=2 -DSQLITE_STRICT_SUBTYPE=1
+		-DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_USE_ALLOCA"
+	# The second one is for programs that are built with AddressSanitizer.
+	.odin/clang -c -O2 $options -o .odin/sqlite/sqlite3.o .odin/sqlite/sqlite3.c &
+	.odin/clang -c -O1 -g -fno-omit-frame-pointer -fsanitize=address $options -o .odin/sqlite/sqlite3_asan.o .odin/sqlite/sqlite3.c
+	wait $!
+	ar rcs .odin/sqlite/libsqlite3.a .odin/sqlite/sqlite3.o
+	ar rcs .odin/sqlite/libsqlite3_asan.a .odin/sqlite/sqlite3_asan.o
+	rm .odin/sqlite/*.o
+	echo "$sqlite" >.odin/sqlite/version
 fi
 
 .odin/odin version

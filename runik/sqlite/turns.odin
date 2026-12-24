@@ -1,0 +1,817 @@
+package sqlite
+
+// Connections, and the turns on them. An answer of SQLite is there when the call comes back, so nothing
+// waits for it the way a turn waits for Postgres. What a turn waits for is a connection:
+//
+//	reading   every thread has connections of its own that only read. A turn takes one, and every question
+//	          of it sees one moment of the file. It never waits
+//	writing   one connection writes, and the thread of the writer hands it to one turn after the other. Each
+//	          runs in a savepoint of one transaction, on its own thread, and once all that waited have had
+//	          it, the transaction is saved, and only then do they get their answers
+//	slow      a question of a turn that reads may do BUDGET thousand steps on the thread that serves. When it
+//	          needs more, the turn starts again on one of SLOW_THREADS threads, and its questions run there
+//
+// A turn goes on on the thread that began it, whoever hands it a connection: see go_on.
+
+import runik ".."
+import sq "c"
+import "base:runtime"
+import "core:c"
+import "core:fmt"
+import "core:hash"
+import "core:mem"
+import "core:nbio"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:time"
+
+// Conn is a connection, which one thread uses at a time.
+Conn :: struct {
+	db:         ^sq.DB,
+	store:      ^Store,
+	role:       ^Role, // what the operation of the statement that is read or runs may do. nil for the framework
+	denied:     string, // why the authorizer refused the statement that it was asked about
+	denial:     [256]byte, // where that is written
+	records:    rawptr, // for rights.odin, while it reads a query
+	statements: map[Statement_Key]^Prepared,
+	changes:    [dynamic]Change, // rows that the statement that runs has changed, in a store to try things in
+	// The limit of the statement that runs: a number of thousands of steps, or a moment. Zero is none.
+	most:       int,
+	steps:      int,
+	until:      time.Tick,
+	stopped:    bool, // it went past its limit
+	begin, commit, rollback, begin_write, savepoint, release, undo: ^sq.Stmt,
+}
+
+Statement :: struct {
+	key:  u64, // of the text
+	text: string,
+}
+
+statement_of :: proc(text: string) -> Statement {
+	return {hash.fnv64a(transmute([]byte)text), text}
+}
+
+Statement_Key :: struct {
+	key:  u64,
+	role: int, // the number of the route and 1, or 0 for the framework
+}
+
+// Prepared is a statement that a connection has read for a role, or why the role may not ask it.
+Prepared :: struct {
+	st:      ^sq.Stmt,
+	problem: string,
+	columns: []string,
+	wants:   []Want, // of each parameter
+	fits:    map[typeid]^runik.Fit, // where the columns go, for each row type
+}
+
+Change :: struct {
+	table: int,
+	id:    i64,
+}
+
+// Held is what the adapter keeps for a turn, in the memory of the turn.
+Held :: struct {
+	turn:    ^runik.Turn,
+	store:   ^Store,
+	role:    ^Role,
+	conn:    ^Conn,
+	writes:  bool,
+	given:   bool, // the writer or a slow thread has given it a connection, so begin is done
+	slow:    bool, // a question took too long on the thread that serves, so it runs on a slow thread
+	worker:  ^Slow, // that one
+	changes: [dynamic]Change,
+}
+
+// Slow is a thread for turns that read for long.
+Slow :: struct {
+	store:  ^Store,
+	conn:   Conn,
+	held:   ^Held, // the turn that it has, nil when it waits for one
+	asked:  ^runik.Ask, // a question of that turn, which it runs next
+	ends:   bool, // the turn is over
+	woken:  sync.Cond, // with Store.lock
+}
+
+// What a thread has of its own: connections that read, and are free.
+Mine :: struct {
+	serial:  int, // of the store
+	readers: [dynamic]^Conn,
+}
+@(thread_local)
+my: Mine
+
+// A group of turns that are saved together takes no longer than this, or the first would wait for the last.
+TOGETHER_FOR :: 5 * time.Millisecond
+TOGETHER_MOST :: 512
+
+// The budget of a question of a reading turn on the thread that serves, in thousands of steps of SQLite: about
+// 3 ms of work. The work is counted, and not the time: a thread that waited for a processor did no more work,
+// and a quick question is never taken for a slow one.
+BUDGET :: 100
+SLOW_THREADS :: 2
+// A question of a turn that writes holds up every other change, so it may take no longer than this.
+WRITE_LIMIT :: 1 * time.Second
+
+// No answer brings more than this.
+LIMIT :: 16 * 1024 * 1024
+
+heap :: proc() -> runtime.Allocator {
+	return runtime.heap_allocator()
+}
+
+// out_of_time is what SQLite calls every thousand steps of a statement. Something else than 0 stops it.
+out_of_time :: proc "c" (user: rawptr) -> c.int {
+	conn := (^Conn)(user)
+	conn.steps += 1
+	switch {
+	case conn.most > 0 && conn.steps > conn.most, conn.until != {} && time.tick_diff(conn.until, time.tick_now()) > 0:
+		conn.stopped = true
+		return 1
+	}
+	return 0
+}
+
+// ---- the clock
+
+// SQLite asks the system for the time through this, whichever way a statement asks: 'now', strftime without
+// a time, current_timestamp. Then it gives something else each time, so the connection notes that it was
+// asked, and the statement is refused.
+@(private = "file")
+clock: sq.VFS
+@(private = "file")
+system: ^sq.VFS
+@(private = "file", thread_local)
+clock_asked: bool
+@(private = "file")
+clock_once: sync.Once
+CLOCK :: "runik"
+
+register_clock :: proc() {
+	sync.once_do(&clock_once, proc() {
+		system = sq.vfs_find(nil)
+		clock = system^
+		clock.name = CLOCK
+		clock.current_time_int64 = proc "c" (vfs: ^sq.VFS, out: ^i64) -> c.int {
+			clock_asked = true
+			return system.current_time_int64(system, out)
+		}
+		clock.current_time = proc "c" (vfs: ^sq.VFS, out: ^f64) -> c.int {
+			clock_asked = true
+			return system.current_time(system, out)
+		}
+		sq.vfs_register(&clock, 0)
+	})
+}
+
+// ---- connections
+
+open_conn :: proc(conn: ^Conn, store: ^Store, writes: bool) -> (problem: string) {
+	context.allocator = heap()
+	conn.store = store
+	flags: sq.Open_Flags = {.READWRITE, .CREATE, .EXRESCODE} if writes else {.READONLY, .EXRESCODE}
+	path := strings.clone_to_cstring(store.path, context.temp_allocator)
+	if result := sq.open_v2(path, &conn.db, flags, CLOCK); result != .OK {
+		problem = fmt.aprintf("%s cannot be opened: %s", store.path, sq.message(conn.db) if conn.db != nil else string(sq.errstr(result)), allocator = context.temp_allocator)
+		sq.close_v2(conn.db)
+		conn.db = nil
+		return
+	}
+	// Nothing reaches beyond the file, text in double quotes is a name, and a plan does not depend on the
+	// values of a question: the plan that was looked at is the one that runs.
+	on: c.int
+	sq.db_config(conn.db, .DEFENSIVE, c.int(1), &on)
+	sq.db_config(conn.db, .DQS_DML, c.int(0), &on)
+	sq.db_config(conn.db, .DQS_DDL, c.int(0), &on)
+	sq.db_config(conn.db, .TRUSTED_SCHEMA, c.int(0), &on)
+	sq.db_config(conn.db, .ENABLE_ATTACH_CREATE, c.int(0), &on)
+	sq.db_config(conn.db, .ENABLE_ATTACH_WRITE, c.int(0), &on)
+	sq.db_config(conn.db, .ENABLE_QPSG, c.int(1), &on)
+	sq.limit(conn.db, .ATTACHED, 0)
+	sq.limit(conn.db, .LENGTH, LIMIT)
+	sq.limit(conn.db, .SQL_LENGTH, 100_000)
+	sq.limit(conn.db, .TRIGGER_DEPTH, 10)
+	// Another program that writes the file holds it for a moment, and the writer waits for it.
+	sq.busy_timeout(conn.db, c.int(store.app.patience / time.Millisecond))
+	sq.progress_handler(conn.db, 1000, out_of_time, conn)
+	sq.create_collation_v2(conn.db, "th", sq.UTF8, nil, th_compare, nil)
+	conn.statements = make(map[Statement_Key]^Prepared)
+	if writes {
+		// A 200 means saved: with `full` a commit comes back when the log is on the disk, and on macOS only
+		// fullfsync makes the disk write it down. A store to try things in is thrown away anyway.
+		settings := "pragma journal_mode = wal; pragma synchronous = off" if store.tries else "pragma journal_mode = wal; pragma synchronous = full; pragma fullfsync = 1; pragma checkpoint_fullfsync = 1"
+		if problem = script(conn, settings); problem != "" {
+			return fmt.tprintf("%s cannot be opened: %s", store.path, problem)
+		}
+		if store.tries {
+			conn.changes = make([dynamic]Change)
+			sq.preupdate_hook(conn.db, note_change, conn)
+		}
+	}
+	sq.set_authorizer(conn.db, authorize, conn)
+	own :: proc(conn: ^Conn, text: string) -> ^sq.Stmt {
+		st, _, result := sq.prepare(conn.db, text, {.PERSISTENT})
+		fmt.assertf(result == .OK, "%s: %s", text, sq.message(conn.db))
+		return st
+	}
+	conn.begin, conn.commit, conn.rollback = own(conn, "begin"), own(conn, "commit"), own(conn, "rollback")
+	if writes {
+		conn.begin_write = own(conn, "begin immediate")
+		conn.savepoint, conn.release, conn.undo = own(conn, "savepoint turn"), own(conn, "release turn"), own(conn, "rollback to turn")
+	}
+	return ""
+}
+
+close_conn :: proc(conn: ^Conn) {
+	if conn.db == nil {
+		return
+	}
+	context.allocator = heap()
+	for _, prepared in conn.statements {
+		sq.finalize(prepared.st)
+		for _, fit in prepared.fits {
+			delete(fit.places)
+			delete(fit.problem)
+			free(fit)
+		}
+		delete(prepared.fits)
+		for column in prepared.columns {
+			delete(column)
+		}
+		delete(prepared.columns)
+		delete(prepared.wants)
+		delete(prepared.problem)
+		free(prepared)
+	}
+	delete(conn.statements)
+	delete(conn.changes)
+	for st in ([]^sq.Stmt{conn.begin, conn.commit, conn.rollback, conn.begin_write, conn.savepoint, conn.release, conn.undo}) {
+		sq.finalize(st)
+	}
+	sq.close_v2(conn.db)
+	conn.db = nil
+}
+
+// script runs statements of the framework, and says what went wrong.
+script :: proc(conn: ^Conn, text: string) -> (problem: string) {
+	conn.role = nil
+	err: cstring
+	if sq.exec(conn.db, strings.clone_to_cstring(text, context.temp_allocator), nil, nil, &err) != .OK {
+		problem = strings.clone(string(err) if err != nil else sq.message(conn.db))
+		sq.free(rawptr(err))
+	}
+	return
+}
+
+// rows runs one statement of the framework with values, and gives every row as text.
+rows :: proc(conn: ^Conn, text: string, values: ..any) -> (found: [][]string, problem: string) {
+	conn.role = nil
+	st, _, result := sq.prepare(conn.db, text)
+	if result != .OK {
+		return nil, strings.clone(sq.message(conn.db))
+	}
+	defer sq.finalize(st)
+	for value, i in values {
+		if problem = bind(st, i + 1, value.data, type_info_of(value.id)); problem != "" {
+			return
+		}
+	}
+	list := make([dynamic][]string)
+	for {
+		result = sq.step(st)
+		if result == .DONE {
+			return list[:], ""
+		}
+		if result != .ROW {
+			return nil, strings.clone(sq.message(conn.db))
+		}
+		row := make([]string, sq.column_count(st))
+		for &value, i in row {
+			value = strings.clone(sq.column_string(st, i))
+		}
+		append(&list, row)
+	}
+}
+
+// go runs a statement that the connection keeps, such as commit.
+go :: proc(conn: ^Conn, st: ^sq.Stmt) -> bool {
+	conn.role = nil
+	result := sq.step(st)
+	sq.reset(st)
+	return result == .DONE || result == .ROW
+}
+
+// prepared reads a statement for a role once on a connection. That is when the authorizer is asked, and for
+// SQL of the app, when rights.odin looks at it.
+prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, query: ^runik.Query) -> ^Prepared {
+	at := Statement_Key{statement.key, number}
+	if known, ok := conn.statements[at]; ok {
+		return known
+	}
+	context.allocator = heap()
+	found := new(Prepared)
+	st: ^sq.Stmt
+	if query != nil {
+		problem: string
+		st, problem = learn(conn, role, query)
+		found.problem = strings.clone(problem)
+	} else {
+		conn.role, conn.denied = role, ""
+		result: sq.Result
+		st, _, result = sq.prepare(conn.db, statement.text, {.PERSISTENT})
+		if result != .OK {
+			found.problem = strings.clone(conn.denied if conn.denied != "" else sq.message(conn.db))
+		}
+	}
+	conn.role = role
+	if st != nil {
+		found.st = st
+		found.columns = make([]string, sq.column_count(st))
+		for &name, i in found.columns {
+			name = strings.clone(string(sq.column_name(st, c.int(i))))
+		}
+		found.wants = wants_of(st)
+		found.fits = make(map[typeid]^runik.Fit)
+	}
+	conn.statements[at] = found
+	return found
+}
+
+// reader gives this thread a connection that reads. A turn has it to itself until it is over.
+reader :: proc(store: ^Store) -> (conn: ^Conn, problem: string) {
+	if my.serial != store.serial {
+		delete(my.readers)
+		my = {
+			serial  = store.serial,
+			readers = make([dynamic]^Conn, heap()),
+		}
+	}
+	if len(my.readers) > 0 {
+		return pop(&my.readers), ""
+	}
+	conn = new(Conn, heap())
+	if problem = open_conn(conn, store, false); problem != "" {
+		free(conn, heap())
+		return nil, problem
+	}
+	sync.guard(&store.lock)
+	append(&store.readers, conn)
+	return conn, ""
+}
+
+// give_back ends the moment of a connection that read, and lets the next turn of this thread have it.
+give_back :: proc(conn: ^Conn) {
+	go(conn, conn.commit)
+	append(&my.readers, conn)
+}
+
+// ---- turns
+
+// go_on tells a turn on its own thread how a step went that had to wait.
+go_on :: proc(t: ^runik.Turn, step: runik.Step) {
+	nbio.next_tick_poly2(t, step, proc(_: ^nbio.Operation, t: ^runik.Turn, step: runik.Step) {
+		runik.went_on(t, step)
+	}, l = t.home)
+}
+
+begin :: proc(t: ^runik.Turn) -> runik.Step {
+	store := (^Store)(t.app.held)
+	h := (^Held)(t.held)
+	if h == nil {
+		h = new(Held, runik.memory_of(t))
+		h^ = {
+			turn   = t,
+			store  = store,
+			role   = &store.roles[t.route.number],
+			writes = t.route.writes,
+		}
+		t.held = h
+	}
+	if h.given {
+		return .Done // a handler in this program begins again when the connection is there
+	}
+	switch {
+	case h.writes:
+		sync.guard(&store.lock)
+		append(&store.waiting, t)
+		sync.cond_signal(&store.arrived)
+		return .Waits
+	case h.slow:
+		sync.guard(&store.lock)
+		append(&store.slow, t)
+		sync.cond_signal(&store.slow_came)
+		return .Waits
+	}
+	problem: string
+	if h.conn, problem = reader(store); problem != "" {
+		runik.say_lost(problem)
+		return .Lost
+	}
+	if !go(h.conn, h.conn.begin) {
+		runik.say_lost(fmt.tprintf("%s: %s", store.path, sq.message(h.conn.db)))
+		append(&my.readers, h.conn)
+		h.conn = nil
+		return .Lost
+	}
+	return .Done
+}
+
+ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
+	h := (^Held)(t.held)
+	store := h.store
+	if q.verb == .Query {
+		switch {
+		case q.query.refused != "":
+			q.problem = q.query.refused
+			return .Refused
+		case !is_read(store, q.query):
+			q.problem = "it was not read when the app opened"
+			return .Refused
+		}
+	}
+	if h.slow {
+		sync.guard(&store.lock)
+		h.worker.asked = q
+		sync.cond_signal(&h.worker.woken)
+		return .Waits
+	}
+	conn := h.conn
+	switch {
+	case h.writes:
+		conn.until = time.tick_add(time.tick_now(), min(WRITE_LIMIT, t.app.patience))
+	case:
+		conn.most = BUDGET
+	}
+	step := ask_conn(conn, h.role, t.route.number + 1, q)
+	if conn.stopped && !h.writes {
+		// Too long for the thread that serves. The turn lets go of what it has and starts again elsewhere.
+		conn.stopped = false
+		give_back(conn)
+		h.conn, h.slow = nil, true
+		return .Again
+	}
+	if conn.stopped {
+		conn.stopped = false
+		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", min(WRITE_LIMIT, t.app.patience))
+		step = .Refused
+	}
+	if store.tries && h.writes {
+		if step == .Done && len(conn.changes) > 0 {
+			// Inside one statement the rows come in the order of their ids, as they do from Postgres.
+			slice.sort_by(conn.changes[:], proc(a, b: Change) -> bool {
+				return a.table < b.table || (a.table == b.table && a.id < b.id)
+			})
+			if h.changes.allocator.procedure == nil {
+				h.changes.allocator = runik.memory_of(t)
+			}
+			append(&h.changes, ..conn.changes[:])
+		}
+		clear(&conn.changes)
+	}
+	return step
+}
+
+finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
+	h := (^Held)(t.held)
+	store := h.store
+	conn := h.conn
+	h.conn, h.given = nil, false
+	switch {
+	case h.slow:
+		if h.worker != nil {
+			sync.guard(&store.lock)
+			h.worker.ends = true
+			sync.cond_signal(&h.worker.woken)
+			h.worker = nil
+		}
+		h.slow = false
+		return .Done
+	case conn == nil:
+		// It had no connection: it gave up before it had one.
+		return .Done
+	case !h.writes:
+		give_back(conn)
+		return .Done
+	}
+	// The writer waits for this turn, and goes on when it hears what became of it.
+	defer sync.sema_post(&store.ended)
+	if keep && go(conn, conn.release) {
+		store.last = .Saves
+		return .Waits
+	}
+	go(conn, conn.undo)
+	go(conn, conn.release)
+	store.last = .Undone
+	return .Done if !keep else .Lost
+}
+
+// write_what_waits is the thread that writes. While it saves, more turns arrive, and those are saved
+// together the next time. A turn that comes alone does not wait for others. Nothing of a turn is looked at
+// after it heard how it went: it may be gone then.
+write_what_waits :: proc(store: ^Store) {
+	conn := &store.writer
+	batch := make([dynamic]^runik.Turn)
+	saving := make([dynamic]^runik.Turn) // those whose answer waits for the save
+	defer delete(batch)
+	defer delete(saving)
+	for {
+		clear(&batch)
+		clear(&saving)
+		{
+			sync.guard(&store.lock)
+			for len(store.waiting) == 0 {
+				if store.is_over {
+					return
+				}
+				sync.cond_wait(&store.arrived, &store.lock)
+			}
+			batch, store.waiting = store.waiting, batch
+		}
+		sync.lock(&store.writing)
+		// `immediate` takes the place of the writer at once. Another program on the same file makes this wait.
+		is_open := go(conn, conn.begin_write)
+		problem := "" if is_open else fmt.tprintf("%s: %s", store.path, sq.message(conn.db))
+		begun := time.tick_now()
+		done := 0
+		for t in batch {
+			if done >= TOGETHER_MOST || (done > 0 && time.tick_since(begun) > TOGETHER_FOR) {
+				break
+			}
+			done += 1
+			if !is_open || !go(conn, conn.savepoint) {
+				if problem == "" {
+					problem = fmt.tprintf("%s: %s", store.path, sq.message(conn.db))
+				}
+				runik.say_lost(problem)
+				go_on(t, .Lost)
+				continue
+			}
+			h := (^Held)(t.held)
+			h.conn, h.given = conn, true
+			store.last = .Open
+			go_on(t, .Done)
+			sync.sema_wait(&store.ended)
+			if store.last == .Saves {
+				append(&saving, t)
+			}
+			if sq.get_autocommit(conn.db) != 0 {
+				// SQLite ends the whole transaction when it stops a change that took too long, or cannot write.
+				// What the turns before changed is gone with it, so they start again from nothing.
+				for lost in saving {
+					go_on(lost, .Again)
+				}
+				clear(&saving)
+				is_open = go(conn, conn.begin_write)
+			}
+		}
+		if done < len(batch) {
+			sync.guard(&store.lock)
+			inject_at(&store.waiting, 0, ..batch[done:])
+		}
+		is_saved := is_open && go(conn, conn.commit)
+		if is_open && !is_saved {
+			runik.say_lost(fmt.tprintf("%s: the change is not saved: %s", store.path, sq.message(conn.db)))
+			go(conn, conn.rollback)
+		}
+		sync.unlock(&store.writing)
+		for t in saving {
+			go_on(t, .Done if is_saved else .Lost)
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+// read_what_is_slow is one of the threads for turns that read and took too long where they came in. Such a
+// turn starts again from its first line, and every question of it runs here, with a moment of its own.
+read_what_is_slow :: proc(slow: ^Slow) {
+	store := slow.store
+	conn := &slow.conn
+	for {
+		t: ^runik.Turn
+		{
+			sync.guard(&store.lock)
+			for len(store.slow) == 0 && !store.is_over {
+				sync.cond_wait(&store.slow_came, &store.lock)
+			}
+			if len(store.slow) == 0 {
+				return
+			}
+			t = pop_front(&store.slow)
+		}
+		h := (^Held)(t.held)
+		if conn.db == nil {
+			if problem := open_conn(conn, store, false); problem != "" {
+				runik.say_lost(problem)
+				go_on(t, .Lost)
+				continue
+			}
+		}
+		if !go(conn, conn.begin) {
+			runik.say_lost(fmt.tprintf("%s: %s", store.path, sq.message(conn.db)))
+			go_on(t, .Lost)
+			continue
+		}
+		slow.ends, slow.asked = false, nil
+		h.conn, h.worker, h.given = conn, slow, true
+		go_on(t, .Done)
+		for {
+			q: ^runik.Ask
+			{
+				sync.guard(&store.lock)
+				for slow.asked == nil && !slow.ends {
+					sync.cond_wait(&slow.woken, &store.lock)
+				}
+				if slow.ends {
+					break
+				}
+				q, slow.asked = slow.asked, nil
+			}
+			// The answer goes into the memory of the turn, which waits for it meanwhile.
+			context.allocator = runik.memory_of(t)
+			conn.until = time.tick_add(time.tick_now(), store.app.patience)
+			step := ask_conn(conn, h.role, t.route.number + 1, q)
+			if conn.stopped {
+				conn.stopped = false
+				q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", store.app.patience)
+				step = .Refused
+			}
+			context.allocator = heap()
+			go_on(t, step)
+			free_all(context.temp_allocator)
+		}
+		go(conn, conn.commit)
+	}
+}
+
+// ask_conn runs one question on a connection, with the rights of a role. Its answer goes to context.allocator.
+ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.Step {
+	defer conn.most, conn.steps, conn.until = 0, 0, {}
+	store := conn.store
+	statement: Statement
+	values: []any
+	query: ^runik.Query
+	if q.verb == .Query {
+		statement, values, query = {q.query.key, q.query.text}, q.values, q.query
+	} else {
+		w := &store.words[q.table.number]
+		fields := runik.fields_of(q.table)
+		#partial switch q.verb {
+		case .Read, .Drop:
+			statement = w.read if q.verb == .Read else w.drop
+			values = make([]any, 1)
+			values[0] = any{&q.id, typeid_of(runik.Id)}
+		case .Find:
+			kind := 0 if !q.newest else 1 if q.id == 0 else 2
+			statement = w.find[(q.field + 1) * 3 + kind]
+			limit := new(i64)
+			limit^ = i64(clamp(q.limit, 0, 1 << 40)) // a page of fewer than no rows has none
+			values = make([]any, 2 if q.field == runik.EVERY_ROW else 3)
+			values[0], values[1] = any{limit, typeid_of(i64)}, any{&q.id, typeid_of(runik.Id)}
+			if q.field != runik.EVERY_ROW {
+				values[2] = any{q.value, fields.types[q.field].id}
+			}
+		case .Create, .Update:
+			statement = w.create if q.verb == .Create else w.update
+			list := make([dynamic]any, 0, fields.field_count)
+			if q.verb == .Update {
+				append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
+			}
+			for i in 0 ..< fields.field_count {
+				if fields.names[i] != "id" {
+					append(&list, any{rawptr(uintptr(q.value) + fields.offsets[i]), fields.types[i].id})
+				}
+			}
+			values = list[:]
+		}
+	}
+
+	found := prepared(conn, role, number if role != nil else 0, statement, query)
+	if found.problem != "" {
+		q.problem = found.problem
+		return .Refused
+	}
+	st := found.st
+	if len(found.wants) != len(values) {
+		q.problem = fmt.aprintf("it has %d parameters, and the handler gives it %d values", len(found.wants), len(values))
+		return .Refused
+	}
+	defer sq.reset(st)
+	defer sq.clear_bindings(st)
+	for value, i in values {
+		if problem := bind(st, i + 1, value.data, type_info_of(value.id), found.wants[i]); problem != "" {
+			q.problem = fmt.aprintf("$%d: %s", i + 1, problem)
+			return .Refused
+		}
+	}
+
+	fit: ^runik.Fit
+	wants_rows := q.verb == .Read || q.verb == .Find || (q.verb == .Query && !q.counts)
+	if wants_rows {
+		known: bool
+		if fit, known = found.fits[q.row.id]; !known {
+			context.allocator = heap()
+			fit = runik.fit_columns(found.columns, q.row)
+			found.fits[q.row.id] = fit
+		}
+		if fit.problem != "" {
+			q.problem = fit.problem
+			return .Refused
+		}
+	}
+	conn.role = role // a statement that SQLite reads again is asked about again
+	clock_asked = false
+	size := mem.align_forward_int(max(q.row.size, 1), 8) if wants_rows else 0
+	got := make([dynamic]rawptr) if wants_rows else nil
+	bytes := 0
+	for {
+		result := sq.step(st)
+		if result == .DONE {
+			break
+		}
+		if result != .ROW {
+			return refused(conn, q, result)
+		}
+		if !wants_rows {
+			continue
+		}
+		row, _ := mem.alloc(size, 8)
+		for place, i in fit.places {
+			took, problem := read_column(st, i, place.type, rawptr(uintptr(row) + place.at))
+			bytes += took
+			if problem != "" {
+				q.problem = fmt.aprintf("%s %s", found.columns[i], problem)
+				return .Refused
+			}
+		}
+		if bytes > LIMIT {
+			q.problem = fmt.aprintf("the answer has more than %d bytes", LIMIT)
+			return .Refused
+		}
+		append(&got, row)
+	}
+	if clock_asked && query != nil {
+		q.problem = "it asks the clock, so it gives something else each time. Give the query a value of the handler, such as caps.now"
+		return .Refused
+	}
+	#partial switch q.verb {
+	case .Create:
+		(^i64)(uintptr(q.value) + q.table.id_at)^ = sq.last_insert_rowid(conn.db)
+		q.rows = make([]rawptr, 1)
+		q.rows[0] = q.value
+	case .Update:
+		if sq.changes64(conn.db) != 1 {
+			q.problem = fmt.aprintf("it updated row %d, which is not there", (^i64)(uintptr(q.value) + q.table.id_at)^)
+			return .Refused
+		}
+	case .Drop:
+	case:
+		if q.counts {
+			q.changed = sq.changes64(conn.db)
+		} else {
+			q.rows = got[:]
+		}
+	}
+	return .Done
+}
+
+// refused says what an error of SQLite means for the turn.
+refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
+	message := strings.clone(sq.message(conn.db))
+	q.problem = message
+	#partial switch result {
+	case .CONSTRAINT_UNIQUE, .CONSTRAINT_PRIMARYKEY:
+		// The message is: UNIQUE constraint failed: tags.name
+		if at := strings.index(message, ": "); at >= 0 {
+			if index, known := conn.store.taken[message[at + 2:]]; known {
+				q.taken = index
+			}
+		}
+		return .Taken
+	case .INTERRUPT:
+		if conn.stopped {
+			return .Refused // the caller says how long it took
+		}
+	case .AUTH:
+		if conn.denied != "" {
+			q.problem = strings.clone(conn.denied)
+		}
+		return .Refused
+	}
+	#partial switch sq.Result(i32(result) & 0xff) {
+	case .BUSY, .LOCKED, .IOERR, .FULL, .CANTOPEN, .NOMEM, .CORRUPT, .NOTADB, .READONLY:
+		q.problem = fmt.aprintf("%s: %s", conn.store.path, message)
+		return .Lost
+	}
+	return .Refused
+}
+
+// note_change is what SQLite calls before it changes a row, in a store to try things in.
+note_change :: proc "c" (user: rawptr, db: ^sq.DB, op: sq.Action, db_name, table: cstring, old_rowid, new_rowid: i64) {
+	conn := (^Conn)(user)
+	context = runtime.default_context()
+	if number, is_ours := conn.store.numbers[string(table)]; is_ours {
+		append(&conn.changes, Change{number, old_rowid if op == .DELETE else new_rowid})
+	}
+}

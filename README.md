@@ -25,7 +25,7 @@ It is young. There is no release yet, nobody runs it in production, and things s
 * **Contract first**: one file says what your API takes, what it answers, and which tables each operation may touch. The Odin types and the OpenAPI document come from it.
 * **Mistakes show early**: a handler that touches a table it has no right to, or fails in a way that the contract does not mention, does not compile.
 * **Tests that anybody can read**: a story is a list of requests and answers. One command runs them all. It also makes your code wrong on purpose, in one place at a time, and names the mistakes that your stories would miss.
-* **Your own SQL**: all of Postgres, each query in a file. The database lets an operation do what its contract says, and no more.
+* **Your own SQL**: all that Postgres or SQLite can do, each query in a file. The database lets an operation do what its contract says, and no more.
 * **A crash stays small**: handlers run in a WebAssembly sandbox. One that crashes or never ends fails its own request, and the others go on.
 
 ## Requirements
@@ -35,9 +35,9 @@ Runik is a thin layer on the work of others:
 * [Odin](https://odin-lang.org), with the HTTP server of its core library
 * [TypeSpec](https://typespec.io), for the contract
 * [wasmtime](https://wasmtime.dev), for the sandbox
-* [Postgres](https://www.postgresql.org) and its library libpq, for the data. An app with SQL of its own needs Postgres 17 or 18
+* [Postgres](https://www.postgresql.org) and its library libpq, or [SQLite](https://sqlite.org), for the data. An app with SQL of its own needs version 17 or 18 of Postgres
 
-It is tested on macOS with Apple silicon and on Debian 13. You also need Docker, for a Postgres to try things with, and Node 22 or newer, to turn a contract into Odin.
+It is tested on macOS with Apple silicon and on Debian 13. You also need Node 22 or newer, to turn a contract into Odin, and Docker, for a Postgres to try things with. An app on SQLite does without Docker.
 
 ## Installation
 
@@ -128,7 +128,7 @@ $ ./serve todo
 http://127.0.0.1:8080
 ```
 
-The first time this starts Postgres in Docker. The table is made for you.
+The first time this starts Postgres in Docker. The table is made for you. With `@database("sqlite")` in the contract there is nothing to start, and the rows are in `data/todo.db`.
 
 Unless it is told otherwise, an app answers only on 127.0.0.1, so nothing else can reach it. `build/todo_release serve --address 0.0.0.0` opens it to other machines, as a container needs. The framework has no login yet: it does not ask who sends a request. Whoever opens an app to a network puts something in front of it that asks who is there.
 
@@ -302,7 +302,6 @@ http://127.0.0.1:8080
 * Calls to other services, background jobs, uploads and WebSockets
 * Changing the type of a column by itself. It tells you what does not fit, and you change it
 * Middleware, and reading or setting headers in a handler
-* Databases other than Postgres. SQLite is next
 
 There may be mistakes in what is here as well. If you find one, or if something on this page is not clear, an issue would help a lot.
 
