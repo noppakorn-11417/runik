@@ -65,6 +65,7 @@ Prepared :: struct {
 	columns: []string,
 	wants:   []Want, // of each parameter
 	fits:    map[typeid]^runik.Fit, // where the columns go, for each row type
+	again:   c.int, // how often SQLite has read it again since the columns were looked at
 }
 
 Change :: struct {
@@ -274,16 +275,8 @@ close_conn :: proc(conn: ^Conn) {
 	context.allocator = heap()
 	for _, prepared in conn.statements {
 		sq.finalize(prepared.st)
-		for _, fit in prepared.fits {
-			delete(fit.places)
-			delete(fit.problem)
-			free(fit)
-		}
+		forget_columns(prepared)
 		delete(prepared.fits)
-		for column in prepared.columns {
-			delete(column)
-		}
-		delete(prepared.columns)
 		delete(prepared.wants)
 		delete(prepared.problem)
 		free(prepared)
@@ -295,6 +288,31 @@ close_conn :: proc(conn: ^Conn) {
 	}
 	sq.close_v2(conn.db)
 	conn.db = nil
+}
+
+// forget_columns frees what a statement knew of its columns. It lives in the heap.
+forget_columns :: proc(found: ^Prepared) {
+	context.allocator = heap()
+	for _, fit in found.fits {
+		delete(fit.places)
+		delete(fit.problem)
+		free(fit)
+	}
+	clear(&found.fits)
+	for column in found.columns {
+		delete(column)
+	}
+	delete(found.columns)
+	found.columns = nil
+}
+
+// learn_columns notes the columns that a statement gives now.
+learn_columns :: proc(found: ^Prepared) {
+	context.allocator = heap()
+	found.columns = make([]string, sq.column_count(found.st))
+	for &name, i in found.columns {
+		name = strings.clone(string(sq.column_name(found.st, c.int(i))))
+	}
 }
 
 // script runs statements of the framework, and says what went wrong.
@@ -375,12 +393,10 @@ prepared :: proc(conn: ^Conn, role: ^Role, number: int, statement: Statement, qu
 	found.problem = strings.clone(problem)
 	if st != nil {
 		found.st = st
-		found.columns = make([]string, sq.column_count(st))
-		for &name, i in found.columns {
-			name = strings.clone(string(sq.column_name(st, c.int(i))))
-		}
+		learn_columns(found)
 		found.wants = wants_of(st)
 		found.fits = make(map[typeid]^runik.Fit)
+		found.again = sq.stmt_status(st, .REPREPARE, 0)
 	}
 	conn.statements[at] = found
 	return found, ""
@@ -893,19 +909,36 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 	clock_asked = false
 	size := mem.align_forward_int(max(q.row.size, 1), 8) if wants_rows else 0
 	got := make([dynamic]rawptr) if wants_rows else nil
-	bytes := 0
+	bytes, count := 0, i64(0)
 	for {
 		result := sq.step(st)
+		if count == 0 && wants_rows && sq.stmt_status(st, .REPREPARE, 0) != found.again {
+			// SQLite read it again, because somebody changed the tables: its columns may be others now.
+			found.again = sq.stmt_status(st, .REPREPARE, 0)
+			forget_columns(found)
+			learn_columns(found)
+			caller := context.allocator
+			context.allocator = heap()
+			fit = runik.fit_columns(found.columns, q.row)
+			found.fits[q.row.id] = fit
+			context.allocator = caller
+		}
 		if result == .DONE {
 			break
 		}
 		if result != .ROW {
 			return refused(conn, q, result)
 		}
+		count += 1
 		if !wants_rows {
 			continue
 		}
+		if fit.problem != "" {
+			q.problem = fit.problem
+			return .Refused
+		}
 		row, _ := mem.alloc(size, 8)
+		bytes += size // a row takes room also when its values are null
 		for place, i in fit.places {
 			took, problem := read_column(st, i, place.type, rawptr(uintptr(row) + place.at))
 			bytes += took
@@ -937,7 +970,8 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 	case .Drop:
 	case:
 		if q.counts {
-			q.changed = sq.changes64(conn.db)
+			// SQL that only reads changes nothing, and counts its rows, as on Postgres.
+			q.changed = count if sq.stmt_readonly(st) != 0 else sq.changes64(conn.db)
 		} else {
 			q.rows = got[:]
 		}

@@ -1666,6 +1666,114 @@ what_a_parameter_is_compared_with :: proc(t: ^testing.T) {
 	}
 }
 
+// A value that SQLite does not take, such as a text over the 16 MB that every connection allows, is refused
+// with the reason. SQLite would take null instead.
+@(test)
+a_value_that_sqlite_does_not_take :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	db: ^sq.DB
+	testing.expect_value(t, sq.open_v2(":memory:", &db, {.READWRITE, .CREATE}, nil), sq.Result.OK)
+	defer sq.close_v2(db)
+	sq.limit(db, .LENGTH, LIMIT)
+	st, _, result := sq.prepare(db, "select ?1")
+	testing.expect_value(t, result, sq.Result.OK)
+	defer sq.finalize(st)
+	big := strings.repeat("x", LIMIT + 1)
+	testing.expect_value(t, bind(st, 1, &big, type_info_of(string)), "SQLite does not take it: string or blob too big")
+	small := "x"
+	testing.expect_value(t, bind(st, 1, &small, type_info_of(string)), "")
+}
+
+// execute with SQL that only reads says how many rows it gives, as on Postgres, and nothing of an earlier turn.
+@(test)
+execute_that_only_reads :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("execute_reads")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	LOOK :: "select id from rows"
+	GROW :: "update rows set name = name || '!'"
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		look :: proc(caps: ^Change_Caps) -> i64 {
+			return i64(runik.execute(&caps.sql, LOOK))
+		}
+		grow :: proc(caps: ^Change_Caps) -> i64 {
+			return i64(runik.execute(&caps.sql, GROW))
+		}
+		rows_contract(app)
+		runik.route(app, "POST /look", type_of(look), look)
+		runik.route(app, "POST /grow", type_of(grow), grow)
+		runik.queries(app, {{name = "look.sql", data = transmute([]byte)string(LOOK)}, {name = "grow.sql", data = transmute([]byte)string(GROW)}})
+	}, path), "")
+	defer runik.close(&app)
+	suite.ask(&app, "POST /row")
+	suite.ask(&app, "POST /row")
+	testing.expect_value(t, suite.show(suite.ask(&app, "POST /grow")), "200 2")
+	testing.expect_value(t, suite.show(suite.ask(&app, "POST /look")), "200 2")
+	suite.ask(&app, "POST /row")
+	testing.expect_value(t, suite.show(suite.ask(&app, "POST /look")), "200 3")
+}
+
+// `select *` gives the columns in the order of the table. When somebody makes the table again with another
+// order while the app is open, the values still go into the fields of their names.
+@(test)
+columns_in_another_order :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("star")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	STAR :: "select * from people order by id"
+	Person :: struct {
+		id:    runik.Id,
+		first: string,
+		last:  string,
+	}
+	Caps :: struct {
+		now:    runik.Time,
+		people: runik.Cap(Person, runik.Id, {.Read}, runik.No_Failure),
+		sql:    runik.Sql({.Read}, runik.No_Failure),
+	}
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		list :: proc(caps: ^Caps) -> []Person {
+			return runik.query(&caps.sql, STAR, Person)
+		}
+		runik.table(app, "people", Person)
+		runik.route(app, "GET /people", type_of(list), list)
+		runik.queries(app, {{name = "star.sql", data = transmute([]byte)string(STAR)}})
+	}, path), "")
+	defer runik.close(&app)
+	look(t, path, "insert into people (first, last) values ('Ada', 'Lovelace')")
+	PEOPLE :: `200 [{"id":1,"first":"Ada","last":"Lovelace"}]`
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /people")), PEOPLE)
+	look(t, path, "create table new (id integer primary key autoincrement, last text not null, first text not null) strict; insert into new (id, last, first) select id, last, first from people; drop table people; alter table new rename to people")
+	testing.expect_value(t, suite.show(suite.ask(&app, "GET /people")), PEOPLE)
+}
+
+// An answer of many rows is too big also when their values are null: each row takes room.
+@(test)
+many_rows_of_nothing :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("nothing")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	NOTHING :: "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) select null from n"
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		nothing :: proc(caps: ^Look_Caps) -> i64 {
+			return i64(len(runik.query(&caps.sql, NOTHING, Maybe(string))))
+		}
+		rows_contract(app)
+		runik.route(app, "GET /nothing", type_of(nothing), nothing)
+		runik.queries(app, {{name = "nothing.sql", data = transmute([]byte)string(NOTHING)}})
+	}, path), "")
+	defer runik.close(&app)
+	got := suite.ask(&app, "GET /nothing")
+	testing.expect_value(t, got.status, 500)
+	testing.expect(t, strings.contains(got.fault, "queries/nothing.sql: the answer has more than 16777216 bytes"), got.fault)
+}
+
 // A query whose answer depends on when it is asked fails, even when it is the value of a row that says 'now'.
 @(test)
 the_clock :: proc(t: ^testing.T) {

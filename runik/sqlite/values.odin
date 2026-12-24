@@ -159,10 +159,13 @@ UNWRITABLE :: "something that could not be read back: a number or a time that JS
 bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want := Want.Any) -> (problem: string) {
 	type := type
 	at := c.int(n)
+	took :: proc(result: sq.Result) -> string {
+		return "" if result == .OK else fmt.aprintf("SQLite does not take it: %s", sq.errstr(result))
+	}
+	result: sq.Result
 	if runik.is_maybe(type) {
 		if !runik.has_value(value, type) {
-			sq.bind_null(st, at)
-			return
+			return took(sq.bind_null(st, at))
 		}
 		type = runik.plain_type(type)
 	}
@@ -170,13 +173,13 @@ bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want
 	is_number := false
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
-		sq.bind_int64(st, at, runik.whole(value, type))
+		result = sq.bind_int64(st, at, runik.whole(value, type))
 		is_number = true
 	case ^runtime.Type_Info_Float:
-		sq.bind_double(st, at, f64((^f32)(value)^) if type.size == 4 else (^f64)(value)^)
+		result = sq.bind_double(st, at, f64((^f32)(value)^) if type.size == 4 else (^f64)(value)^)
 		is_number = true
 	case ^runtime.Type_Info_Boolean:
-		sq.bind_int64(st, at, 1 if (^bool)(value)^ else 0)
+		result = sq.bind_int64(st, at, 1 if (^bool)(value)^ else 0)
 		is_number = true
 	case ^runtime.Type_Info_String:
 		text = (^string)(value)^
@@ -197,12 +200,11 @@ bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want
 	case want == .Number && !is_number:
 		return fmt.aprintf("the SQL compares it with a number, and the handler gives a %s", runik.type_text(type))
 	case is_number:
-		return
+		return took(result)
 	}
 	// Without an address SQLite takes a text for null, and an empty text has none.
 	@(static) nothing := "x"
-	sq.bind_text(st, at, raw_data(text) if len(text) > 0 else raw_data(nothing), c.int(len(text)), sq.STATIC)
-	return
+	return took(sq.bind_text(st, at, raw_data(text) if len(text) > 0 else raw_data(nothing), c.int(len(text)), sq.STATIC))
 }
 
 // read_column puts one column of the row that a statement is on into a field. Text is copied to
