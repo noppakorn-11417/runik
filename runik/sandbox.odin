@@ -1025,6 +1025,9 @@ size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)
 		size = elements.len * t.elem_size + t.elem.align
+		if is_flat(t.elem) {
+			return
+		}
 		for i in 0 ..< elements.len {
 			size += size_behind(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem)
 		}
@@ -1110,6 +1113,9 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 		}
 		free^ += elements.len * t.elem_size
 		mem.copy(&memory[at], elements.data, elements.len * t.elem_size)
+		if is_flat(t.elem) {
+			return
+		}
 		for i in 0 ..< elements.len {
 			copy_in(memory, free, &memory[at + i * t.elem_size], t.elem)
 		}
@@ -1202,6 +1208,9 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		data, _ := mem.alloc(len(bytes), t.elem.align)
 		mem.copy(data, raw_data(bytes), len(bytes))
 		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
+		if is_flat(t.elem) {
+			return true
+		}
 		for i in 0 ..< elements.len {
 			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames, depth) or_return
 		}

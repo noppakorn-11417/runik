@@ -986,6 +986,16 @@ is_maybe :: proc(type: ^runtime.Type_Info) -> bool {
 	return ok && len(t.variants) == 1
 }
 
+// is_flat says that a value of this type is all there is of it: it points at nothing, and there is no rule inside
+// it. So a list of them, such as runik.Bytes, is copied as a whole, and nobody looks at each element.
+is_flat :: proc(type: ^runtime.Type_Info) -> bool {
+	#partial switch _ in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_Integer, ^runtime.Type_Info_Float, ^runtime.Type_Info_Boolean, ^runtime.Type_Info_Enum:
+		return true
+	}
+	return false
+}
+
 // plain_type is T for a Maybe(T), and any other type itself.
 plain_type :: proc(type: ^runtime.Type_Info) -> ^runtime.Type_Info {
 	if t, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); ok && len(t.variants) == 1 {

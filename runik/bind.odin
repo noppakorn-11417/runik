@@ -255,6 +255,9 @@ broken_rule :: proc(value: any) -> (problem: string) {
 			}
 		}
 	case ^runtime.Type_Info_Slice:
+		if is_flat(t.elem) {
+			return ""
+		}
 		slice := (^runtime.Raw_Slice)(value.data)
 		for i in 0 ..< slice.len {
 			element := any{rawptr(uintptr(slice.data) + uintptr(i * t.elem_size)), t.elem.id}

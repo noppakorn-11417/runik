@@ -988,7 +988,7 @@ dangles_below :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr, 
 		if frames - uintptr(elements.data) < FRAMES {
 			return true
 		}
-		if looked^ += elements.len * t.elem_size; looked^ > MEMORY_LIMIT {
+		if looked^ += elements.len * t.elem_size; looked^ > MEMORY_LIMIT || is_flat(t.elem) {
 			return false
 		}
 		for i in 0 ..< elements.len {
