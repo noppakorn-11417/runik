@@ -260,3 +260,23 @@ interface Answers {
   nameless(): Plain[]; //! what goes into a page is a model, so that its values have names
 }
 
+
+// Rows that stand in a file of data: nobody writes them, they are found by their ids, and no database has them.
+@data("stock")
+@index("item")
+model Stock { //! @index belongs in a model with @table: the rows of @data are found in the order of their ids
+  id: Id;
+  item: string;
+  @unique code: string; //! @unique belongs in a model with @table: the rows of @data are found in the order of their ids
+}
+
+@table("both_table")
+@data("both_file")
+model Both { //! rows stand either in a table or in a file of data, not in both
+  id: Id;
+}
+
+@route("/stock")
+interface Stocks {
+  @post @creates(Stock) add(item: string, code: string): Stock; //! nobody writes the rows of Stock: they stand in data/stock.json
+}

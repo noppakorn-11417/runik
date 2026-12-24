@@ -10,6 +10,14 @@ namespace Hello;
 
 model TooLoud is Failure<422, "too_loud">;
 
+/** Ways to say hello. They stand in data/languages.json, and nobody writes them. */
+@data("languages")
+model Language {
+  id: Id;
+  name: string;
+  word: string;
+}
+
 model Greeting {
   text: string;
   at: utcDateTime;
@@ -22,6 +30,12 @@ interface Hello {
   greet(@query @maxLength(40) name?: string = "world"): Greeting | TooLoud;
 
   /** Adds up what it is given. */
+  /** The first ways to say hello, as many as asked for. */
+  @get
+  @route("/languages")
+  @reads(Language)
+  languages(@query @minValue(1) @maxValue(100) limit?: int32 = 100): Language[];
+
   @post
   @route("/sum")
   sum(@maxItems(100) numbers: int64[]): Total;
@@ -30,49 +44,4 @@ interface Hello {
 model Total {
   sum: int64;
   count: int32;
-}
-
-/** The items on offer. They stand in data/dataset.json, and nobody writes them. */
-@data("dataset")
-model Item {
-  id: Id;
-  name: string;
-  category: string;
-  price: int32;
-  quantity: int32;
-  active: boolean;
-  tags: string[];
-  rating: Rating;
-}
-
-model Rating {
-  score: int32;
-  count: int32;
-}
-
-/** An item as it is offered: with its total for a number of each. */
-model Offer {
-  id: Item.id;
-  name: string;
-  category: string;
-  price: int32;
-  quantity: int32;
-  active: boolean;
-  tags: string[];
-  rating: Rating;
-  total: int64;
-}
-
-model Listing {
-  items: Offer[];
-  count: int32;
-}
-
-@route("/json")
-interface Items {
-  /** The first items, each with what `m` of it would cost. */
-  @get
-  @route("/{count}")
-  @reads(Item)
-  items(@path @minValue(0) @maxValue(1000) count: int32, @query m?: int64 = 1): Listing;
 }

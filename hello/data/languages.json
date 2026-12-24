@@ -1,0 +1,7 @@
+[
+	{"id": 1, "name": "English", "word": "hello"},
+	{"id": 2, "name": "Thai", "word": "สวัสดี"},
+	{"id": 3, "name": "Japanese", "word": "こんにちは"},
+	{"id": 4, "name": "German", "word": "hallo"},
+	{"id": 5, "name": "Spanish", "word": "hola"}
+]

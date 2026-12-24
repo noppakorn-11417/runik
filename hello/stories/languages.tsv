@@ -1,0 +1,3 @@
+# The ways to say hello stand in data/languages.json from the start, in the order of their ids.
+2026-12-23T09:00:04Z	-	GET /hello/languages	{"limit": 2}	200	[{"id":1,"name":"English","word":"hello"},{"id":2,"name":"Thai","word":"สวัสดี"}]	-
+2026-12-23T09:00:05Z	-	GET /hello/languages	{}	200	[{"id":1,"name":"English","word":"hello"},{"id":2,"name":"Thai","word":"สวัสดี"},{"id":3,"name":"Japanese","word":"こんにちは"},{"id":4,"name":"German","word":"hallo"},{"id":5,"name":"Spanish","word":"hola"}]	-

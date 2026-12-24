@@ -1,0 +1,15 @@
+A row of a file of data does not fit its model. The app would answer with a row that its contract does not have.
+
+expect: test FAILED
+shows: hello/data/languages.json: 3.word: wrong type
+
+--- a/hello/data/languages.json
++++ b/hello/data/languages.json
+@@ -2,6 +2,6 @@
+ 	{"id": 1, "name": "English", "word": "hello"},
+ 	{"id": 2, "name": "Thai", "word": "สวัสดี"},
+ 	{"id": 3, "name": "Japanese", "word": "こんにちは"},
+-	{"id": 4, "name": "German", "word": "hallo"},
++	{"id": 4, "name": "German", "word": 4},
+ 	{"id": 5, "name": "Spanish", "word": "hola"}
+ ]

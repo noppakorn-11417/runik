@@ -19,21 +19,6 @@ hello_sum :: proc(caps: ^Hello_Sum_Caps, input: Hello_Sum_Request) -> (total: To
 	return
 }
 
-items_items :: proc(caps: ^Items_Items_Caps, input: Items_Items_Request) -> Listing {
-	found := runik.find(&caps.dataset, limit = int(input.count))
-	offers := make([]Offer, len(found))
-	for item, i in found {
-		offers[i] = {
-			id       = item.id,
-			name     = item.name,
-			category = item.category,
-			price    = item.price,
-			quantity = item.quantity,
-			active   = item.active,
-			tags     = item.tags,
-			rating   = item.rating,
-			total    = i64(item.price) * i64(item.quantity) * input.m,
-		}
-	}
-	return {items = offers, count = i32(len(offers))}
+hello_languages :: proc(caps: ^Hello_Languages_Caps, input: Hello_Languages_Request) -> []Language {
+	return runik.find(&caps.languages, limit = int(input.limit))
 }
