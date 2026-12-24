@@ -2,6 +2,7 @@
 b9e6e267fa7f9bb718614368826c9544b480474a notes/contract.tsp
 212ba9377422216d06c6551b7cc934e7e758082b notes/contract.gen.odin
 98a026577ce72788dd981a7d8bbdea6361eae574 notes/database.gen.odin
+072be7a0bd81fadc99b6fe5d63e4434ef34ad0a4 notes/memory.txt
 e80647bfd8af6aae364a00e31e848d116171a50e notes/queries.txt
 cd65ffa92fed4c77416955aed1b48dc48a065038 notes/stories/changed_first.tsv
 c1537921bca20cbeb1c8a107f4e1d8562ab81b20 notes/stories/default_page.tsv

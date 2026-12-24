@@ -13,9 +13,17 @@ runik.read
 runik.update
 core:fmt.aprintf
 core:fmt.tprintf
+core:log.debugf
+core:log.errorf
+core:log.infof
+core:log.warnf
 core:math.ceil
 core:math.floor
 core:math.round
+core:math/rand.choice
+core:math/rand.float64
+core:math/rand.int_max
+core:math/rand.shuffle
 core:slice.clone
 core:slice.concatenate
 core:slice.contains
