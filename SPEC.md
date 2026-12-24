@@ -150,6 +150,18 @@ A handler uses `core:log` (`debugf`, `infof`, `warnf`, `errorf`) and `core:math/
 
 A request that asks for no number has no seed, and pays nothing for it.
 
+## Waiting
+
+An operation with `@waits` in the contract has a field `wait: runik.Wait` in its caps, and its handler may let time pass with `runik.wait(&caps.wait, 250 * runik.MILLISECOND)`. Without the decorator, `runik.wait` does not compile.
+
+- A wait is a question like the others. The run of the handler ends there, a timer of the event loop of the thread of the turn starts it again, and then the answer is there. Nobody waits on a thread meanwhile. A handler that runs in the program itself waits inside its question, as it does for the database, on the thread that `serve --native` keeps for that.
+- Never too early: the handler goes on only when the whole time has passed on the clock that never goes back, counted from when it asked. A timer of the system that fires early starts a new timer for the rest. A wait of 0 goes on at once, without a timer.
+- Less than nothing, or more than a minute, is a 500. So is a wait after the first question to the database, because the turn would hold its connection for nothing. Before it, a turn that waits holds nothing.
+- A handler that waits for another time when it starts again is at fault, as for any other question.
+- Stories, `replay`, `serve --record` and `caught` do not wait at all: the time of a turn there is the one in its line. `caps.now` does not move while a turn waits, live or not.
+- A server that closes answers the turns that wait when their time has passed, so it takes as long as the longest wait, at most a minute.
+- `core:nbio` keeps its timers in a heap of its own: one entry of 16 bytes for each wait, and log(n) to add or take one. 32,000 waits at once are nothing to it.
+
 ## Postgres
 
 `DATABASE_URL` says where the database is. The user in it has to own the tables and be able to create roles. The app talks to Postgres through `libpq`. It needs the connection of this owner only to open: Postgres reads every query for every role that has SQL ahead of time, and then the app closes that connection. So no request waits for it, or fails when it breaks.

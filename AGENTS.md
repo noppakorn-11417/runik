@@ -55,7 +55,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q) -> []Note` | the rows that a query of yours gives. See below |
 | `runik.query_one(&caps.sql, #load("queries/one.sql", string), Note, Not_Found{"no such note"}, input.id) -> (Note, failure)` | for one row. When there is none, `or_return` answers with the failure. With `nil` there it has to be one row |
 | `runik.execute(&caps.sql, #load("queries/clear.sql", string), input.id) -> int` | for SQL that changes rows and gives none. It says how many it changed, and you have to look at that |
-| `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * 60 * 1_000_000` is "more than a day ago" |
+| `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * runik.MINUTE` is "more than a day ago". `runik.MILLISECOND`, `runik.SECOND` and `runik.MINUTE` are Times too |
+| `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
 - An operation sees what it wrote itself. Others see it when the operation has succeeded.
@@ -71,6 +72,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
 - `log.infof("note %d has %d words", i64(note.id), count)` writes a line to the log, and so do `log.debugf`, `log.warnf` and `log.errorf`. The lines of a request come out when it is over, each once, with its id, its operation and its status. A line is for whoever runs the app, and no answer depends on it.
+- A wait is a question like the others: the handler ends there, and starts again from its first line when the time has passed. Nobody waits on a thread meanwhile. Waiting after a question to the database, less than nothing or more than a minute is a 500. `caught` makes no mistakes in a wait, because no story can see one.
 - `rand.int_max(6)`, `rand.float64()`, `rand.choice(names)` and `rand.shuffle(names)` of `core:math/rand` give random numbers. In a story they come from the line, so it gets the same ones every time. Write down what the story answers after you have looked at it once. A random number is no secret: a record has the seed.
 - A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. What a handler does again when it starts again counts again, and all its starts together may use 1,000 million: so ask for much at once, and calculate after the last question. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
 
