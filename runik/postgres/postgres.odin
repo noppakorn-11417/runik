@@ -837,6 +837,13 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 			counts_ids = .Create in rights
 		}
 	}
+	// A table that no operation writes is somebody else's, and the app does not change it.
+	changes := written || len(existing) == 0
+	for i in 0 ..< int(fields.field_count) {
+		if !present[i] && !changes {
+			wrong(&problems, "table %s has no column %s for %v.%s, and no operation writes the table, so the app does not add it: add the column, or take the field out", table.name, runik.json_name(fields, i), table.type, fields.names[i])
+		}
+	}
 	if len(problems.buf) > 0 {
 		return strings.to_string(problems)
 	}
@@ -914,10 +921,14 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 
 	// What the contract says about the fields: rows are found by them, or their value is in one row only.
 	for &index, n in table.indexes {
+		wanted := contract_columns(fields, &index)
 		if made[n] {
 			continue
 		}
-		wanted := contract_columns(fields, &index)
+		if !changes {
+			fmt.eprintfln("runik: table %s has no %sindex on %s, and no operation writes the table, so the app does not make one", table.name, "unique " if index.unique else "", strings.join(wanted, ", "))
+			continue
+		}
 		columns := strings.builder_make()
 		for column, i in wanted {
 			fmt.sbprintf(&columns, `%s"%s"`, ", " if i > 0 else "", column)
@@ -952,7 +963,7 @@ fit_table :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 				store.taken[strings.clone(row.name, store.app.memory)] = &index
 			}
 		}
-		if found {
+		if found || !changes {
 			continue
 		}
 		ours := own_index(table.name, wanted)
