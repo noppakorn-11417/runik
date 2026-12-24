@@ -46,7 +46,10 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_count         = 1 if app.tries else app.threads,
 		handlers             = {http.body_parser, http.handler(&front, answer)},
 		thread_initializer   = gather,
-		thread_deinitializer = write_gathered,
+		thread_deinitializer = proc() {
+			write_gathered()
+			forget_encoders()
+		},
 		tls                  = certificate.provider,
 		tls_port             = https.port,
 	})
@@ -124,6 +127,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		}
 	}
 	since, now, id := time.tick_now(), time_now(), next_request()
+	if app.compress {
+		http.context_add(ctx, accepted(ctx))
+	}
 	// The server leaves out the body of the answer to a HEAD itself.
 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
 	body, ok := http.body_parser_collect(ctx)
@@ -248,15 +254,14 @@ send :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	if out.allow != "" {
 		http.set_header(ctx, "Allow", out.allow)
 	}
-	if out.content != "" {
-		http.set_header(ctx, "Content-Type", out.content)
-		http.respond_bytes(ctx, transmute([]byte)out.page)
-		return
+	body, content := out.page, out.content
+	if content == "" {
+		if out.response == "" {
+			http.respond(ctx)
+			return
+		}
+		body, content = out.response, "application/json"
 	}
-	if out.response == "" {
-		http.respond(ctx)
-		return
-	}
-	http.set_header(ctx, "Content-Type", "application/json")
-	http.respond_bytes(ctx, transmute([]byte)out.response)
+	http.set_header(ctx, "Content-Type", content)
+	http.respond_bytes(ctx, compress(ctx, transmute([]byte)body))
 }

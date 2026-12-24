@@ -1,0 +1,18 @@
+An app compresses its answers without serve --compress, where a secret next to what a client sent could give itself away by the length.
+
+expect: test FAILED
+shows: /many answers
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -102,9 +102,7 @@
+ 		}
+ 	}
+ 	since, now, id := time.tick_now(), time_now(), next_request()
+-	if app.compress {
+-		http.context_add(ctx, accepted(ctx))
+-	}
++	http.context_add(ctx, accepted(ctx))
+ 	// The server leaves out the body of the answer to a HEAD itself.
+ 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
+ 	body, ok := http.body_parser_collect(ctx)

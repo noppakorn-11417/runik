@@ -539,6 +539,7 @@ when DEV {
 		}
 		app := dev.app
 		next := App {
+			compress    = app.compress,
 			data_folder = app.data_folder,
 		}
 		fresh := new(Memory, runtime.heap_allocator())

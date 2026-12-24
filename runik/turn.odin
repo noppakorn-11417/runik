@@ -39,6 +39,7 @@ App :: struct {
 	waiting:     [dynamic]^Turn,
 	record:      ^os.File, // every request is written here in the form of a story. nil keeps no record
 	quiet:       bool, // serve writes no line for each request
+	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
 }
 
 Outcome :: struct {

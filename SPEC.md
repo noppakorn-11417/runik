@@ -74,6 +74,18 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - Only a file that is there can be asked for. A path is looked up, and is never made into the name of a file, so `..` does not lead out of the folder. A file whose name starts with a dot is not sent.
 - `./generate` sees whether an app has the folder `web` and which folders are in it, and writes that into `contract.gen.odin`. After a new folder, run `./generate` again. The files do not go into the module of the sandbox, because the app makes its memory new for every turn.
 
+## Compression
+
+`serve --compress` sends answers and files of `web/` as brotli or gzip to a client that takes that. It is off unless it is asked for, and then nothing is compressed and no request costs more.
+
+- **What.** An answer of an operation that is JSON, HTML or text, and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
+- **Who takes what.** `Accept-Encoding` is read as RFC 9110 says: weights, `q=0` for "not this one", `*` for every coding that it does not name, `identity`, any case, spaces, and several lines of it. The coding with the highest weight wins, and brotli when gzip weighs the same, because it is smaller. The answer goes out as it is when the client weighs `identity` more, or takes neither: it never gets 406. Without `Accept-Encoding` nothing is compressed.
+- **Headers.** An answer that could have been compressed has `Vary: Accept-Encoding`, also when this one was not, so that a cache keeps one for each kind of client. `Content-Length` is that of what goes out, also for `HEAD`.
+- **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out.
+- **When.** An answer is compressed on the request that it answers, with brotli at quality 2 or gzip at level 6. A file of `web/` is compressed once, when the app opens, at the highest levels: brotli 11 and gzip 12, which takes about two seconds for each MB of text. `./dev` takes the levels of answers for files, so that it still takes over a saved file within a second.
+- **Memory.** Each thread of the server keeps its encoders, and uses them again for every answer: 1 MB for brotli, which is what brotli needs at its level for the largest answer, and 844 KB for gzip, each the first time that the thread needs it. An answer takes room as large as itself for its compressed form, from the memory of its request. An encoder that fails, for want of memory or anything else, sends the answer as it was.
+- **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
+
 ## Changing an app while it runs
 
 `./dev [app] [port]` opens an app as `./serve` does, with the same database, and watches the files of the app. What it does when one is saved depends on the file:
@@ -257,7 +269,7 @@ In a block with nothing in it to make wrong, such as a `case` that only returns 
 ## Commands
 
 ```
-./setup                          builds the pinned compiler and SQLite, and downloads wasmtime (once, the first time)
+./setup                          builds the pinned compiler, SQLite, brotli and libdeflate, and downloads wasmtime (once, the first time)
 ./serve [app] [port]             opens an app at 127.0.0.1 (default notes 8080), with Postgres if the app uses it. On SQLite the rows are in data/<app>.db
 ./dev [app] [port]               like ./serve, and takes over what is saved while the app runs
 ./release [app]                  builds the program for production, which runs the handlers in the sandbox
@@ -268,6 +280,7 @@ build/notes_release serve [port] opens only the app, with the database that DATA
     --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
     --https <port>               answers HTTPS on this port as well, with --certificate <file> and --key <file>
     --quiet                      writes no line for each request
+    --compress                   sends answers and files of web as brotli or gzip to a client that takes that, see Compression
     --no-database                opens it without its database: an operation with a table answers 503, the others work
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story
 build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs

@@ -39,6 +39,9 @@ USAGE :: `usage:
                         the whole app with it
     --quiet             write no line for each request. What handlers log, and what went wrong, still
                         comes out
+    --compress          send answers and files of web as brotli or gzip to a client that takes that.
+                        Off by default: an answer that holds a secret next to what a client sent can give
+                        the secret away by its length, also over TLS (BREACH)
     --no-database       open without the database. An operation with a table answers 503, and the others
                         and the files of web work
   replay <file>         run today's handlers on a record or a story and print the differences
@@ -77,6 +80,8 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			o.native = true
 		case rest[i] == "--quiet":
 			o.quiet = true
+		case rest[i] == "--compress":
+			o.compress = true
 		case rest[i] == "--no-database":
 			o.no_database = true
 		case rest[i] == "--record" && i + 1 < len(rest):
@@ -159,6 +164,7 @@ Options :: struct {
 	key:         string,
 	native:      bool,
 	quiet:       bool,
+	compress:    bool,
 	no_database: bool,
 }
 
@@ -217,7 +223,9 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 	if module == nil && !o.native {
 		return "this program has no sandbox for its handlers. ./release builds one that has, and `serve --native` goes without"
 	}
-	app: App
+	app := App {
+		compress = o.compress, // before the contract is read, so that the files of web are compressed with it
+	}
 	when DEV {
 		app.learns = true
 	}

@@ -36,6 +36,7 @@ Runik is a thin layer on the work of others:
 * [TypeSpec](https://typespec.io), for the contract
 * [wasmtime](https://wasmtime.dev), for the sandbox
 * [Postgres](https://www.postgresql.org) and its library libpq, or [SQLite](https://sqlite.org), for the data. An app with SQL of its own needs version 17 or 18 of Postgres
+* [brotli](https://github.com/google/brotli) and [libdeflate](https://github.com/ebiggers/libdeflate), for answers that go out compressed
 
 It is tested on macOS with Apple silicon and on Debian 13. You also need Node 22 or newer, to turn a contract into Odin, and Docker, for a Postgres to try things with. An app on SQLite does without Docker.
 
@@ -131,6 +132,8 @@ http://127.0.0.1:8080
 The first time this starts Postgres in Docker. The table is made for you. With `@database("sqlite")` in the contract there is nothing to start, and the rows are in `data/todo.db`.
 
 Unless it is told otherwise, an app answers only on 127.0.0.1, so nothing else can reach it. `build/todo_release serve --address 0.0.0.0` opens it to other machines, as a container needs. The framework has no login yet: it does not ask who sends a request. Whoever opens an app to a network puts something in front of it that asks who is there. `serve --https 8443 --certificate cert.pem --key key.pem` answers HTTPS there as well, next to plain HTTP, and takes over a renewed certificate without a restart. It needs OpenSSL 3 on the machine (`brew install openssl@3`, or `apt install libssl3`).
+
+`build/todo_release serve --compress` sends answers and the files of `web/` as brotli or gzip to a browser that takes them: a list of a few KB of JSON goes out at a fifth of its size. It is off unless you ask for it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make the browser send requests and sees how long the answers are can find the secret a letter at a time, over HTTPS too ([BREACH](https://www.breachattack.com)). Leave it off for such an app.
 
 ### Try it
 

@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:hash"
 import http "http"
 import "core:math/rand"
+import "core:mem"
 import "core:net"
 import "core:os"
 import "core:reflect"
@@ -97,6 +98,16 @@ echo_search :: proc(caps: ^None, input: Search) -> Search {
 @(private = "file")
 fixed :: proc(caps: ^None) -> Tag {
 	return {"fixed"}
+}
+
+// An answer long enough to be compressed.
+@(private = "file")
+many_tags :: proc(caps: ^None) -> []Tag {
+	tags := make([]Tag, 100)
+	for &tag in tags {
+		tag.text = "one of many tags"
+	}
+	return tags
 }
 
 @(private = "file")
@@ -893,6 +904,38 @@ https_next_to_http :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, {https = "four", certificate = "server.crt", key = "server.key"}), `"four" is not a port`)
 }
 
+// ask_on sends a request on a connection of its own to the server at this port of 127.0.0.1, and gives the
+// whole answer. The request is the first line without the version, and then the lines of the header.
+@(private = "file")
+ask_on :: proc(port: int, request: string) -> string {
+	socket, err := net.dial_tcp(net.IP4_Loopback, port)
+	fmt.assertf(err == nil, "%v", err)
+	defer net.close(socket)
+	line, _, more := strings.partition(request, "\r\n")
+	net.send_tcp(socket, transmute([]byte)fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
+	answer := make([dynamic]byte, context.temp_allocator)
+	room: [1024]byte
+	for {
+		n, recv_err := net.recv_tcp(socket, room[:])
+		if n == 0 || recv_err != nil {
+			break
+		}
+		append(&answer, ..room[:n])
+	}
+	return string(answer[:])
+}
+
+@(private = "file")
+header :: proc(answer, name: string) -> string {
+	head, _, _ := strings.partition(answer, "\r\n\r\n")
+	at := strings.index(head, fmt.tprintf("\r\n%s: ", name))
+	if at < 0 {
+		return ""
+	}
+	value := head[at + len(name) + 4:]
+	return value[:strings.index(value, "\r\n")] if strings.contains(value, "\r\n") else value
+}
+
 // A file of web comes with its type and ETag, and a browser that has it hears 304. Nothing else is a file.
 @(test)
 files_of_web :: proc(t: ^testing.T) {
@@ -905,7 +948,8 @@ files_of_web :: proc(t: ^testing.T) {
 	expect_open(t, &running.app, proc(app: ^App) {
 		test_contract(app)
 		web(app, "web", {{"index.html", transmute([]byte)string("<p>hello</p>")}, {".DS_Store", {1, 2}}, {"logo.svg", transmute([]byte)string("<svg/>")}})
-		web(app, "web/css", {{"site.css", transmute([]byte)string("p {}")}})
+		web(app, "web/css", {{"site.css", transmute([]byte)string("p {}")}, {"long.css", #load("../SPEC.md")}})
+		route(app, "GET /many", type_of(many_tags), many_tags)
 	})
 	server := thread.create_and_start(proc() {
 		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
@@ -916,29 +960,7 @@ files_of_web :: proc(t: ^testing.T) {
 	})
 	sync.wait(&running.is_open)
 	ask :: proc(request: string) -> string {
-		socket, err := net.dial_tcp(net.IP4_Loopback, running.server.endpoint.port)
-		fmt.assertf(err == nil, "%v", err)
-		defer net.close(socket)
-		line, _, more := strings.partition(request, "\r\n")
-		net.send_tcp(socket, transmute([]byte)fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
-		answer := make([dynamic]byte, context.temp_allocator)
-		room: [1024]byte
-		for {
-			n, recv_err := net.recv_tcp(socket, room[:])
-			if n == 0 || recv_err != nil {
-				break
-			}
-			append(&answer, ..room[:n])
-		}
-		return string(answer[:])
-	}
-	header :: proc(answer, name: string) -> string {
-		at := strings.index(answer, fmt.tprintf("\r\n%s: ", name))
-		if at < 0 {
-			return ""
-		}
-		value := answer[at + len(name) + 4:]
-		return value[:strings.index(value, "\r\n")]
+		return ask_on(running.server.endpoint.port, request)
 	}
 
 	index := ask("GET /")
@@ -961,6 +983,11 @@ files_of_web :: proc(t: ^testing.T) {
 	}
 	// The operations stay where they are.
 	testing.expect(t, strings.has_prefix(ask("GET /search/fixed"), "HTTP/1.1 200"))
+	// Nothing is compressed without serve --compress.
+	for path in ([]string{"/many", "/css/long.css"}) {
+		answer := ask(fmt.tprintf("GET %s\r\nAccept-Encoding: gzip, br", path))
+		testing.expectf(t, header(answer, "Content-Encoding") == "" && header(answer, "Vary") == "", "%s answers %q", path, answer)
+	}
 
 	http.shutdown_async(running.server)
 	thread.join(server)
@@ -1329,4 +1356,185 @@ a_wait_lets_time_pass :: proc(t: ^testing.T) {
 	story := "2026-12-23T09:00:00Z\t-\tGET /pause/:us\t{\"us\":60000000}\t200\t{\"ratio\":0,\"at\":\"2026-12-23T09:00:00.000Z\"}\t-"
 	testing.expect_value(t, replay(&trying, "story", story), 0)
 	testing.expectf(t, time.tick_since(since) < 10 * time.Second, "a story waited %v", time.tick_since(since))
+}
+
+// decoded is what brotli or gzip had compressed, and what the server would have sent without them.
+@(private = "file")
+decoded :: proc(coding: string, data: string) -> string {
+	out := make([]byte, 4 * mem.Megabyte, context.temp_allocator) // more than any answer of these tests
+	size := uint(len(out))
+	switch coding {
+	case "br":
+		if BrotliDecoderDecompress(len(data), raw_data(data), &size, raw_data(out)) != 1 || size == len(out) {
+			return "not brotli"
+		}
+	case "gzip":
+		decompressor := libdeflate_alloc_decompressor()
+		defer libdeflate_free_decompressor(decompressor)
+		if libdeflate_gzip_decompress(decompressor, raw_data(data), len(data), raw_data(out), len(out), &size) != 0 {
+			return "not gzip"
+		}
+	case:
+		return data
+	}
+	return string(out[:size])
+}
+
+// With serve --compress an answer goes out as brotli or gzip, as Accept-Encoding says, and is the same answer once
+// decompressed. A short one goes out as it is.
+@(test)
+answers_go_out_as_the_client_takes_them :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	running.app.compress = true
+	expect_open(t, &running.app, proc(app: ^App) {
+		test_contract(app)
+		route(app, "GET /many", type_of(many_tags), many_tags)
+	})
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+
+	plain := ask_on(port, "GET /many")
+	_, _, whole := strings.partition(plain, "\r\n\r\n")
+	testing.expectf(t, len(whole) > SHORTEST_COMPRESSED && strings.has_prefix(whole, `[{"text":"one of many tags"},`), "%s", plain)
+	testing.expect_value(t, header(plain, "Content-Encoding"), "")
+	testing.expect_value(t, header(plain, "Vary"), "Accept-Encoding")
+	Case :: struct {
+		accept, coding: string,
+	}
+	for c in ([]Case {
+			{"gzip", "gzip"},
+			{"br", "br"},
+			{"gzip, br", "br"},
+			{"gzip, deflate, br, zstd", "br"}, // a browser
+			{"*", "br"},
+			{"x-gzip", "gzip"},
+			{"BR;Q=0.5 , GZIP", "gzip"},
+			{"br ; q=0.8,gzip;q=0.801", "gzip"},
+			{"br;q=0, *", "gzip"},
+			{"gzip;q=0.5\r\nAccept-Encoding: br;q=0.6", "br"}, // in two lines
+			{"identity", ""},
+			{"", ""},
+			{"compress, deflate", ""},
+			{"gzip;q=0, br;q=0", ""},
+			{"*;q=0", ""},
+			{"gzip;q=0.5, identity", ""},
+			{"gzip;q=1.5, br;q=0.0001, br;q=x", ""}, // weights that cannot be read
+		}) {
+		answer := ask_on(port, fmt.tprintf("GET /many\r\nAccept-Encoding: %s", c.accept))
+		_, _, body := strings.partition(answer, "\r\n\r\n")
+		coding := header(answer, "Content-Encoding")
+		testing.expectf(t, coding == c.coding, "Accept-Encoding: %s gets %q", c.accept, coding)
+		testing.expectf(t, decoded(coding, body) == whole, "Accept-Encoding: %s gets another answer", c.accept)
+		testing.expect_value(t, header(answer, "Content-Length"), fmt.tprint(len(body)))
+		testing.expect_value(t, header(answer, "Vary"), "Accept-Encoding")
+	}
+	// A HEAD says how long the GET is.
+	get, head := ask_on(port, "GET /many\r\nAccept-Encoding: br"), ask_on(port, "HEAD /many\r\nAccept-Encoding: br")
+	testing.expect_value(t, header(head, "Content-Encoding"), "br")
+	testing.expect_value(t, header(head, "Content-Length"), header(get, "Content-Length"))
+	testing.expect(t, strings.has_suffix(head, "\r\n\r\n"), head)
+	short := ask_on(port, "GET /search/fixed\r\nAccept-Encoding: br")
+	testing.expectf(t, strings.has_suffix(short, `{"text":"fixed"}`) && header(short, "Content-Encoding") == "" && header(short, "Vary") == "", "%s", short)
+
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+	free_all(context.temp_allocator)
+}
+
+// With serve --compress a file of web that is text goes out as brotli or gzip, each with an ETag of its own. A
+// picture and a short file go out as they are.
+@(test)
+files_of_web_go_out_compressed :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	running.app.compress = true
+	expect_open(t, &running.app, proc(app: ^App) {
+		web(app, "web", {{"index.html", #load("../SPEC.md")}, {"photo.png", #load("../SPEC.md")}, {"site.css", transmute([]byte)string("p {}")}})
+	})
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	page := string(#load("../SPEC.md"))
+
+	etags: [Coding]string
+	bodies: [Coding]string
+	for coding in Coding {
+		answer := ask_on(port, fmt.tprintf("GET /\r\nAccept-Encoding: %s", CODING_NAMES[coding]))
+		_, _, bodies[coding] = strings.partition(answer, "\r\n\r\n")
+		etags[coding] = header(answer, "ETag")
+		testing.expect_value(t, header(answer, "Content-Encoding"), CODING_NAMES[coding] if coding != .identity else "")
+		testing.expect_value(t, header(answer, "Vary"), "Accept-Encoding")
+		testing.expect_value(t, header(answer, "Content-Type"), "text/html; charset=utf-8")
+		testing.expectf(t, decoded(CODING_NAMES[coding], bodies[coding]) == page, "%v is another file", coding)
+	}
+	testing.expectf(t, len(bodies[.br]) < len(bodies[.gzip]) && len(bodies[.gzip]) < len(page) / 2, "brotli %d, gzip %d, file %d bytes", len(bodies[.br]), len(bodies[.gzip]), len(page))
+	testing.expect_value(t, etags[.br], fmt.tprintf("%s-br\"", etags[.identity][:len(etags[.identity]) - 1]))
+	testing.expect_value(t, etags[.gzip], fmt.tprintf("%s-gzip\"", etags[.identity][:len(etags[.identity]) - 1]))
+
+	// A browser that has the file as brotli hears 304 while it takes brotli, and gets gzip when it takes only that.
+	again := ask_on(port, fmt.tprintf("GET /\r\nAccept-Encoding: br\r\nIf-None-Match: %s", etags[.br]))
+	testing.expectf(t, strings.has_prefix(again, "HTTP/1.1 304") && header(again, "ETag") == etags[.br] && header(again, "Vary") == "Accept-Encoding", "%s", again)
+	other := ask_on(port, fmt.tprintf("GET /\r\nAccept-Encoding: gzip\r\nIf-None-Match: %s", etags[.br]))
+	testing.expectf(t, strings.has_prefix(other, "HTTP/1.1 200") && header(other, "ETag") == etags[.gzip], "%s", other)
+	// HEAD and Range are about the bytes that go out.
+	head := ask_on(port, "HEAD /index.html\r\nAccept-Encoding: br")
+	testing.expect_value(t, header(head, "Content-Length"), fmt.tprint(len(bodies[.br])))
+	part := ask_on(port, "GET /\r\nAccept-Encoding: br\r\nRange: bytes=0-9")
+	testing.expectf(t, strings.has_prefix(part, "HTTP/1.1 206") && strings.has_suffix(part, bodies[.br][:10]), "%s", part)
+
+	for path in ([]string{"/photo.png", "/site.css"}) {
+		answer := ask_on(port, fmt.tprintf("GET %s\r\nAccept-Encoding: br", path))
+		testing.expectf(t, header(answer, "Content-Encoding") == "" && header(answer, "Vary") == "", "%s answers %q", path, answer)
+	}
+
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+	free_all(context.temp_allocator)
+}
+
+// The region of brotli holds what it needs for the largest answer, and an encoder without the memory or the room
+// that it needs says so, and then the answer goes out as it was.
+@(test)
+an_encoder_that_fails_says_so :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	body := strings.repeat(`{"id":1,"text":"one of many tags"},`, 64 * 1024, context.temp_allocator) // 2.2 MB
+	out := make([]byte, len(body), context.temp_allocator)
+	for coding in ([]Coding{.br, .gzip}) {
+		size := encode(coding, transmute([]byte)body, out)
+		testing.expectf(t, size > 0 && decoded(CODING_NAMES[coding], string(out[:size])) == body, "%v gives %d bytes", coding, size)
+		testing.expect_value(t, encode(coding, transmute([]byte)body, out[:16]), 0)
+	}
+	forget_encoders()
+	encoders.region = make([]byte, 64 * 1024, context.temp_allocator)
+	testing.expect_value(t, encode(.br, transmute([]byte)body, out), 0)
+	encoders.region = nil
+	forget_encoders()
 }

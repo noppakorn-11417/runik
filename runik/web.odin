@@ -18,9 +18,13 @@ import "core:strings"
 // file that is there can be asked for, because a path is looked up and never put together.
 @(private)
 Web_File :: struct {
-	path: string, // as a browser asks for it: "/css/site.css"
-	data: []byte,
-	etag: string,
+	path:  string, // as a browser asks for it: "/css/site.css"
+	data:  []byte,
+	etag:  string,
+	coded: [Coding]struct {
+		data: []byte,
+		etag: string,
+	}, // with serve --compress, see compress_file. Empty for a coding that the file does not have
 }
 
 // web takes the files of one folder below web of the app, which #load_directory put inside the program. The
@@ -40,6 +44,9 @@ web :: proc(app: ^App, folder: string, files: []runtime.Load_Directory_File, loc
 			path = fmt.aprintf("/%s%s%s", below, "/" if below != "" else "", file.name),
 			data = file.data,
 			etag = fmt.aprintf(`"%016x"`, hash.fnv64a(file.data)),
+		}
+		if app.compress {
+			compress_file(f)
 		}
 		app.web[f.path] = f
 		if file.name == "index.html" {
@@ -63,7 +70,8 @@ web_in_the_way :: proc(app: ^App) -> (problem: string) {
 	return ""
 }
 
-// answer_with_file answers with the file of web that a GET or a HEAD asks for, and says whether there is one.
+// answer_with_file answers with the file of web that a GET or a HEAD asks for, and says whether there is one. With
+// serve --compress it is the file as brotli or gzip, whichever the client takes, when the file has that.
 @(private)
 answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	if ctx.req.line.method != .Get && ctx.req.line.method != .Head {
@@ -75,12 +83,27 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	if file == nil {
 		return false
 	}
-	data := file.data
+	data, etag := file.data, file.etag
+	if weights := http.context_get(ctx, Accepted); weights != nil {
+		available: bit_set[Coding]
+		for coded, coding in file.coded {
+			if coded.data != nil {
+				available += {coding}
+			}
+		}
+		if available != {} {
+			http.set_header(ctx, .Vary, "Accept-Encoding")
+		}
+		if coding := pick(weights^, available); coding != .identity {
+			data, etag = file.coded[coding].data, file.coded[coding].etag
+			http.set_header(ctx, .Content_Encoding, CODING_NAMES[coding])
+		}
+	}
 	when DEV {
 		// The answer goes out after the app may have taken over another version of the file.
 		data = slice.clone(data, context.temp_allocator)
 	}
-	http.set_header(ctx, .ETag, file.etag)
+	http.set_header(ctx, .ETag, etag)
 	// A browser asks again every time, and mostly hears 304.
 	http.set_header(ctx, .Cache_Control, "no-cache")
 	http.respond_file_content(ctx, file.path, data)
@@ -99,6 +122,10 @@ close_web :: proc(app: ^App) {
 	for file in files {
 		delete(file.path)
 		delete(file.etag)
+		for coded in file.coded {
+			delete(coded.data)
+			delete(coded.etag)
+		}
 		free(file)
 	}
 	delete(app.web)
