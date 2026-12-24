@@ -87,6 +87,13 @@ Sum :: struct {
 	value: f64,
 }
 
+// Whatever a client sends.
+Anything :: struct {
+	value: runik.Json,
+	maybe: Maybe(runik.Json),
+	many:  []runik.Json,
+}
+
 Name_Taken :: distinct runik.Failure(409)
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
@@ -140,6 +147,28 @@ Everything_Count_Lines_Caps :: struct {
 }
 Everything_Count_Lines_Request :: struct {
 	lines: []Order_Line `from:"body" rule:"max=20"`,
+}
+
+// POST /anything
+// Gives back one value of what it is sent.
+Everything_Pick :: #type proc(caps: ^Everything_Pick_Caps, input: Everything_Pick_Request) -> runik.Json
+Everything_Pick_Caps :: struct {
+	now: runik.Time,
+}
+Everything_Pick_Request :: struct {
+	value: runik.Json,
+	maybe: Maybe(runik.Json),
+	many:  []runik.Json,
+}
+
+// POST /keep
+// The body is any JSON.
+Everything_Keep :: #type proc(caps: ^Everything_Keep_Caps, input: Everything_Keep_Request) -> runik.Json
+Everything_Keep_Caps :: struct {
+	now: runik.Time,
+}
+Everything_Keep_Request :: struct {
+	document: runik.Json `from:"body"`,
 }
 
 // GET /ping
@@ -275,6 +304,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /add", Everything_Add_Three, everything_add_three)
 	runik.route(app, "POST /echo", Everything_Echo, everything_echo)
 	runik.route(app, "PUT /lines", Everything_Count_Lines, everything_count_lines)
+	runik.route(app, "POST /anything", Everything_Pick, everything_pick)
+	runik.route(app, "POST /keep", Everything_Keep, everything_keep)
 	runik.route(app, "GET /ping", Admin_Ping, admin_ping)
 	runik.route(app, "POST /orders", Orders_Create, orders_create)
 	runik.route(app, "GET /orders", Orders_List, orders_list)

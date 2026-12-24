@@ -76,6 +76,26 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - `rand.int_max(6)`, `rand.float64()`, `rand.choice(names)` and `rand.shuffle(names)` of `core:math/rand` give random numbers. In a story they come from the line, so it gets the same ones every time. Write down what the story answers after you have looked at it once. A random number is no secret: a record has the seed.
 - A request may use 16 MB of memory and 200 million instructions, read 16 MB from the tables, and use the words above 1,000 times. What a handler does again when it starts again counts again, and all its starts together may use 1,000 million: so ask for much at once, and calculate after the last question. A handler that needs more, crashes or never ends fails its own request with a 500. Do not count on that: it is a bug to fix.
 
+`unknown` in the contract is any JSON, and a `runik.Json` in the handler: `nil` for null, `bool`, `i64` for an integer, `f64` for a number with a fraction or an exponent, `string`, `[]runik.Json` for a list, and `[]runik.Json_Member` for an object, whose members have a `name` and a `value` and keep their order. Take it apart with a `switch`, which names every kind, or ask for one kind with `value.([]runik.Json_Member)`. A procedure that calls itself goes into it: it is at most 64 levels deep. Change a list in place, or make a new one with `make`:
+
+```odin
+// reverse_lists turns every list around, as deep as it goes.
+reverse_lists :: proc(value: runik.Json) {
+	switch v in value {
+	case []runik.Json:
+		slice.reverse(v)
+		for element in v {
+			reverse_lists(element)
+		}
+	case []runik.Json_Member:
+		for member in v {
+			reverse_lists(member.value)
+		}
+	case bool, i64, f64, string:
+	}
+}
+```
+
 ## Queries
 
 A query is a file of its own in `notes/queries/`, in the SQL of the database that the contract names, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or, on Postgres, `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on. On SQLite they are `?1` and `?2`.

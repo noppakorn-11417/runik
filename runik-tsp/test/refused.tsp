@@ -17,6 +17,8 @@ model NotFound is Failure<404, "not_found">;
 model Thing { //! @index: Thing has no field colour
   id: Id;
   name: string;
+  extra: unknown; //! a table cannot hold unknown yet: give the field a type
+  shapes: Shapes[]; //! a table cannot hold unknown yet: give the field a type
   @unique(Plain) code: string; //! @unique takes a failure of the service, as in: model NameTaken is Failure<409, "name_taken">
   @index tags: string[]; //! only one number, text, bool, enum or time can be in an index
   @unique id2: Thing.id[]; //! only one number, text, bool, enum or time can be unique
@@ -51,7 +53,7 @@ model Shapes {
   d: "red" | "green"; //! the framework has no unions here: use an enum for a choice of words, or a model with optional fields
   e: Page<Thing>; //! give this model a name, as in: model PageOf... is Page<...>
   f: NotFound; //! a failure is something to return, not something to keep
-  g: unknown; //! the framework cannot hold unknown
+  g: unknown;
   h: Elsewhere.Stranger; //! the framework cannot hold Stranger, which is not declared in the service
   i: Id; //! say whose id this is, as in Note.id
   k: Id[]; //! say whose id this is, as in Note.id

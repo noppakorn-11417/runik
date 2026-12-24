@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "HttpArena",
-    "description": "The two tasks of https://http-arena.com that read a database, and the one that waits. Its tables are not ours: they\nare there before the app starts, with 100,000 items and 200 fortunes in them.",
+    "description": "The tasks of https://http-arena.com. The two that read a database find tables that are not ours: they are there\nbefore the app starts, with 100,000 items and 200 fortunes in them.",
     "version": "0.0.0"
   },
   "tags": [],
@@ -131,6 +131,53 @@
                   "$ref": "#/components/schemas/Invalid"
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "/json": {
+      "post": {
+        "operationId": "reorder",
+        "description": "Any JSON, with every list in it turned around, and then its last k elements moved to the front: k = 1 makes\n[a, b, c, d] into [a, d, c, b].",
+        "parameters": [
+          {
+            "name": "k",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {}
             }
           }
         }

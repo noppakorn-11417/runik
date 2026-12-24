@@ -24,6 +24,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 - The id of each table is a type of its own (`Note_Id`), and using it for another table does not compile. In the contract it is written `Note.id`. `Id` alone is only for the field `id` of the table itself.
 - `@unique(TitleTaken) title` means that no two rows may have the same value here. The database sees to that. Whoever comes later gets the failure that is named, and the handler does not have to do anything. If the operation does not declare that failure, the operation is at fault, and the answer is 500.
 - `@index("customer", "placed")` says which fields rows are found by. `find` by a field without an index goes through the whole table.
+- `unknown` is any JSON, `runik.Json` in Odin: a field, or a whole answer. It is what was sent. An integer stays an integer, and one that does not fit in 64 bits is refused. A number with a fraction or an exponent is a double, comes back as the same double, and is refused when it is too large for one. A text and the name of a member may hold `\u0000` here, and not half of a pair of surrogates. An object keeps its members in their order. Lists and objects go 64 levels deep at most, in a request and in an answer, so that no side runs out of its stack. It cannot be in a table or go to SQL yet.
 - The generator refuses everything that the framework cannot do yet, with the line in `contract.tsp`. The whole list is in `runik-tsp/test/refused.tsp`.
 - `accepted.txt` keeps the hashes of what a human has accepted: the contract, `contract.gen.odin`, `database.gen.odin` and the stories. `./check` says when a file has changed since then. The two `.gen.odin` files are compiled into the app, and without Node nothing compares them with `contract.tsp`.
 - Only the two files that `./generate` writes have a name that ends in `.gen.odin`. The lint refuses any other file with such a name, because every tool leaves these files out.
@@ -105,7 +106,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - An instance is used again, but after every turn the app makes its memory what it was when it was new: the stack, the data of the module, and every byte that was handed out to that turn. So a global variable does not get from one request to the next. An instance where a turn broke, or that handed out more than 1 MB, is thrown away.
 - What is not wiped is memory that was never handed out. A handler that passes the lint cannot write there, but a module that somebody made by hand can, so use only modules from `./release`.
 - A module reaches the outside in two ways: `ask`, to ask the database or tell it to do something, and `take`, to receive the answer. So it cannot open a file, use the network or read the clock by itself. A module that wants anything else does not start. The lines of the log and the seed of random numbers go through `ask` as well.
-- Every question is compared with the rights in the contract again at run time, and every pointer that comes out has to point inside the memory of the module.
+- Every question is compared with the rights in the contract again at run time, and every pointer that comes out has to point inside the memory of the module. A `runik.Json` that comes out has to be one of its kinds, and no deeper than 64 levels, also when a list of it is in itself.
 - When the app opens, it compares its own contract with that of the module (tables, operations and how types lie in memory). When they differ, it does not open.
 
 These are the limits of one turn. Going over one gives a 500. The first time that an operation uses more than half of a limit, the app warns on stderr:
@@ -220,7 +221,7 @@ SQLite is inside the program of the app, so there is nothing to install and no s
 
 ## A handler that breaks the rules
 
-The answer is 500, and everything it wrote is thrown away, when it calls `runik.update` for a row that is not there, when it writes a value that could not be read back (NaN, a time after the year 9999, an enum value without a name, a text that is not UTF-8 or has a zero character in it), or when the response has a slice that points into the handler's own stack.
+The answer is 500, and everything it wrote is thrown away, when it calls `runik.update` for a row that is not there, when it writes a value that could not be read back (NaN, a time after the year 9999, an enum value without a name, a text that is not UTF-8 or has a zero character in it, a `runik.Json` deeper than 64 levels), or when the response has a slice that points into the handler's own stack.
 
 In the sandbox the following also give a 500, and no other request is affected: an index out of bounds, a division by zero, a loop that never ends, a procedure that calls itself without end, and going over a limit. The cause and the place are written to stderr.
 

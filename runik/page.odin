@@ -261,6 +261,9 @@ find_value :: proc(levels: []^runtime.Type_Info, name: string) -> (piece: Piece,
 			piece.at += fields.offsets[j]
 			piece.type = fields.types[j]
 		}
+		if plain_type(piece.type).id == Json {
+			return {}, fmt.aprintf("%s may be any JSON, and a page has no place for that: give the page values of their own", name)
+		}
 		return piece, ""
 	}
 	return {}, fmt.aprintf("%s has no field %s", type_text(levels[len(levels) - 1]), name)

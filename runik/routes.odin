@@ -31,7 +31,7 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 			complain(app, loc, "table %s: its name or row type is taken by table %s", name, table.name)
 		}
 	}
-	if problem := not_plain(type); problem != "" {
+	if problem := not_plain(type, is_stored = true); problem != "" {
 		complain(app, loc, "table %s: %s", name, problem)
 	}
 	if fields, is_struct := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct); is_struct {
@@ -219,7 +219,7 @@ bad_input :: proc(r: ^Route) -> (problem: string) {
 	}
 	for i in 0 ..< int(fields.field_count) {
 		#partial switch _ in runtime.type_info_base(plain_type(fields.types[i])).variant {
-		case ^runtime.Type_Info_Struct, ^runtime.Type_Info_Slice:
+		case ^runtime.Type_Info_Struct, ^runtime.Type_Info_Slice, ^runtime.Type_Info_Union:
 			if !has_body(r) || in_path(r, json_name(fields, i)) {
 				return fmt.aprintf("%s: a %s does not fit in a URL", fields.names[i], type_text(fields.types[i]))
 			}
@@ -260,9 +260,12 @@ collide :: proc(a, b: Route) -> bool {
 	return true
 }
 
-// not_plain says why values of a type cannot be copied, stored and written as JSON.
+// not_plain says why values of a type cannot be copied and written as JSON, or stored when `is_stored`.
 @(private)
-not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
+not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: string) {
+	if type.id == Json {
+		return "runik.Json cannot be in a table or go to SQL yet" if is_stored else ""
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
 		// A database counts in 64 bits with a sign, so nothing would hold every u64.
@@ -280,7 +283,7 @@ not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 			return ""
 		}
 	case ^runtime.Type_Info_Slice:
-		return not_plain(t.elem)
+		return not_plain(t.elem, is_stored)
 	case ^runtime.Type_Info_Struct:
 		if .raw_union not_in t.flags {
 			for i in 0 ..< t.field_count {
@@ -291,23 +294,20 @@ not_plain :: proc(type: ^runtime.Type_Info) -> (problem: string) {
 				if u, is_union := runtime.type_info_base(field).variant.(^runtime.Type_Info_Union); is_union && len(u.variants) == 1 {
 					field = u.variants[0]
 				}
-				if problem = not_plain(field); problem != "" {
+				if problem = not_plain(field, is_stored); problem != "" {
 					return fmt.aprintf("%s: %s", t.names[i], problem)
 				}
 			}
 			return ""
 		}
 	}
-	return fmt.aprintf("%s is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)", type_text(type))
+	return fmt.aprintf("%s is not plain data (number, bool, string, enum, struct, slice or runik.Json, and Maybe of those for a field)", type_text(type))
 }
 
-// not_plain_alone is not_plain for a value that stands alone, such as a value for SQL. It may be a Maybe too.
+// not_plain_alone is not_plain for a value of SQL, a row or a parameter. It may be a Maybe too.
 @(private)
 not_plain_alone :: proc(type: ^runtime.Type_Info) -> (problem: string) {
-	if u, is_union := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_union && len(u.variants) == 1 {
-		return not_plain(u.variants[0])
-	}
-	return not_plain(type)
+	return not_plain(plain_type(type), is_stored = true)
 }
 
 // json_name is what a field is called outside: postCode for post_code with the tag json:"postCode".

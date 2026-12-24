@@ -87,6 +87,18 @@ Arena_Delay_Request :: struct {
 	ms: i32 `rule:"min=0 max=60000"`,
 }
 
+// POST /json
+// Any JSON, with every list in it turned around, and then its last k elements moved to the front: k = 1 makes
+// [a, b, c, d] into [a, d, c, b].
+Arena_Reorder :: #type proc(caps: ^Arena_Reorder_Caps, input: Arena_Reorder_Request) -> runik.Json
+Arena_Reorder_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Reorder_Request :: struct {
+	k:        i64 `from:"query" rule:"min=0"`,
+	document: runik.Json `from:"body"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "items", Item)
@@ -94,6 +106,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /async-db", Arena_Items, arena_items)
 	runik.route(app, "GET /fortunes", Arena_Fortunes, arena_fortunes, page = "pages/fortunes.html")
 	runik.route(app, "GET /delay/:ms", Arena_Delay, arena_delay)
+	runik.route(app, "POST /json", Arena_Reorder, arena_reorder)
 	runik.queries(app, #load_directory("queries"))
 }
 

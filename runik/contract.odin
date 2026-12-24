@@ -112,7 +112,8 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typei
 		r.data = intrinsics.type_proc_return_type(H, 0)
 		add_failures(&r, intrinsics.type_proc_return_type(H, 1), 0)
 	} else when M == 1 {
-		when intrinsics.type_is_union(intrinsics.type_proc_return_type(H, 0)) {
+		// The failures are a union. Json is one too, and it is an answer.
+		when intrinsics.type_is_union(intrinsics.type_proc_return_type(H, 0)) && intrinsics.type_proc_return_type(H, 0) != Json {
 			add_failures(&r, intrinsics.type_proc_return_type(H, 0), 0)
 		} else {
 			r.data = intrinsics.type_proc_return_type(H, 0)
@@ -190,5 +191,12 @@ add_failures :: proc(r: ^Route, $E: typeid, $I: int) {
 @(private)
 status_of :: proc($T: typeid/Failure($Status)) -> int {
 	return Status
+}
+
+// is_failure tells the failures that a handler returns from its answer. Both are a union when the answer is Json.
+@(private)
+is_failure :: proc(type: typeid) -> bool {
+	_, is_union := runtime.type_info_base(type_info_of(type)).variant.(^runtime.Type_Info_Union)
+	return is_union && type != Json
 }
 

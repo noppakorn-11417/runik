@@ -217,6 +217,42 @@ every_word_says_the_same_in_the_sandbox :: proc(t: ^testing.T) {
 	}
 }
 
+// A Json goes into the sandbox and comes out of it as it is, as deep as it may be, and the handler takes it
+// apart with a switch.
+@(test)
+json_says_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	native, inside: runik.App
+	testing.expect_value(t, runik.open(&native, contract), "")
+	defer runik.close(&native)
+	expect_open(t, &inside)
+	defer runik.close(&inside)
+	deepest := fmt.tprintf(`%s{{"a":[1,2]}}%s`, strings.repeat("[", 62), strings.repeat("]", 62))
+	cases := []struct {
+		body, response: string,
+		status:         int,
+	} {
+		{
+			`{"k":2,"document":{"version":4,"tags":["a","b","c","d"],"orders":[{"uid":482913077,"lines":[1,2,3]},{"uid":731004512,"lines":[]}]}}`,
+			`{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}`,
+			200,
+		},
+		{
+			`{"k":999999999,"document":[null,true,false,0,-0.0,0.5,1e300,"a\u0000\ud83e\udd5a",{"":[]},[[]]]}`,
+			`[{"":[]},"a\u0000🥚",1e+300,0.5,-0.0,0,false,true,null,[[]]]`,
+			200,
+		},
+		{fmt.tprintf(`{{"k":2,"document":%s}}`, deepest), fmt.tprintf(`%s{{"a":[2,1]}}%s`, strings.repeat("[", 62), strings.repeat("]", 62)), 200},
+		{fmt.tprintf(`{{"k":1,"document":[%s]}}`, deepest), `{"error":"invalid","message":"document: deeper than 64 levels of lists and objects"}`, 400},
+	}
+	for c in cases {
+		here, _ := runik.call(&native, "POST", "/json", c.body)
+		there, _ := runik.call(&inside, "POST", "/json", c.body)
+		testing.expectf(t, here.status == c.status && here.response == c.response, "%.80s\n  gave %d %s", c.body, here.status, here.response)
+		testing.expectf(t, there.status == here.status && there.response == here.response, "%.80s\n  gave %d %s %s in the sandbox", c.body, there.status, there.response, there.fault)
+	}
+}
+
 // A handler that starts again writes each line once, and gets the same numbers every time, also when 200 of
 // them wait at once.
 @(test)
@@ -441,6 +477,29 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		app: runik.App
 		problem := runik.open(&app, contract, module = assemble(t, c.module))
 		testing.expectf(t, strings.has_prefix(problem, c.problem), "%s\n  gave %s", c.module, problem)
+		runik.close(&app)
+	}
+
+	// A Json at 512: where its list is, how long it is, and its tag at 528, which is 5 for a list and 6 for an
+	// object. Each turn hands it over as the answer to POST /json.
+	FINISH :: `(call $put (i32.const 256) (i64.const 512)) (call $ask_for (i64.const 8) (i64.const 0) (i64.const 256))`
+	json_cases := []struct {
+		turn, fault: string,
+	} {
+		{`(call $put (i32.const 528) (i64.const 7))`, "reorder: it has a runik.Json that is none of its kinds"},
+		{`(call $put (i32.const 528) (i64.const 255))`, "reorder: it has a runik.Json that is none of its kinds"},
+		{`(call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $put (i32.const 528) (i64.const 5))`, "reorder: it points outside its memory"},
+		{`(call $put (i32.const 512) (i64.const 1024)) (call $put (i32.const 520) (i64.const 1)) (call $put (i32.const 528) (i64.const 6)) (call $put (i32.const 1024) (i64.const 70000)) (call $put (i32.const 1032) (i64.const 5))`, "reorder: it points outside its memory"},
+		// A list that is in itself, once and twice.
+		{`(call $put (i32.const 512) (i64.const 512)) (call $put (i32.const 520) (i64.const 1)) (call $put (i32.const 528) (i64.const 5))`, "reorder: it has a runik.Json deeper than 64 levels of lists and objects"},
+		{`(call $put (i32.const 512) (i64.const 1024)) (call $put (i32.const 520) (i64.const 2)) (call $put (i32.const 528) (i64.const 5)) (call $put (i32.const 1024) (i64.const 1024)) (call $put (i32.const 1032) (i64.const 2)) (call $put (i32.const 1040) (i64.const 5)) (call $put (i32.const 1048) (i64.const 1024)) (call $put (i32.const 1056) (i64.const 2)) (call $put (i32.const 1064) (i64.const 5))`, "reorder: it has a runik.Json deeper than 64 levels of lists and objects"},
+	}
+	for c in json_cases {
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), strings.concatenate({c.turn, " ", FINISH})))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "POST", "/json", `{"k":0,"document":null}`)
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
 		runik.close(&app)
 	}
 

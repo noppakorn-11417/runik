@@ -204,8 +204,14 @@ mix_text :: proc(fingerprint: ^u64, text: string) {
 	}
 }
 
+// mix_type covers how a type lies in memory. Json holds itself, so inside of it Json is only a name.
 @(private = "file")
-mix_type :: proc(fingerprint: ^u64, type: ^runtime.Type_Info) {
+mix_type :: proc(fingerprint: ^u64, type: ^runtime.Type_Info, is_in_json := false) {
+	if is_in_json && type.id == Json {
+		mix_text(fingerprint, "Json")
+		return
+	}
+	inside := is_in_json || type.id == Json
 	mix(fingerprint, type.size)
 	mix(fingerprint, type.align)
 	#partial switch t in runtime.type_info_base(type).variant {
@@ -224,17 +230,18 @@ mix_type :: proc(fingerprint: ^u64, type: ^runtime.Type_Info) {
 		}
 	case ^runtime.Type_Info_Slice:
 		mix_text(fingerprint, "list")
-		mix_type(fingerprint, t.elem)
+		mix_type(fingerprint, t.elem, inside)
 	case ^runtime.Type_Info_Union:
 		mix(fingerprint, t.tag_offset)
+		mix(fingerprint, t.tag_type.size if t.tag_type != nil else 0)
 		for variant in t.variants {
-			mix_type(fingerprint, variant)
+			mix_type(fingerprint, variant, inside)
 		}
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
 			mix_text(fingerprint, t.names[i])
 			mix(fingerprint, t.offsets[i])
-			mix_type(fingerprint, t.types[i])
+			mix_type(fingerprint, t.types[i], inside)
 		}
 	}
 }

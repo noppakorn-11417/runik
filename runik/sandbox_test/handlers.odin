@@ -6,6 +6,7 @@ import "../../runik"
 import "core:fmt"
 import "core:log"
 import "core:math/rand"
+import "core:slice"
 
 Thing :: struct {
 	id:   runik.Id,
@@ -92,6 +93,15 @@ Pause_Request :: struct {
 	says:  bool, // it writes a line before and after
 }
 
+Reorder :: #type proc(caps: ^Reorder_Caps, input: Reorder_Request) -> runik.Json
+Reorder_Caps :: struct {
+	now: runik.Time,
+}
+Reorder_Request :: struct {
+	k:        i64,
+	document: runik.Json,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "things", Thing)
 	runik.route(app, "GET /things", List, list)
@@ -100,6 +110,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /sql", Echo_Sql, echo_sql)
 	runik.route(app, "POST /throw", Throw, throw)
 	runik.route(app, "POST /pause", Pause, pause)
+	runik.route(app, "POST /json", Reorder, reorder)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 
@@ -275,4 +286,31 @@ pause :: proc(caps: ^Pause_Caps, input: Pause_Request) -> Thing {
 		log.infof("waited %d", input.us)
 	}
 	return {name = fmt.aprint(caps.now)}
+}
+
+// reorder turns every list of a document around, and then moves its last k elements to the front, as
+// https://http-arena.com wants it: [a, b, c, d] becomes [a, d, c, b] for k = 1.
+reorder :: proc(caps: ^Reorder_Caps, input: Reorder_Request) -> runik.Json {
+	reorder_lists(input.document, int(input.k))
+	return input.document
+}
+
+// Turning a list around and moving its last k to the front is the same as turning its first k around, and
+// the rest.
+reorder_lists :: proc(value: runik.Json, k: int) {
+	switch v in value {
+	case []runik.Json:
+		if len(v) > 0 {
+			slice.reverse(v[:k % len(v)])
+			slice.reverse(v[k % len(v):])
+		}
+		for element in v {
+			reorder_lists(element, k)
+		}
+	case []runik.Json_Member:
+		for member in v {
+			reorder_lists(member.value, k)
+		}
+	case bool, i64, f64, string:
+	}
 }

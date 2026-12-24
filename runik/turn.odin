@@ -871,7 +871,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 	message: string
 	for result in results {
 		type := type_info_of(result.id)
-		if _, is_error := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); is_error {
+		if is_failure(result.id) {
 			if failure = int(reflect.get_union_variant_raw_tag(result)); failure > 0 {
 				message = (^string)(result.data)^
 			}
@@ -949,7 +949,7 @@ as_text :: proc(value: any) -> (text: string, ok: bool) {
 }
 
 @(private)
-UNWRITABLE :: "something that could not be read back: a number or a time that JSON does not have, an enum value without a name, or a text that is not UTF-8 or has a zero in it"
+UNWRITABLE :: "something that could not be read back: a number or a time that JSON does not have, an enum value without a name, a text that is not UTF-8 or has a zero in it, or a runik.Json deeper than 64 levels or larger than 16 MB"
 
 @(private)
 FRAMES :: 64 * 1024
@@ -959,6 +959,14 @@ FRAMES :: 64 * 1024
 // just above those frames, and a heap address cannot be inside them.
 @(private)
 dangles :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr) -> bool {
+	looked: int
+	return dangles_below(value, type, frames, 0, &looked)
+}
+
+// A list of a Json can be in itself. So dangles_below goes no deeper than a Json may be, and looks at no more
+// than a response may hold. The writer refuses the rest.
+@(private = "file")
+dangles_below :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr, depth: int, looked: ^int) -> bool {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)
@@ -968,16 +976,26 @@ dangles :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr) -> boo
 		if frames - uintptr(elements.data) < FRAMES {
 			return true
 		}
+		if looked^ += elements.len * t.elem_size; looked^ > MEMORY_LIMIT {
+			return false
+		}
 		for i in 0 ..< elements.len {
-			if dangles(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem, frames) {
+			if dangles_below(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem, frames, depth, looked) {
 				return true
 			}
 		}
 	case ^runtime.Type_Info_Union:
-		return has_value(value, type) && dangles(value, t.variants[0], frames)
+		variant := variant_of(value, type)
+		if variant == nil {
+			return false
+		}
+		if _, is_list := variant.variant.(^runtime.Type_Info_Slice); is_list && type.id == Json {
+			return depth < JSON_DEPTH && dangles_below(value, variant, frames, depth + 1, looked)
+		}
+		return dangles_below(value, variant, frames, depth, looked)
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			if dangles(rawptr(uintptr(value) + t.offsets[i]), t.types[i], frames) {
+			if dangles_below(rawptr(uintptr(value) + t.offsets[i]), t.types[i], frames, depth, looked) {
 				return true
 			}
 		}

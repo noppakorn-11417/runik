@@ -5,15 +5,15 @@ shows: +runik.now
 
 --- a/runik/words.odin
 +++ b/runik/words.odin
-@@ -9,6 +9,11 @@
- 
+@@ -10,6 +10,11 @@
  // Time is a moment, in microseconds since 1970. In JSON it is text: "2026-12-23T09:00:00.000Z".
  Time :: distinct i64
-+
+ 
 +// now is the time of day.
 +now :: proc() -> i64 {
 +	return 0
 +}
- 
- // read copies one row into the memory of the turn. It takes the failure for a row that is not there, and
- // `or_return` answers with it. Without one, the second result says whether the row is there.
++
+ // Json is any value of JSON, for `unknown` in the contract. nil is null, an integer is an i64, and a number
+ // with a fraction or an exponent is an f64. A text may hold a zero character here. A list is a []Json and
+ // an object a []Json_Member, in the order in which its members came. It is at most 64 levels deep.

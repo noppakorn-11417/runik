@@ -87,6 +87,13 @@ model Sum {
   value: float64;
 }
 
+/** Whatever a client sends. */
+model Anything {
+  value: unknown;
+  maybe?: unknown;
+  many: unknown[];
+}
+
 model NotFound is Failure<404, "not_found">;
 
 /** The order was paid already. */
@@ -172,6 +179,16 @@ op echo(@body data: bytes): bytes;
 @route("/lines")
 @put
 op countLines(@body @maxItems(20) lines: OrderLine[]): Sum;
+
+/** Gives back one value of what it is sent. */
+@route("/anything")
+@post
+op pick(...Anything): unknown;
+
+/** The body is any JSON. */
+@route("/keep")
+@post
+op keep(@body document: unknown): unknown;
 
 namespace Admin {
   /** Answers after a millisecond. */

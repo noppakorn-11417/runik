@@ -15,6 +15,27 @@ MILLISECOND :: Time(1000)
 SECOND :: 1000 * MILLISECOND
 MINUTE :: 60 * SECOND
 
+// Json is any value of JSON, for `unknown` in the contract. nil is null, an integer is an i64, and a number
+// with a fraction or an exponent is an f64. A text may hold a zero character here. A list is a []Json and
+// an object a []Json_Member, in the order in which its members came. It is at most 64 levels deep.
+Json :: union {
+	bool,
+	i64,
+	f64,
+	string,
+	[]Json,
+	[]Json_Member,
+}
+
+Json_Member :: struct {
+	name:  string,
+	value: Json,
+}
+
+// A Json crosses the sandbox as it lies in memory. There a pointer is 4 bytes wide, and the slices, the texts and the
+// tag lie as they do here. The fingerprint of the contract compares this too.
+#assert(size_of(Json) == 24 && align_of(Json) == 8 && size_of(Json_Member) == 40 && offset_of(Json_Member, value) == 16)
+
 // Bytes are bytes that mean nothing to the framework, such as a file. In JSON they are base64. A list of small
 // numbers is []u8, and this is not one.
 Bytes :: distinct []byte

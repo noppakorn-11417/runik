@@ -8,6 +8,7 @@ import http "core:http/server"
 import "core:math/rand"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -77,6 +78,14 @@ dangling :: proc(caps: ^None) -> []Item {
 	items := make([]Item, 1)
 	items[0].tags = {{"on the stack"}}
 	return items
+}
+
+// A list of a Json can be in itself, and nothing can write that.
+@(private = "file")
+in_itself :: proc(caps: ^None) -> Json {
+	list := make([]Json, 2)
+	list[0], list[1] = list, list
+	return list
 }
 
 @(private = "file")
@@ -180,6 +189,7 @@ test_contract :: proc(app: ^App) {
 	route(app, "POST /half", type_of(fail), fail)
 	route(app, "GET /beyond/:id", type_of(beyond_json), beyond_json)
 	route(app, "GET /dangling", type_of(dangling), dangling)
+	route(app, "GET /in-itself", type_of(in_itself), in_itself)
 	route(app, "GET /search/:from", type_of(echo_search), echo_search)
 	route(app, "GET /search/fixed", type_of(fixed), fixed)
 	route(app, "POST /items/clear", type_of(fixed), fixed)
@@ -564,6 +574,97 @@ json_holds_exactly_what_the_type_says :: proc(t: ^testing.T) {
 	testing.expect_value(t, refuse(400, "invalid", "ก"[:1]).response, `{"error":"invalid","message":"�"}`)
 }
 
+// A Json is what was sent: every kind of value as it came, the same doubles and texts, and members in their order.
+@(test)
+json_is_what_was_sent :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+
+	SAME :: `{"v":{"b":[1,-2,0,9223372036854775807,-9223372036854775808,0.5,-0.0,2.0,1e+21,3.25e-07,5e-324,1.7976931348623157e+308,0.30000000000000004],"a":[true,false,null,"","a\u0000b",{},[],[[{}]]],"":{"\u0000":"ไข่ 🥚 \"\\\n","Name":1,"name":2,"name":3}}}`
+	value, problem := from_json(SAME, type_info_of(One(Json)))
+	testing.expect_value(t, problem, "")
+	text, ok := to_json({value, typeid_of(One(Json))})
+	testing.expect(t, ok)
+	testing.expect_value(t, text, SAME)
+	kinds := (^One(Json))(value).v.([]Json_Member)[0].value.([]Json)
+	one, is_integer := kinds[0].(i64)
+	two, is_fraction := kinds[7].(f64)
+	testing.expectf(t, is_integer && one == 1 && is_fraction && two == 2, "%v", kinds)
+
+	deepest := fmt.tprintf(`{{"v":%s1%s}}`, strings.repeat(`[{"a":`, JSON_DEPTH / 2), strings.repeat("}]", JSON_DEPTH / 2))
+	cases := []struct {
+		text, problem: string,
+	} {
+		{deepest, ""},
+		{strings.concatenate({deepest[:6], "[", deepest[6:len(deepest) - 1], "]}"}), "v: " + TOO_DEEP},
+		{strings.concatenate({`{"v":`, strings.repeat("[", 100), strings.repeat("]", 100), "}"}), "v: " + TOO_DEEP},
+		// core, which says whether a text is JSON at all, gives up after 128 levels.
+		{strings.concatenate({`{"v":`, strings.repeat("[", 100_000), strings.repeat("]", 100_000), "}"}), NOT_JSON},
+		{strings.concatenate({`{"v":`, strings.repeat("[", 100_000)}), NOT_JSON},
+		{`{"v":9223372036854775808}`, "v: out of range"},
+		{`{"v":-9223372036854775809}`, "v: out of range"},
+		{`{"v":[123456789012345678901234567890]}`, "v: out of range"},
+		{`{"v":1e400}`, "v: out of range"},
+		{`{"v":{"a":-1e400}}`, "v: out of range"},
+		{`{"v":1e-400}`, ""},
+		{`{"v":["\ud83e"]}`, "v: not a text that can be stored"},
+		{`{"v":{"\udd5a":1}}`, "v: not a text that can be stored"},
+		{`{"v":"\ud83e\udd5a\u0000"}`, ""},
+		{`{"v":[1,]}`, NOT_JSON},
+		{`{"v":[1 2]}`, NOT_JSON},
+		{`{"v":{"a":1,}}`, NOT_JSON},
+		{`{"v":{"a"}}`, NOT_JSON},
+		{`{"v":{1:2}}`, NOT_JSON},
+		{`{"v":nul}`, NOT_JSON},
+		{`{"v":nulll}`, NOT_JSON},
+		{`{"v":[01]}`, NOT_JSON},
+		{`{"v":[-]}`, NOT_JSON},
+		{`{"v":["a\x"]}`, NOT_JSON},
+		{"{\"v\":[\"\xff\"]}", NOT_JSON},
+		{`{"v":[}`, NOT_JSON},
+		{`{"v":]}`, NOT_JSON},
+	}
+	for c in cases {
+		_, problem = from_json(c.text, type_info_of(One(Json)))
+		testing.expectf(t, problem == c.problem, "%.80s: expected %q, got %q", c.text, c.problem, problem)
+	}
+
+	// Every double comes back as itself, and as a double.
+	generator := rand.create(1)
+	context.random_generator = runtime.default_random_generator(&generator)
+	for _ in 0 ..< 100_000 {
+		number := transmute(f64)rand.uint64()
+		if number != number || number - number != 0 {
+			continue
+		}
+		written, _ := to_json(One(Json){number})
+		read, read_problem := from_json(written, type_info_of(One(Json)))
+		again, is_double := (^One(Json))(read).v.(f64)
+		if read_problem != "" || !is_double || transmute(u64)again != transmute(u64)number {
+			testing.expectf(t, false, "%v was written as %s, and read back as %v %s", number, written, (^One(Json))(read).v, read_problem)
+			break
+		}
+	}
+
+	// Nothing is written that could not be read back, and a list in itself ends.
+	zero := 0.0
+	deep: Json = i64(1)
+	for _ in 0 ..< JSON_DEPTH {
+		around := make([]Json, 1)
+		around[0] = deep
+		deep = around
+	}
+	_, ok = to_json(One(Json){deep})
+	testing.expect(t, ok)
+	in_itself := make([]Json, 2)
+	in_itself[0], in_itself[1] = i64(1), in_itself
+	wide := make([]Json, 100_000)
+	wide[len(wide) - 1] = wide
+	for wrong in ([]Json{zero / zero, 1.0 / zero, "ก"[:1], []Json_Member{{"\xff", nil}}, slice.clone([]Json{deep}), in_itself, wide}) {
+		_, ok = to_json(One(Json){wrong})
+		testing.expectf(t, !ok, "%.80v was written as JSON", wrong)
+	}
+}
+
 // A handler that breaks a rule of the framework gets a 500, and so does one that fails in a way of its own.
 @(test)
 columns_find_their_fields :: proc(t: ^testing.T) {
@@ -596,7 +697,7 @@ a_handler_that_breaks_a_rule_fails :: proc(t: ^testing.T) {
 	expect_open(t, &app)
 	defer close(&app)
 	expect_call(t, &app, `POST /half`, 400, `{"error":"bad_luck","message":"no"}`)
-	for request in ([]string{`GET /dangling`, `GET /beyond/1`, `GET /beyond/2`}) {
+	for request in ([]string{`GET /dangling`, `GET /beyond/1`, `GET /beyond/2`, `GET /in-itself`}) {
 		context.allocator = context.temp_allocator
 		method, _, target := strings.partition(request, " ")
 		out, _ := call(&app, method, target, "")
@@ -870,15 +971,21 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 	Tag_Row :: struct {id: Id, text: string}
 	Adds :: struct {now: Time, items: Cap(Item, Item_Id, {.Create}, No_Failure)}
 	Taken :: distinct Failure(409)
+	Any_Row :: struct {id: Id, extra: Json}
 
 	cases := []struct {
 		contract: proc(app: ^App),
 		problem:  string,
 	} {
 		{proc(app: ^App) {table(app, "a", No_Id)}, "table a: its row type needs a field `id: runik.Id`"},
-		{proc(app: ^App) {table(app, "a", Pointer)}, "table a: next: ^int is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
-		{proc(app: ^App) {table(app, "a", Unsigned)}, "table a: count: u64 is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
-		{proc(app: ^App) {table(app, "a", Nested)}, "table a: list: Maybe(int) is not plain data (number, bool, string, enum, struct or slice, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Pointer)}, "table a: next: ^int is not plain data (number, bool, string, enum, struct, slice or runik.Json, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Unsigned)}, "table a: count: u64 is not plain data (number, bool, string, enum, struct, slice or runik.Json, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Nested)}, "table a: list: Maybe(int) is not plain data (number, bool, string, enum, struct, slice or runik.Json, and Maybe of those for a field)"},
+		{proc(app: ^App) {table(app, "a", Any_Row)}, "table a: extra: runik.Json cannot be in a table or go to SQL yet"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: One(Json)) {}
+			route(app, "GET /a", type_of(h), h)
+		}, "GET /a: v: a runik.Json does not fit in a URL"},
 		{proc(app: ^App) {table(app, "a", Item); table(app, "b", Item)}, "table b: its name or row type is taken by table a"},
 		{proc(app: ^App) {table(app, "a", Item); table(app, "a", Tag_Row)}, "table a: its name or row type is taken by table a"},
 		{proc(app: ^App) {route(app, "GET items", type_of(fixed), fixed)}, `"GET items": a pattern looks like "GET /notes/:id"`},

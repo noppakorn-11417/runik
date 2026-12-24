@@ -30,10 +30,21 @@ Reader :: struct {
 	at:      int, // the next byte
 	path:    [dynamic]union {string, int}, // where the reader is, to name a problem: lines, 0, count
 	problem: string,
+	// The elements of the lists and the members of the objects of a Json that are open. Each gets a slice of
+	// its own size when it ends, so nothing is copied twice.
+	values:  [dynamic]Json,
+	members: [dynamic]Json_Member,
 }
 
 @(private)
 NOT_JSON :: "not valid JSON"
+
+// JSON_DEPTH is how many lists and objects a Json may have inside of each other. Whatever reads, writes or copies
+// one stops there, so that no side runs out of its stack.
+@(private)
+JSON_DEPTH :: 64
+@(private)
+TOO_DEEP :: "deeper than 64 levels of lists and objects"
 
 // from_json reads a value of a type. A text in it is a part of `text` where nothing in it was escaped, so
 // `text` has to live as long as the value. Everything else lives in context.allocator.
@@ -132,6 +143,9 @@ more :: proc(r: ^Reader, is_first: ^bool, end: byte) -> (is_there, ok: bool) {
 
 @(private)
 read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
+	if type.id == Json {
+		return read_json(r, (^Json)(out), 0)
+	}
 	if type.id == Bytes {
 		if peek(r) != '"' {
 			return wrong(r, "wrong type")
@@ -182,6 +196,89 @@ read_value :: proc(r: ^Reader, type: ^runtime.Type_Info, out: rawptr) -> bool {
 		return read_scalar(r, .False, "false", type, out)
 	}
 	return wrong(r, "wrong type")
+}
+
+// read_json reads any value. The elements of a list wait on a stack of the reader until its end.
+@(private = "file")
+read_json :: proc(r: ^Reader, out: ^Json, depth: int) -> bool {
+	switch peek(r) {
+	case '[':
+		if depth == JSON_DEPTH {
+			return wrong(r, TOO_DEEP)
+		}
+		r.at += 1
+		first := len(r.values)
+		is_first := true
+		for (more(r, &is_first, ']') or_return) {
+			value: Json
+			read_json(r, &value, depth + 1) or_return
+			append(&r.values, value)
+		}
+		list := make([]Json, len(r.values) - first) if len(r.values) > first else []Json{}
+		copy(list, r.values[first:])
+		resize(&r.values, first)
+		out^ = list
+		return true
+	case '{':
+		if depth == JSON_DEPTH {
+			return wrong(r, TOO_DEEP)
+		}
+		r.at += 1
+		first := len(r.members)
+		is_first := true
+		for (more(r, &is_first, '}') or_return) {
+			member: Json_Member
+			is_whole: bool
+			member.name, is_whole = read_text(r) or_return
+			if !is_whole {
+				return wrong(r, "not a text that can be stored")
+			}
+			if !next(r, ':') {
+				return wrong(r, NOT_JSON)
+			}
+			read_json(r, &member.value, depth + 1) or_return
+			append(&r.members, member)
+		}
+		members := make([]Json_Member, len(r.members) - first) if len(r.members) > first else []Json_Member{}
+		copy(members, r.members[first:])
+		resize(&r.members, first)
+		out^ = members
+		return true
+	case '"':
+		text, is_whole := read_text(r) or_return
+		if !is_whole {
+			return wrong(r, "not a text that can be stored")
+		}
+		out^ = text
+		return true
+	case '-', '0' ..= '9':
+		text, is_integer := read_number(r) or_return
+		if is_integer {
+			whole: i64
+			read_scalar(r, .Integer, text, type_info_of(i64), &whole) or_return
+			out^ = whole
+			return true
+		}
+		fraction, _ := strconv.parse_f64(text)
+		if math.is_inf(fraction) {
+			return wrong(r, "out of range")
+		}
+		out^ = fraction
+		return true
+	case 't':
+		read_word(r, "true") or_return
+		out^ = true
+		return true
+	case 'f':
+		read_word(r, "false") or_return
+		out^ = false
+		return true
+	case 'n':
+		read_word(r, "null") or_return
+		out^ = nil
+		return true
+	}
+	return wrong(r, NOT_JSON)
 }
 
 @(private = "file")
@@ -423,6 +520,9 @@ read_url_text :: proc(r: ^Reader, text: string, type: ^runtime.Type_Info, out: r
 	kind := json.Token_Kind.Invalid
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Union:
+		if !is_maybe(type) {
+			return wrong(r, "wrong type")
+		}
 		read_url_text(r, text, t.variants[0], out) or_return
 		reflect.set_union_variant_raw_tag({out, type.id}, 1)
 		return true
@@ -590,7 +690,12 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 		write_whole(b, whole(data, type), t.signed)
 		return true
 	case ^runtime.Type_Info_Union:
+		if type.id == Json {
+			return write_any(b, (^Json)(data), 0)
+		}
 		return write_json(b, data, t.variants[0])
+	case ^runtime.Type_Info_Float:
+		return write_float(b, f64((^f32)(data)^) if type.size == 4 else (^f64)(data)^, 8 * type.size)
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(data)
 		room(b, 1)[0] = '['
@@ -624,9 +729,75 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 		put(b, "{}" if before == '{' else "}")
 		return true
 	}
-	text, err := json.marshal(any{data, type.id}) // a float
-	put(b, string(text))
-	return err == nil
+	return false
+}
+
+// write_any writes a Json, and fails on what reading it back would refuse. A list can be in itself, so it
+// also fails when the text grows larger than a response may be.
+@(private = "file")
+write_any :: proc(b: ^strings.Builder, value: ^Json, depth: int) -> bool {
+	switch v in value^ {
+	case nil:
+		put(b, "null")
+	case bool:
+		put(b, "true" if v else "false")
+	case i64:
+		write_whole(b, v, true)
+	case f64:
+		return write_float(b, v, 64)
+	case string:
+		return write_text(b, v, may_hold_zero = true)
+	case []Json:
+		if depth == JSON_DEPTH || len(b.buf) > MEMORY_LIMIT {
+			return false
+		}
+		room(b, 1)[0] = '['
+		took(b, 1)
+		for &element, i in v {
+			if i > 0 {
+				room(b, 1)[0] = ','
+				took(b, 1)
+			}
+			write_any(b, &element, depth + 1) or_return
+		}
+		room(b, 1)[0] = ']'
+		took(b, 1)
+	case []Json_Member:
+		if depth == JSON_DEPTH || len(b.buf) > MEMORY_LIMIT {
+			return false
+		}
+		room(b, 1)[0] = '{'
+		took(b, 1)
+		for &member, i in v {
+			if i > 0 {
+				room(b, 1)[0] = ','
+				took(b, 1)
+			}
+			write_text(b, member.name, may_hold_zero = true) or_return
+			room(b, 1)[0] = ':'
+			took(b, 1)
+			write_any(b, &member.value, depth + 1) or_return
+		}
+		room(b, 1)[0] = '}'
+		took(b, 1)
+	}
+	return true
+}
+
+// write_float writes the shortest number that is read back as the same one. A whole one gets a fraction, so
+// that it is not read back as an integer.
+@(private = "file")
+write_float :: proc(b: ^strings.Builder, number: f64, bit_size: int) -> bool {
+	if math.is_nan(number) || math.is_inf(number) {
+		return false
+	}
+	size := abs(number)
+	text := strconv.write_float(room(b, 32)[:32], number, 'e' if size != 0 && (size < 1e-6 || size >= 1e21) else 'f', -1, bit_size, flags = {})
+	took(b, len(text))
+	if strings.index_any(text, ".e") < 0 {
+		put(b, ".0")
+	}
+	return true
 }
 
 @(private = "file")
@@ -651,9 +822,9 @@ write_whole :: proc(b: ^strings.Builder, n: i64, signed: bool) {
 // write_text copies text in runs. Letters of every script stay themselves, and so do combining marks:
 // core escapes those, which turns every Thai vowel and tone mark into \u0e48, and people read stories and records.
 // What nobody can see is escaped, so it shows up in a review. It writes every text, and says whether that
-// text would be read back as it is.
+// text would be read back as it is: a zero character only where it may be, as in a Json.
 @(private)
-write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
+write_text :: proc(b: ^strings.Builder, text: string, may_hold_zero := false) -> (is_exact: bool) {
 	is_exact = true
 	room(b, len(text) + 2)[0] = '"'
 	took(b, 1)
@@ -671,7 +842,7 @@ write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
 			i += width
 			continue
 		}
-		is_exact &&= c != 0 && (r != utf8.RUNE_ERROR || width > 1)
+		is_exact &&= (c != 0 || may_hold_zero) && (r != utf8.RUNE_ERROR || width > 1)
 		put(b, text[start:i])
 		json.write_json_escaped_rune(strings.to_writer(b), r)
 		i += width
@@ -683,18 +854,27 @@ write_text :: proc(b: ^strings.Builder, text: string) -> (is_exact: bool) {
 	return
 }
 
-// A Maybe(T) is the only union in plain data. Its T starts where the Maybe does.
+// A Maybe(T) is a union with one variant, and its T starts where the Maybe does. The only other union in
+// plain data is Json.
 is_maybe :: proc(type: ^runtime.Type_Info) -> bool {
-	_, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union)
-	return ok
+	t, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union)
+	return ok && len(t.variants) == 1
 }
 
 // plain_type is T for a Maybe(T), and any other type itself.
 plain_type :: proc(type: ^runtime.Type_Info) -> ^runtime.Type_Info {
-	if t, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); ok {
+	if t, ok := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union); ok && len(t.variants) == 1 {
 		return t.variants[0]
 	}
 	return type
+}
+
+// variant_of is the type of what a Maybe or a Json holds, nil when it holds nothing. The tag counts the
+// variants from 1.
+variant_of :: proc(value: rawptr, type: ^runtime.Type_Info) -> ^runtime.Type_Info {
+	t := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union)
+	tag := reflect.get_union_variant_raw_tag({value, type.id})
+	return t.variants[tag - 1] if tag > 0 else nil
 }
 
 has_value :: proc(maybe: rawptr, type: ^runtime.Type_Info) -> bool {
@@ -703,6 +883,9 @@ has_value :: proc(maybe: rawptr, type: ^runtime.Type_Info) -> bool {
 
 // type_text is the type as somebody would write it. Odin prints a Maybe(string) as Maybe($T=string).
 type_text :: proc(type: ^runtime.Type_Info) -> string {
+	if type.id == Json {
+		return "runik.Json"
+	}
 	#partial switch t in type.variant {
 	case ^runtime.Type_Info_Slice:
 		return fmt.aprintf("[]%s", type_text(t.elem))

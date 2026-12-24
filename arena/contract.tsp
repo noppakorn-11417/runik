@@ -5,8 +5,8 @@ using Http;
 using Runik;
 
 /**
- * The two tasks of https://http-arena.com that read a database, and the one that waits. Its tables are not ours: they
- * are there before the app starts, with 100,000 items and 200 fortunes in them.
+ * The tasks of https://http-arena.com. The two that read a database find tables that are not ours: they are there
+ * before the app starts, with 100,000 items and 200 fortunes in them.
  */
 @service(#{ title: "HttpArena" })
 @database("postgres")
@@ -79,3 +79,11 @@ model Delayed {
 @route("/delay/{ms}")
 @waits
 op delay(@path @minValue(0) @maxValue(60000) ms: int32): Delayed;
+
+/**
+ * Any JSON, with every list in it turned around, and then its last k elements moved to the front: k = 1 makes
+ * [a, b, c, d] into [a, d, c, b].
+ */
+@post
+@route("/json")
+op reorder(@query @minValue(0) k: int64, @body document: unknown): unknown;

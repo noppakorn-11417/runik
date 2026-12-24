@@ -171,6 +171,10 @@ export function readContract(program, lib) {
           return "int";
         }
         break;
+      case "Intrinsic":
+        // Any JSON at all, which the handler takes apart with a switch.
+        if (type.name === "unknown") return "runik.Json";
+        break;
       case "Union":
         refuse(target, [...type.variants.values()].some((variant) => isNullType(variant.type))
           ? "the framework has no null: make the field optional with ?"
@@ -333,6 +337,7 @@ export function readContract(program, lib) {
       contradict(id ?? type, `the rows of ${table} need a field \`id: Id\``);
     }
     for (const property of type.properties.values()) {
+      if (holdsUnknown(property.type)) refuse(property, "a table cannot hold unknown yet: give the field a type");
       if (holdsBytes(property.type)) refuse(property, "a table cannot keep bytes yet");
     }
     tables.set(type, table);
@@ -362,6 +367,15 @@ export function readContract(program, lib) {
     contract.operations.push(operation);
   }
   return contract;
+
+  // Whether a value of a type may be any JSON, also inside of a list or a model.
+  function holdsUnknown(type, seen = new Set()) {
+    if (type.kind === "Intrinsic") return type.name === "unknown";
+    if (type.kind !== "Model" || seen.has(type)) return false;
+    seen.add(type);
+    if (isArrayModelType(type)) return holdsUnknown(type.indexer.value, seen);
+    return [...type.properties.values()].some((property) => holdsUnknown(property.type, seen));
+  }
 
   // Whether bytes are in a type, also inside a list or a model.
   function holdsBytes(type, seen = new Set()) {

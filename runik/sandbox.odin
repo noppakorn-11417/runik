@@ -763,8 +763,8 @@ size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
 			size += size_behind(rawptr(uintptr(elements.data) + uintptr(i * t.elem_size)), t.elem)
 		}
 	case ^runtime.Type_Info_Union:
-		if has_value(value, type) {
-			return size_behind(value, t.variants[0])
+		if variant := variant_of(value, type); variant != nil {
+			return size_behind(value, variant)
 		}
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
@@ -823,8 +823,8 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 			copy_in(memory, free, &memory[at + i * t.elem_size], t.elem)
 		}
 	case ^runtime.Type_Info_Union:
-		if has_value(value, type) {
-			copy_in(memory, free, value, t.variants[0])
+		if variant := variant_of(value, type); variant != nil {
+			copy_in(memory, free, value, variant)
 		}
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
@@ -839,11 +839,13 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 copy_out :: proc(v: ^Visit, memory: []byte, address: u64, type: ^runtime.Type_Info, out: rawptr, frames: u64) -> bool {
 	bytes := reach(v, memory, address, 1, type.size) or_return
 	mem.copy(out, raw_data(bytes), type.size)
-	return copy_out_behind(v, memory, type, out, frames)
+	return copy_out_behind(v, memory, type, out, frames, 0)
 }
 
+// copy_out_behind copies what a value points at. A list of a Json can be in itself, so it counts how many
+// lists and objects are around, and ends at JSON_DEPTH. Every element it reaches counts to what came out.
 @(private = "file")
-copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out: rawptr, frames: u64) -> bool {
+copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out: rawptr, frames: u64, depth: int) -> bool {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		text := (^Slice_Inside)(out)^
@@ -859,19 +861,27 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		mem.copy(data, raw_data(bytes), len(bytes))
 		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
 		for i in 0 ..< elements.len {
-			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames) or_return
+			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames, depth) or_return
 		}
 	case ^runtime.Type_Info_Union:
-		switch reflect.get_union_variant_raw_tag({out, type.id}) {
-		case 0:
-		case 1:
-			return copy_out_behind(v, memory, t.variants[0], out, frames)
-		case:
-			return stop(v, "it has a value that is neither there nor missing")
+		tag := reflect.get_union_variant_raw_tag({out, type.id})
+		if tag < 0 || tag > i64(len(t.variants)) {
+			return stop(v, "it has a value that is neither there nor missing" if len(t.variants) == 1 else "it has a runik.Json that is none of its kinds")
 		}
+		if tag == 0 {
+			break
+		}
+		variant := t.variants[tag - 1]
+		if _, is_list := variant.variant.(^runtime.Type_Info_Slice); is_list && type.id == Json {
+			if depth == JSON_DEPTH {
+				return stop(v, "it has a runik.Json " + TOO_DEEP)
+			}
+			return copy_out_behind(v, memory, variant, out, frames, depth + 1)
+		}
+		return copy_out_behind(v, memory, variant, out, frames, depth)
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames) or_return
+			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames, depth) or_return
 		}
 	}
 	return true

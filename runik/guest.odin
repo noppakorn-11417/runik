@@ -150,7 +150,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 		used   = u64(memory.free),
 	}
 	for result in results {
-		if _, is_error := runtime.type_info_base(type_info_of(result.id)).variant.(^runtime.Type_Info_Union); !is_error {
+		if !is_failure(result.id) {
 			done.data = address_of(result.data)
 		} else if done.failure = int(reflect.get_union_variant_raw_tag(result)); done.failure > 0 {
 			done.message = (^string)(result.data)^

@@ -81,6 +81,14 @@ everything_count_lines :: proc(caps: ^Everything_Count_Lines_Caps, input: Everyt
 	return {f64(len(input.lines))}
 }
 
+everything_pick :: proc(caps: ^Everything_Pick_Caps, input: Everything_Pick_Request) -> runik.Json {
+	return input.maybe.? or_else input.value
+}
+
+everything_keep :: proc(caps: ^Everything_Keep_Caps, input: Everything_Keep_Request) -> runik.Json {
+	return input.document
+}
+
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	runik.wait(&caps.wait, runik.MILLISECOND)
 	return {}
