@@ -91,6 +91,12 @@ test("every operation with an input documents the 400 that the framework answers
   assert.deepEqual(paths["/orders"].post.responses["400"].content["application/json"].schema, invalid);
   assert.deepEqual(components.schemas.Invalid.properties.error.enum, ["invalid"]);
   assert.deepEqual(paths["/orders/{id}/page"].get.responses["200"].content, { "text/html": { schema: { type: "string" } } });
+  // HTTP/1.1 does not tell an empty body from none, and empty bytes are bytes. An empty number is no number.
+  assert.equal(paths["/echo"].post.requestBody.required, false);
+  assert.equal(paths["/add"].post.requestBody.required, true);
+  assert.deepEqual(Object.keys(paths["/add"].post.requestBody.content), ["text/plain"]);
+  assert.deepEqual(Object.keys(paths["/add"].post.responses["200"].content), ["text/plain"]);
+  assert.deepEqual(Object.keys(paths["/echo"].post.responses["200"].content), ["application/octet-stream"]);
   const { count } = components.schemas.OrderLine.properties;
   assert.deepEqual([count.minimum, count.maximum], [1, 99], "the limits of the contract win");
   const { uTiny, single } = components.schemas.Numbers.properties;

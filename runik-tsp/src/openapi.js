@@ -42,10 +42,16 @@ export async function writeOpenApi(program, contract) {
   program.reportDiagnostics(diagnostics);
   addLimits(document);
 
+  // HTTP/1.1 does not tell a body that is empty from one that is not there, and an empty text or empty bytes
+  // are a value. So such a body may be left out.
+  const canBeEmpty = (type) => type === "string" || type === "runik.Bytes" || contract.scalars.some((scalar) => scalar.name === type && canBeEmpty(scalar.type));
+
   let isUsed = false;
   for (const { pattern, input, page } of contract.operations) {
     const [verb, path] = pattern.split(" ");
-    const { responses } = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
+    const operation = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
+    const { responses } = operation;
+    if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };
     if (input.length === 0) continue;
