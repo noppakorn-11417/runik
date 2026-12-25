@@ -1,0 +1,16 @@
+A token is believed for as long as it lives, however old it is, so nobody who has logged out is stopped.
+
+expect: test FAILED
+shows: an_old_token_is_looked_up_again()] old: 0 times
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -387,7 +387,7 @@
+ 		}
+ 	}
+ 	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more.
+-	is_old = look_up != nil && (!fits || now - claims.made > app.token.every || claims.made - now > MINUTE)
++	is_old = look_up != nil && (!fits || claims.made - now > MINUTE)
+ 	return claims, is_old, .None
+ }
+ 

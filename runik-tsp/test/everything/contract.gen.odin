@@ -117,6 +117,24 @@ Already_Paid :: distinct runik.Failure(409)
 Name_Taken :: distinct runik.Failure(409)
 Owes_Us :: distinct runik.Failure(402)
 Seen_Already :: distinct runik.Failure(409)
+// Whoever asks is no customer any more.
+Logged_Out :: distinct runik.Failure(401)
+
+// step visitorNow
+// Who a visitor is by now.
+// It says who is calling, when their token is older than 5m. Its input is from that token.
+Everything_Visitor_Now :: #type proc(caps: ^Everything_Visitor_Now_Caps, input: Everything_Visitor_Now_Request) -> (Visitor, Everything_Visitor_Now_Error)
+Everything_Visitor_Now_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Everything_Visitor_Now_Error),
+	sql:       runik.Sql({.Read}, Everything_Visitor_Now_Error),
+}
+Everything_Visitor_Now_Request :: struct {
+	customer: Customer_Id,
+	nick:     Maybe(string),
+}
+Everything_Visitor_Now_Error :: union {Logged_Out}
 
 // step inGoodStanding
 // A customer who still has to pay for something gets nothing more.
@@ -386,6 +404,7 @@ Visits_Read_Caps :: struct {
 
 // PUT /visit
 // A new token for the same visitor.
+// Before it: visitorNow, which can answer Logged_Out.
 // The client gets a token with the Visitor in it.
 Visits_Renew :: #type proc(caps: ^Visits_Renew_Caps, input: Visits_Renew_Request) -> Visitor
 Visits_Renew_Caps :: struct {
@@ -397,8 +416,8 @@ Visits_Renew_Request :: struct {
 }
 
 // GET /customers/:customer/orders/:id
-// What a GET answers can be kept too.
-// Before it: inGoodStanding, which can answer Owes_Us; smallNumbers, which can answer Not_Found. After it: keepLook, which can answer Seen_Already.
+// What a GET answers can be kept too. This one is always sure of who asks.
+// Before it: visitorNow, which can answer Logged_Out; inGoodStanding, which can answer Owes_Us; smallNumbers, which can answer Not_Found. After it: keepLook, which can answer Seen_Already.
 Customer_Orders_Read :: #type proc(caps: ^Customer_Orders_Read_Caps, input: Customer_Orders_Read_Request) -> Named_Order
 Customer_Orders_Read_Caps :: struct {
 	now:              runik.Time,
@@ -423,6 +442,7 @@ contract :: proc(app: ^runik.App) {
 	runik.unique(app, Customer, "code")
 	runik.table(app, "looks", Look)
 	runik.unique(app, Look, "line", Seen_Already)
+	runik.step(app, "step visitorNow", Everything_Visitor_Now, everything_visitor_now, every = "5m")
 	runik.step(app, "step inGoodStanding", Everything_In_Good_Standing, everything_in_good_standing)
 	runik.step(app, "step smallNumbers", Everything_Small_Numbers, everything_small_numbers)
 	runik.step(app, "step keepLook", Everything_Keep_Look, everything_keep_look, taken = {Seen_Already})
@@ -444,8 +464,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
 	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer)
 	runik.route(app, "GET /visit", Visits_Read, visits_read, takes = {.Bearer})
-	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer)
-	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"inGoodStanding", "smallNumbers"}, after = {"keepLook"})
+	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer, before = {"visitorNow"})
+	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"visitorNow", "inGoodStanding", "smallNumbers"}, after = {"keepLook"})
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))

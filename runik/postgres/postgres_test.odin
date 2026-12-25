@@ -515,11 +515,13 @@ a_turn_is_seen_when_it_is_over :: proc(t: ^testing.T) {
 // asks_by_hand begins a turn and asks one question for it, as if its handler ran in the sandbox: nothing
 // waits for the answer, so one thread can have many of them.
 @(private = "file")
-asks_by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int, q: runik.Ask) {
+asks_by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int, q: runik.Ask, is_old := false) {
+	r := &app.routes[route]
 	turn^ = {
 		app    = app,
-		route  = &app.routes[route],
-		order  = app.routes[route].order,
+		route  = r,
+		order  = r.when_old if is_old else r.order,
+		is_old = is_old,
 		now    = 1,
 		memory = context.allocator,
 		home   = nbio.current_thread_event_loop(),
@@ -530,6 +532,55 @@ asks_by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int, q: runik.As
 	begin(turn)
 	if step := ask(turn, new_clone(q)); step != .Waits {
 		turn.step, turn.has_step = step, true
+	}
+}
+
+// An operation that asks one question sends it with its transaction in one message. When a login has to be looked up
+// first, there are two, and they need a snapshot. That is so for this turn, and not for the operation from then on.
+@(test)
+an_old_token_is_a_matter_of_its_turn :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Known :: struct {
+		caller: Whom,
+		rows:   runik.Cap(Row, Row_Id, {.Read}, runik.No_Failure),
+	}
+	Whom :: struct {
+		id: Row_Id,
+	}
+	whom :: proc(caps: ^Reads, input: Whom) -> Whom {return input}
+	mine :: proc(caps: ^Known) -> []Row {return runik.find(&caps.rows)}
+	admin: Database
+	url := schema_for(t, "old", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+		runik.token(app, Whom, "30d")
+		runik.table(app, "rows", Row)
+		runik.step(app, "step whom", type_of(whom), whom, every = "5m")
+		runik.route(app, "GET /mine", type_of(mine), mine, takes = {.Bearer})
+	}, url), "")
+	defer runik.close(&app)
+	ALONE, OLD :: false, true
+	for is_old in ([]bool{ALONE, OLD, ALONE}) {
+		turn: runik.Turn
+		one := runik.Ask{verb = .Read, row = type_info_of(Row), table = app.tables[0], id = 1}
+		asks_by_hand(&app, &turn, 1, one, is_old)
+		testing.expect(t, tick_until(&turn.has_step), "no answer")
+		testing.expect_value(t, turn.step, runik.Step.Done)
+		testing.expect_value(t, (^Held)(turn.held).mode, Mode.Snapshot if is_old else Mode.Alone)
+		if is_old {
+			turn.has_step, turn.place = false, 1
+			if step := ask(&turn, new_clone(one)); step != .Waits {
+				turn.step, turn.has_step = step, true
+			}
+			testing.expect(t, tick_until(&turn.has_step), "no answer")
+			testing.expect_value(t, turn.step, runik.Step.Done)
+		}
+		ends_by_hand(&turn)
+		testing.expect(t, tick_until(&turn.is_over), "it does not end")
+		testing.expect(t, !(^Store)(app.held).roles[1].asks_more, "its operation gets a snapshot from now on")
 	}
 }
 

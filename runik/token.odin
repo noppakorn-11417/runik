@@ -29,9 +29,11 @@ import "paseto"
 
 @(private)
 Token :: struct {
-	type: typeid, // what is in one. nil for an app that has none
-	life: Time,
-	kind: string, // "teams.Session"
+	type:    typeid, // what is in one. nil for an app that has none
+	life:    Time,
+	kind:    string, // "teams.Session"
+	look_up: ^Route, // the step that says who that is by now, or nil
+	every:   Time, // when a token is older than this
 }
 
 // Claims are what is in a token.
@@ -122,12 +124,12 @@ write_claims :: proc(token: ^Token, claims: Claims) -> (text: string, ok: bool) 
 }
 
 // read_claims reads what was sealed. This app wrote it, but maybe a version of it whose model was another one: `fits`
-// says whether every field is there and has a value of its type.
+// says whether every field is there and has a value of its type, and `given` which ones do.
 @(private)
-read_claims :: proc(text: string, type: ^runtime.Type_Info) -> (claims: Claims, fits: bool) {
+read_claims :: proc(text: string, type: ^runtime.Type_Info) -> (claims: Claims, given: []bool, fits: bool) {
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	claims.caller = new_value(type)
-	given := make([]bool, fields.field_count)
+	given = make([]bool, fields.field_count)
 	r: Reader
 	start_reading(&r, text)
 	next(&r, '{') or_return
@@ -157,7 +159,7 @@ read_claims :: proc(text: string, type: ^runtime.Type_Info) -> (claims: Claims, 
 	for is_given, i in given {
 		knows_all &&= is_given || is_maybe(fields.types[i])
 	}
-	return claims, knows_all
+	return claims, given, knows_all
 }
 
 // ---- keys
@@ -356,14 +358,15 @@ token_size :: proc(claims: int) -> int {
 	return len(paseto.LOCAL) + in_base64(32 + claims + 32) + 1 + in_base64(FOOTER)
 }
 
+// open_token opens a token and says who that is. When it `is_old`, that may not be true any more, and a step has to look.
 @(private)
-open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, stranger: Stranger) {
+open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, is_old: bool, stranger: Stranger) {
 	if token == "" {
-		return {}, .No_Token
+		return {}, false, .No_Token
 	}
 	footer, has_footer := paseto.footer_of(token)
 	if !has_footer || !strings.has_prefix(token, paseto.LOCAL) {
-		return {}, .No_Paseto
+		return {}, false, .No_Paseto
 	}
 	key: ^Token_Key
 	for &k in sync.atomic_load_explicit(&app.keys, .Acquire).list {
@@ -373,21 +376,34 @@ open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, stra
 		}
 	}
 	if key == nil {
-		return {}, .Unknown_Key
+		return {}, false, .Unknown_Key
 	}
 	text, _, is_ours := paseto.open(&key.key, token, app.token.kind)
 	if !is_ours {
-		return {}, .Changed
+		return {}, false, .Changed
 	}
+	given: []bool
 	fits: bool
-	claims, fits = read_claims(text, type_info_of(app.token.type))
-	switch {
-	case claims.ends <= now:
-		return {}, .Over
-	case !fits:
-		return {}, .Old_Model
+	claims, given, fits = read_claims(text, type_info_of(app.token.type))
+	if claims.ends <= now {
+		return {}, false, .Over
 	}
-	return claims, .None
+	look_up := app.token.look_up
+	if !fits {
+		// A version of the app with another model made it. The step can fill in the rest, when it finds what it needs.
+		if look_up == nil {
+			return {}, false, .Old_Model
+		}
+		fields := runtime.type_info_base(type_info_of(app.token.type)).variant.(^runtime.Type_Info_Struct)
+		for needed in look_up.fields {
+			if i := field_named(fields, needed.name); !given[i] && !is_maybe(fields.types[i]) {
+				return {}, false, .Old_Model
+			}
+		}
+	}
+	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more.
+	is_old = look_up != nil && (!fits || now - claims.made > app.token.every || claims.made - now > MINUTE)
+	return claims, is_old, .None
 }
 
 // token_in finds the token of a request, where the contract says that it comes.
@@ -407,6 +423,7 @@ token_in :: proc(r: ^Route, ctx: ^http.Ctx) -> string {
 Admitted :: struct {
 	route:  ^Route,
 	caller: rawptr, // nil when everybody may call
+	is_old: bool, // what the token says of them has to be looked up again
 }
 
 // admit looks at a request before its body is read, so that nobody can make the app take one without a login. Only an
@@ -427,7 +444,7 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	}
 	if route.caller != nil {
 		since, now := tick_now(), time_now()
-		claims, stranger := open_token(app, token_in(route, ctx), now)
+		claims, is_old, stranger := open_token(app, token_in(route, ctx), now)
 		if stranger != .None {
 			id := next_request()
 			say_stranger(stranger, route, now, id)
@@ -440,7 +457,7 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 			respond(ctx, unauthenticated(), id)
 			return
 		}
-		admitted.caller = claims.caller
+		admitted.caller, admitted.is_old = claims.caller, is_old
 		http.set_header(ctx, .Cache_Control, "private, no-cache")
 	}
 	http.context_add(ctx, admitted)
@@ -450,6 +467,14 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 @(private)
 unauthenticated :: proc() -> Outcome {
 	return refuse(401, "unauthenticated", "log in first")
+}
+
+// ask_to_log_in is for the answer of a turn that ended when its caller was looked up: it is a 401 like that of admit.
+@(private)
+ask_to_log_in :: proc(ctx: ^http.Ctx, t: ^Turn) {
+	if t.failure != nil && t.order[t.place].keeps == AS_CALLER && .Bearer in t.route.takes {
+		http.set_header(ctx, .WWW_Authenticate, "Bearer")
+	}
 }
 
 // say_stranger writes why a request got a 401, and that once in ten seconds for each reason: whoever sends a lot of

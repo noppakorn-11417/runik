@@ -84,6 +84,14 @@ extern dec holds(target: Model, caller: Model);
 extern dec step(target: Operation);
 
 /**
+ * This step looks up again who is calling, when the token of the caller is older than this: `@every("5m")`. It runs
+ * before everything else. Its parameters are fields of the token, and what it returns is the caller from then on. Its
+ * failures have the status 401, and no operation names them. It may only read. An operation that has to be sure says
+ * `@before` with this step, and then it runs every time. For all operations that is `@every("0s")`.
+ */
+extern dec every(target: Operation, age: valueof string);
+
+/**
  * These steps run before the handler, in this order: `@before(member)`. Each can end the request with a failure, which
  * the operation has to name. On an interface or a namespace this holds for all of its operations: first come the steps
  * of the namespace, then those of the interface, then those of the operation.

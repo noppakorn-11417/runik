@@ -1314,8 +1314,9 @@ begin :: proc(t: ^runik.Turn) -> runik.Step {
 		t.held = h
 	}
 	role := &store.roles[t.route.number]
-	// A handler in the program cannot start again, so it cannot find out on the way that it needs a snapshot.
-	h.mode = .Write if t.route.writes else .Snapshot if t.native || sync.atomic_load(&role.asks_more) else .Alone
+	// A handler in the program cannot start again, so it cannot find out on the way that it needs a snapshot. And when a
+	// login is looked up first, that is one question more: true for this turn, and not for its operation.
+	h.mode = .Write if t.route.writes else .Snapshot if t.native || t.is_old || sync.atomic_load(&role.asks_more) else .Alone
 	h.asked, h.ending, h.again, h.fault, h.role = 0, .No, false, {}, ""
 	if store.tries && t.route.writes {
 		lost: string

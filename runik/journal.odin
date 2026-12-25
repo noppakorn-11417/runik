@@ -41,15 +41,15 @@ Line :: struct {
 NOTHING :: "-"
 
 @(private)
-line_of :: proc(t: ^Turn, input: string, is_page := false) -> string {
+line_of :: proc(t: ^Turn, r: ^Route, input: string, is_page := false) -> string {
 	now, _ := time_text(t.now)
 	response := shown(t, is_page) if t.out.response != "" else NOTHING
 	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
 	caller := NOTHING
-	if t.caller != nil {
-		caller, _ = to_json({t.caller, t.route.caller})
+	if r.caller != nil && t.caller != nil {
+		caller, _ = to_json({caller_of(t), r.caller})
 	}
-	line := fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, caller, t.route.pattern, input, t.out.status, response, writes)
+	line := fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, caller, r.pattern, input, t.out.status, response, writes)
 	return fmt.aprintf("%s\t%s", line, seed_text(t.seed)) if t.seeded else line
 }
 
@@ -198,8 +198,14 @@ read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: strin
 // order in which they happened.
 @(private)
 write_record :: proc(t: ^Turn) {
-	input, _ := to_json({t.input, request_type(t.route).id})
-	line := fmt.aprintf("%s\n", line_of(t, input))
+	r, asked := t.route, t.input
+	if t.place == 0 && len(t.order) > len(r.order) {
+		// The step that looks up an old token ended it. A caller in a line counts as fresh, so that step would not run
+		// when the line is played again. It gets one of its own.
+		r, asked = runs_now(t), input_of(t)
+	}
+	input, _ := to_json({asked, request_type(r).id})
+	line := fmt.aprintf("%s\n", line_of(t, r, input))
 	if _, err := os.write(t.app.record, transmute([]byte)line); err != nil {
 		fmt.eprintln("runik: the record cannot be written:", err)
 	}
@@ -470,7 +476,7 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 			needed[strings.clone(r.pattern, caller)] = {t.needed, strings.clone(at, caller)}
 		}
 		if journal != nil {
-			fmt.sbprintln(journal, line_of(t, told.line.input, told.is_page))
+			fmt.sbprintln(journal, line_of(t, t.route, told.line.input, told.is_page))
 		}
 		// The store goes on from what the line says, whatever the handler did.
 		if !t.kept && len(told.wrote) > 0 {

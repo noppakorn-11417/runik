@@ -320,7 +320,40 @@ left :: proc(caps: ^Left_Caps) -> Left {
 	return runik.query(&caps.sql, LEFT_SQL, Left)[0]
 }
 
+// Who is calling owns a thing, and their token says its name. When the token is old, a step reads what it is called now.
+Owner :: struct {
+	thing: Thing_Id,
+	name:  string,
+}
+Owner_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, Thing_Id, {.Read}, Guard_Error),
+}
+Owned_By :: struct {
+	thing: Thing_Id,
+}
+Mine_Caps :: struct {
+	caller: Owner,
+}
+Mine_Tagged_Caps :: struct {
+	caller: Owner,
+	tags:   runik.Cap(Tag, Tag_Id, {.Create}, runik.No_Failure),
+}
+
+owner :: proc(caps: ^Owner_Caps, input: Owned_By) -> (owner: Owner, err: Guard_Error) {
+	thing := runik.read(&caps.things, input.thing, Not_Found{"no such thing"}) or_return
+	return {thing.id, thing.name}, nil
+}
+// mine asks the database nothing itself.
+mine :: proc(caps: ^Mine_Caps) -> Owner {
+	return caps.caller
+}
+mine_tagged :: proc(caps: ^Mine_Tagged_Caps) -> Tag {
+	return runik.create(&caps.tags, Tag{name = caps.caller.name, thing = caps.caller.thing})
+}
+
 steps_contract :: proc(app: ^runik.App) {
+	runik.token(app, Owner, "30d")
 	runik.table(app, "things", Thing)
 	runik.table(app, "tags", Tag)
 	runik.unique(app, Tag, "name", Name_Taken)
@@ -333,6 +366,9 @@ steps_contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /things/:id/tags", type_of(tagged), tagged, taken = {Name_Taken}, before = {"guard"}, after = {"trace"})
 	runik.route(app, "GET /things/:id", type_of(look), look, before = {"guard"}, after = {"seen"})
 	runik.route(app, "GET /left", type_of(left), left)
+	runik.step(app, "step owner", type_of(owner), owner, every = "5m")
+	runik.route(app, "GET /mine", type_of(mine), mine, takes = {.Bearer})
+	runik.route(app, "POST /mine/tags", type_of(mine_tagged), mine_tagged, taken = {Name_Taken}, takes = {.Bearer})
 	runik.queries(app, {
 		{name = "things.sql", data = transmute([]byte)string(THINGS_SQL)},
 		{name = "tags.sql", data = transmute([]byte)string(TAGS_SQL)},
@@ -351,7 +387,7 @@ Answer :: struct {
 
 // ask runs one turn and waits for it. Its handler runs in this program. With keep false what it changed is
 // undone, as when a story says that it should have written something else.
-ask :: proc(app: ^runik.App, pattern: string, input: any = nil, keep := true) -> Answer {
+ask :: proc(app: ^runik.App, pattern: string, input: any = nil, keep := true, caller: rawptr = nil, is_old := false) -> Answer {
 	keep := keep
 	t := new(runik.Turn)
 	t^ = {
@@ -360,6 +396,8 @@ ask :: proc(app: ^runik.App, pattern: string, input: any = nil, keep := true) ->
 		native = true,
 		memory = context.allocator,
 		input  = input.data,
+		caller = caller,
+		is_old = is_old,
 		ctx    = &keep,
 		judge = proc(t: ^runik.Turn) -> bool {
 			return (^bool)(t.ctx)^
@@ -576,6 +614,16 @@ steps :: proc(t: ^testing.T, address: string) {
 	seen := ask(&app, "GET /things/:id", By_Id{1})
 	testing.expect_value(t, ids(seen), "200 1")
 	testing.expect_value(t, seen.writes, `[["put","traces",{"id":2002,"operation":"GET /things/:id","name":"look 0","thing":1}]]`)
+
+	// A fresh token is believed, and an old one is looked up in the same turn, also when nobody else in it has a table.
+	who := Owner{1, "before"}
+	testing.expect_value(t, show(ask(&app, "GET /mine", caller = &who)), `200 {"thing":1,"name":"before"}`)
+	testing.expect_value(t, show(ask(&app, "GET /mine", caller = &who, is_old = true)), `200 {"thing":1,"name":"cup"}`)
+	testing.expect_value(t, show(ask(&app, "POST /mine/tags", caller = &who, is_old = true)), `200 {"id":1002,"name":"cup","thing":1}`)
+	who.thing = 9
+	for operation in ([]string{"GET /mine", "POST /mine/tags"}) {
+		testing.expect_value(t, show(ask(&app, operation, caller = &who, is_old = true)), `404 {"error":"not_found","message":"no such thing"}`)
+	}
 
 	// A step can be asked by itself. Then it is its own operation.
 	testing.expect_value(t, ids(ask(&app, "step guard", By_Id{1})), "200 1")

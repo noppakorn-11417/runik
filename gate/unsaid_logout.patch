@@ -1,0 +1,16 @@
+The document does not say that an operation can answer with the failure of the step that looks a login up.
+
+expect: test FAILED
+shows: no operation names what the step with @every fails with
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -95,7 +95,7 @@
+     // And the token, and not the model that TypeSpec has for one.
+     if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
+     if (input.length > 0) alsoAnswers(responses, 400);
+-    if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
++    if (takes.length > 0) alsoAnswers(responses, 401);
+   }
+   if (Object.keys(used).length > 0) {
+     document.components ??= {};

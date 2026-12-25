@@ -77,6 +77,7 @@ Kept :: struct {
 	tables: [][dynamic]Entry, // in id order
 	next:   []runik.Id, // the last id of each table that was given out
 	loses:  int, // so many turns lose against somebody else when they are over, and start from nothing
+	asked:  int, // how many questions there were
 }
 
 Entry :: struct {
@@ -99,6 +100,7 @@ search :: proc(entries: []Entry, id: runik.Id) -> (int, bool) {
 
 rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	context.allocator = runik.memory_of(t)
+	sync.atomic_add(&(^Kept)(t.app.held).asked, 1)
 	if q.verb == .Query {
 		// This adapter has no SQL. It gives back every value that is of the type of a row, and counts them all.
 		rows: [dynamic]rawptr

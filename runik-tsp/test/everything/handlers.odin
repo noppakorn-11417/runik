@@ -143,3 +143,8 @@ customer_orders_read :: proc(caps: ^Customer_Orders_Read_Caps, input: Customer_O
 admin_note_admin :: proc(caps: ^Admin_Note_Admin_Caps) {
 	log.infof("%s at %d", caps.operation, i64(caps.now))
 }
+
+everything_visitor_now :: proc(caps: ^Everything_Visitor_Now_Caps, input: Everything_Visitor_Now_Request) -> (visitor: Visitor, err: Everything_Visitor_Now_Error) {
+	customer := runik.read(&caps.customers, input.customer, Logged_Out{"log in again"}) or_return
+	return {customer = customer.id, since = caps.now, nick = input.nick}, nil
+}

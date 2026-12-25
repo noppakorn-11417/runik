@@ -26,6 +26,7 @@ export const $lib = createTypeSpecLibrary({
     tokens: { description: "model to how long a token with it lives" },
     holds: { description: "way that a token travels to the model that is in it" },
     steps: { description: "operations that run before or after others" },
+    ages: { description: "step that looks up who is calling to how old a token may get before that" },
     before: { description: "operation, interface or namespace to the steps that run first, and where that is said" },
     after: { description: "the same for the steps that run last" },
     answers: { description: "parameters of steps that are what the operation answers" },
@@ -76,6 +77,7 @@ export const $decorators = {
       context.program.stateSet($lib.stateKeys.steps).add(operation);
       setRoute(context, operation, { path: `/-/${operation.name}`, shared: false });
     },
+    every: (context, operation, age) => context.program.stateMap($lib.stateKeys.ages).set(operation, age),
     before: around("before"),
     after: around("after"),
     answer: (context, property) => context.program.stateSet($lib.stateKeys.answers).add(property),
