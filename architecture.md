@@ -96,7 +96,8 @@ The rules for the blocks, in [arena.odin](runik/http/arena.odin):
 
 - **Every thread has its own,** so nothing is locked. A request gets the block that came back last, because that is the one most likely to be in the cache of the processor.
 - **They are kept by size:** 4 KB, 8 KB and so on up to 16 MB, a list for each. Anything larger comes from the heap and goes back there.
-- **They go back slowly.** Every 15 seconds the thread frees half of the blocks that lay unused all that time, but never more than 64 at once.
+- **They go back.** A thread keeps at most 64 MB of blocks that nobody uses, or less when its requests may hold little. Every 15 seconds it frees half of those that lay unused all that time, and never more than 16 MB at once. `malloc` would keep that memory, so now and then the thread has it handed to the system.
+- **They count.** A thread knows how much its requests hold, and refuses who would take more than its part.
 
 A turn has no memory of its own. Its input, the answers of the database and the response lie in the blocks of its request, and all of it is free when the answer is sent. A text in the body is not copied when it has no escape in it: the input points into the body. The texts in rows from Postgres stay where libpq has put them, so its results live as long as the turn.
 
@@ -104,8 +105,10 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 
 | What | At most | Beyond that |
 |---|---|---|
-| The head of a request | 64 KB, 128 headers, 40 seconds | 414, 431 or 408 |
+| The head of a request | 16 KB, 128 headers, 40 seconds | 414, 431 or 408 |
 | A body | 10 MB | 413 |
+| All requests together | half of the memory of the machine, or of its container, with an equal part for each thread. A request that holds more than 8 KB gets in while the others hold less than half of a part | 503 |
+| Connections | each counts as 8 KB of the part of its thread, or 32 KB with HTTPS | the connection ends |
 | A client that is slow | 20 seconds. It gets one back for every 500 bytes that it sends, or 4 KB that it takes | 408. In the middle of an answer the connection ends |
 | A connection that waits for its next request | 20 seconds | the connection ends |
 | A TLS handshake | 10 seconds | the connection ends |
@@ -116,21 +119,21 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | Turns that wait for a connection to Postgres | 5 seconds, and 8,192 on each thread | 503 |
 | Turns that wait to write to SQLite, or for a thread for slow work | 5 seconds, and 4,096 of each in the whole program | 503 |
 
-Nothing limits how many connections there are, or how much memory all of them take together. When the process has no file handles left, a thread waits for 50 ms before it accepts again.
+The kernel also holds what a client sent and nobody has read yet, up to about 128 KB for each connection, and nothing here limits that. When the process has no file handles left, a thread waits for 50 ms before it accepts again.
 
 ## Serving a connection
 
 1. **Threads.** There is one for each processor, with an event loop of its own: io_uring on Linux, or epoll where that is not allowed, and kqueue on macOS.
    - There are fewer when Postgres does not have two connections for each. The app takes half of what the server allows, or as many as `DATABASE_CONNECTIONS` says. With `--record` there is one thread, so that the lines stand in the order in which things happened.
    - What would hold up a loop has a thread of its own: making a connection to Postgres, and with SQLite the writer, the two for slow work, and one that tells turns when they have waited too long.
-2. **Accepting.** All threads accept from the same socket. One that has more connections than the average asks for one at a time, and the others for up to 32 at once. So new connections go mostly to the threads that have fewer.
+2. **Accepting.** All threads accept from the same socket. One that has more connections than the average asks for one at a time, and the others for up to 32 at once. So new connections go mostly to the threads that have fewer. A thread with 512 or more takes in everybody when more than 128 wait: its rounds are long, and the kernel turns people away when the line at the door is full. It does not do that on the port of HTTPS, because a handshake is work.
 3. **HTTPS** is a second port for the same threads and handlers, and OpenSSL does the TLS. The files of the certificate are looked at once a second. A new pair counts for the connections that come after it, and the open ones keep theirs.
 4. **Reading.** HTTP/1.0 and HTTP/1.1, and one request of a connection at a time. The head and all of the body are read before the turn begins. Bytes of the next request wait until the answer is sent.
 5. **The operation** (`match` in [turn.odin](runik/turn.odin)). When two patterns fit, the one with the earlier fixed segment wins, so `/notes/overdue` goes before `/notes/:id`. A `HEAD` is answered as a `GET`, without the body. When no pattern fits, a `GET` may still ask for a file of `web/`. Those are inside the program, each with an ETag.
 6. **The input** ([bind.odin](runik/bind.odin)). The pattern says what comes from the path. The rest comes from the body, or from the query when the method has no body, unless the contract says otherwise. The values are read right into the struct that the handler gets. What is missing, unknown, there twice or against its rule is a 400.
 7. **The turn.** The handler runs on this thread, and the other connections of the thread wait while it does. The limit on its work ends a run after about a tenth of a second. With SQLite the questions run here as well. When the client goes away, the turn goes on to its end all the same, and only its answer is lost.
 8. **The answer** is JSON, a page, a text or bytes, as the contract says. All of it is in memory before its first byte goes out. A page is read once, when the app opens, and every value in it is escaped. With `--compress` a page, a text or JSON of 1 KB or more goes out as brotli or gzip to a client that takes that. A 500 and a 503 have the id of the request in `X-Request-Id`.
-9. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client half a second to end the other. So the client can still read the whole answer.
+9. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client half a second to end the other. So the client can still read the whole answer. A thread with 512 connections or more ends both at once, and only a client that still sends may miss something.
 10. **Shutdown.** The first Ctrl-C or SIGTERM stops accepting and closes the idle connections. Requests that are under way get their answers, with `Connection: close`. There is no deadline for all of them, only the limits that each has. A second signal ends the program at once.
 11. **Observability.** Each request writes one line to stderr, unless `--quiet` leaves it out: the time, its id, the operation, the status and how long it took. One that the server could not read to its end, such as a body that is too large, has none. An id such as `4k2-a17` names the run of the program, the thread, and the number of the request on that thread. The line has the operation and not the path, because somebody may have typed a name into a path. A thread writes its lines together, once in a round of its loop. With `--record` every turn also becomes a line of a story, which `replay` can play.
 
