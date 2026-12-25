@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has seven changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has eight changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -22,6 +22,8 @@
 //     is full, see `_submit_early` in system_linux.odin. And it takes in everybody when many wait at the door.
 //   - A chunked body counts only its data against `body_limits.max_size`, with a separate 16 KiB limit on non-data
 //     framing overhead (`_MAX_CHUNK_EXCESS`), so packet boundaries cannot change whether a body fits. In scanner.odin.
+//   - On macOS a server went on only as long as no more than 128 sockets were closed at once that something still
+//     waited for, see `_go_on` in system_kqueue.odin.
 package http_server
 
 import "base:intrinsics"
@@ -673,6 +675,17 @@ _server_thread :: proc(s: ^Server, thread: ^Thread, id: int) {
 }
 
 @(private="file")
+_tick :: proc(timeout: time.Duration = nbio.NO_TIMEOUT) -> nbio.General_Error {
+	err := nbio.tick(timeout)
+	when ODIN_OS != .Linux && ODIN_OS != .Windows {
+		if err != nil && _go_on(nbio.current_thread_event_loop()) {
+			return nil
+		}
+	}
+	return err
+}
+
+@(private="file")
 _server_thread_serve :: proc(thread: ^Thread) {
 	if thread.s.opts.thread_initializer != nil {
 		thread.s.opts.thread_initializer()
@@ -699,7 +712,7 @@ _server_thread_serve :: proc(thread: ^Thread) {
 			break
 		}
 
-		err := nbio.tick()
+		err := _tick()
 		free_all(context.temp_allocator)
 		if err != nil {
 			_server_record_err(thread.s, err)
@@ -743,7 +756,7 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 
 	drain_err := false
 	for thread.active_connections > 0 {
-		err := nbio.tick()
+		err := _tick()
 		free_all(context.temp_allocator)
 		if err != nil {
 			_server_record_err(thread.s, err)
@@ -766,7 +779,7 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 			}
 		}
 	} else {
-		if err := nbio.tick(timeout = 0); err != nil {
+		if err := _tick(timeout = 0); err != nil {
 			_server_record_err(thread.s, err)
 		}
 		free_all(context.temp_allocator)
