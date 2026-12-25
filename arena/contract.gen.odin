@@ -91,6 +91,17 @@ Arena_Sum_Request :: struct {
 	b: i64,
 }
 
+// GET /baseline2
+// The sum of two numbers, for HTTP/2.
+Arena_Sum2 :: #type proc(caps: ^Arena_Sum2_Caps, input: Arena_Sum2_Request) -> i64
+Arena_Sum2_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Sum2_Request :: struct {
+	a: i64,
+	b: i64,
+}
+
 // POST /baseline11
 // The sum of two numbers and the one in the body.
 Arena_Add :: #type proc(caps: ^Arena_Add_Caps, input: Arena_Add_Request) -> i64
@@ -177,6 +188,7 @@ contract :: proc(app: ^runik.App) {
 	runik.table(app, "fortune", Fortune)
 	runik.data(app, "dataset", Offer)
 	runik.route(app, "GET /baseline11", Arena_Sum, arena_sum)
+	runik.route(app, "GET /baseline2", Arena_Sum2, arena_sum2)
 	runik.route(app, "POST /baseline11", Arena_Add, arena_add)
 	runik.route(app, "GET /async-db", Arena_Items, arena_items)
 	runik.route(app, "GET /fortunes", Arena_Fortunes, arena_fortunes, page = "pages/fortunes.html")

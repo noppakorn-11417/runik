@@ -1,0 +1,24 @@
+On server shutdown, HTTP/2 connections must send GOAWAY and drain in-flight streams instead of dropping them
+without notice.
+
+expect: test FAILED
+shows: idle client must receive GOAWAY and close
+
+--- a/runik/http/h2.odin
++++ b/runik/http/h2.odin
+@@ -472,13 +472,9 @@
+ 	if h == nil || h.is_over || h.shutting_down {
+ 		return
+ 	}
+ 	h.shutting_down = true
+-	if h.streams == nil && h.active_handlers == 0 {
+-		h.goaway_sent = true
+-		submit.goaway(h.session, 0, ng.get_last_proc_stream_id(h.session), NO_ERROR, nil, 0)
+-	} else {
+-		submit.shutdown_notice(h.session)
+-	}
++	h.is_over = true
++	h.is_broken = true
+ 	flush(h)
+ 	if h.is_over {
+ 		end(h)

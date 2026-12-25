@@ -1,3 +1,4 @@
 # Two numbers in the query, and a third one in the body.
 2026-12-24T09:00:00Z	-	GET /baseline11	{"a":13,"b":42}	200	55	-
 2026-12-24T09:00:01Z	-	POST /baseline11	{"a":13,"b":42,"number":20}	200	75	-
+2026-12-24T09:00:02Z	-	GET /baseline2	{"a":13,"b":42}	200	55	-

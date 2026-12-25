@@ -1,0 +1,16 @@
+When libnghttp2 is absent, ALPN must not advertise h2; otherwise clients negotiate HTTP/2 and get an error.
+
+expect: test FAILED
+shows: without_nghttp2_answers_over_http1
+
+--- a/runik/https/https.odin
++++ b/runik/https/https.odin
+@@ -238,7 +238,7 @@
+ @(private)
+ alpn_select :: proc "c" (_: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, arg: rawptr) -> c.int {
+ 	wanted := [2]string{"h2", "http/1.1"}
+-	for proto in (wanted[:] if arg != nil else wanted[1:]) do for i := 0; i < int(inlen); {
++	for proto in wanted[:] do for i := 0; i < int(inlen); {
+ 		n := int(input[i])
+ 		if i + 1 + n > int(inlen) {
+ 			break

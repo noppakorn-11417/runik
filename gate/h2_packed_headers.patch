@@ -1,0 +1,18 @@
+HTTP/2 HPACK headers can expand 12 KB on the wire into 32 MB of unpacked headers. Without checking unpacked
+size against request_limits.max_size, a packed-header bomb gets accepted instead of rejected with 431.
+
+expect: test FAILED
+shows: HPACK bomb (6 repeats) must be rejected without 200 body
+
+--- a/runik/http/h2.odin
++++ b/runik/http/h2.odin
+@@ -891,9 +891,5 @@
+ 	// A field that was sent once can be named again with one byte, so 12 KB unpack into 32 MB. Count before the copy.
+ 	s._stream.head += int(name_len + value_len) + 32
+-	if most := _td.s.opts.request_limits.max_size; most > 0 && s._stream.head > most {
+-		s.res.status = .Request_Header_Fields_Too_Large
+-		return 0
+-	}
+ 	allocator := transaction_allocator(s)
+ 	key := string(name[:name_len])
+ 	val, err := strings.clone(string(value[:value_len]), allocator)

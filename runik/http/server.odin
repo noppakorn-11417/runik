@@ -51,14 +51,25 @@ Create with `server_make` and run with `listen_and_serve` (or `listen`, then `se
 `defer server_destroy`). Do not copy once `listen` or `serve` has been called. `endpoint` is populated
 once listening starts.
 */
+MAX_LISTENERS :: 8
+
+Listener :: struct {
+	socket:   nbio.TCP_Socket,
+	endpoint: Endpoint,
+	is_tls:   bool,
+}
+
 Server :: struct {
 	allocator:       runtime.Allocator,
 	opts:            Options,
 	socket:          nbio.TCP_Socket,
 	endpoint:        Endpoint,
-	// The listener of `Options.tls_port`, when there is one.
+	// The first listener of `Options.tls_port`, when there is one.
 	tls_socket:      nbio.TCP_Socket,
 	tls_endpoint:    Endpoint,
+	// All active listeners (plain and TLS) served by the same threads.
+	listeners:       [MAX_LISTENERS]Listener,
+	listener_count:  int,
 	threads:         []Thread,
 	serve:           sync.One_Shot_Event,
 	running_threads: sync.Wait_Group,
@@ -79,6 +90,8 @@ Options :: struct {
 	address:              nbio.Address,
 	// nil defaults to DEFAULT_PORT; use OS_ASSIGNED_PORT (0) for an ephemeral OS-assigned port.
 	port:                 Maybe(int),
+	// Additional plain HTTP ports on the same address, served by the same threads and handlers.
+	extra_ports:          []int,
 	// Listen backlog; values `<= 0` default to `DEFAULT_BACKLOG`.
 	backlog:              int,
 	// Number of event-loop server threads; values `<= 0` default to `os.get_processor_core_count()`.
@@ -108,6 +121,8 @@ Options :: struct {
 	// A second port on the same address, served by the same threads and handlers, for HTTPS next to plain HTTP
 	// on `port`. nil for none; OS_ASSIGNED_PORT (0) for an ephemeral one, on `Server.tls_endpoint`.
 	tls_port: Maybe(int),
+	// Additional HTTPS ports on the same address, served by the same threads and handlers.
+	extra_tls_ports: []int,
 	// How long a TLS handshake may take before the connection is closed. Zero defaults to
 	// DEFAULT_TLS_HANDSHAKE_TIMEOUT.
 	tls_handshake_timeout: time.Duration,
@@ -212,11 +227,30 @@ _acquire_event_loop :: proc(s: ^Server) -> General_Error {
 
 @(private="file")
 _listen :: proc(s: ^Server) -> Listen_Error {
-	s.socket, s.endpoint = _listen_on(s, s.opts.port.? or_else DEFAULT_PORT) or_return
+	add :: proc(s: ^Server, port: int, is_tls: bool) -> (sock: nbio.TCP_Socket, ep: Endpoint, err: Listen_Error) {
+		assert(s.listener_count < MAX_LISTENERS, "too many listening ports")
+		sock, ep = _listen_on(s, port) or_return
+		s.listeners[s.listener_count] = {socket = sock, endpoint = ep, is_tls = is_tls}
+		s.listener_count += 1
+		return
+	}
+	has_tls_ports := s.opts.tls_port != nil || len(s.opts.extra_tls_ports) > 0
+	first_is_tls := s.opts.tls.vtable != nil && !has_tls_ports
+	s.socket, s.endpoint = add(s, s.opts.port.? or_else DEFAULT_PORT, first_is_tls) or_return
 	s._owns_socket = true
+	for p in s.opts.extra_ports {
+		_, _ = add(s, p, false) or_return
+	}
 	if port, ok := s.opts.tls_port.?; ok {
 		assert(s.opts.tls.vtable != nil, "tls_port needs a tls provider")
-		s.tls_socket, s.tls_endpoint = _listen_on(s, port) or_return
+		s.tls_socket, s.tls_endpoint = add(s, port, true) or_return
+	}
+	for p in s.opts.extra_tls_ports {
+		assert(s.opts.tls.vtable != nil, "extra_tls_ports needs a tls provider")
+		sock, ep := add(s, p, true) or_return
+		if s.tls_socket == {} {
+			s.tls_socket, s.tls_endpoint = sock, ep
+		}
 	}
 	return nil
 }
@@ -283,7 +317,7 @@ Thread :: struct {
 	s:           ^Server,
 	thread:      ^thread.Thread,
 	event_loop:  ^nbio.Event_Loop,
-	accepts:     [2][MAX_ACCEPTS]^nbio.Operation, // on `socket` and on `tls_socket`
+	accepts:     [MAX_LISTENERS][MAX_ACCEPTS]^nbio.Operation,
 	curr_date:   ^nbio.Operation,
 	id:          int,
 	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
@@ -863,7 +897,8 @@ _arm_accepts :: proc(thread: ^Thread) {
 	if thread.active_connections <= average {
 		n = min(1 + average / 8, MAX_ACCEPTS)
 	}
-	for socket, l in ([2]nbio.TCP_Socket{thread.s.socket, thread.s.tls_socket}) {
+	for l in 0 ..< thread.s.listener_count {
+		socket := thread.s.listeners[l].socket
 		if socket == {} {
 			continue
 		}
@@ -923,7 +958,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 	if thread.active_connections < BUSY || _is_tls(thread.s, l) {
 		return
 	}
-	waiting := _waiting_at_door(thread.s.socket)
+	waiting := _waiting_at_door(thread.s.listeners[l].socket)
 	if waiting < LONG_LINE {
 		return
 	}
@@ -931,7 +966,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 		if thread.active_connections > _average_connections(thread.s) {
 			break
 		}
-		client, remote := _accept_now(thread.s.socket) or_break
+		client, remote := _accept_now(thread.s.listeners[l].socket) or_break
 		_take(thread, l, client, remote)
 	}
 }
@@ -951,7 +986,7 @@ _average_connections :: proc(s: ^Server) -> int {
 
 @(private="file")
 _is_tls :: proc(s: ^Server, l: int) -> bool {
-	return s.opts.tls.vtable != nil && (l == 1 || s.opts.tls_port == nil)
+	return s.listeners[l].is_tls
 }
 
 @(private="file")
@@ -1714,6 +1749,8 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		if bound_ep, ep_err := nbio.bound_endpoint(socket); ep_err == nil {
 			s.endpoint = bound_ep
 		}
+		s.listeners[0] = {socket = socket, endpoint = s.endpoint, is_tls = s.opts.tls.vtable != nil}
+		s.listener_count = 1
 	}
 	assert(s.socket != {}, "server is not listening; call listen first or pass a pre-bound socket")
 	assert(s.opts.tls_port == nil || s.tls_socket != {}, "tls_port is listened on by listen")
@@ -1735,9 +1772,10 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 
 	// Accepted connections inherit it, which saves a system call for each one. Not on Windows.
 	when ODIN_OS != .Windows {
-		_ = net.set_option(s.socket, .TCP_Nodelay, b32(true))
-		if s.tls_socket != {} {
-			_ = net.set_option(s.tls_socket, .TCP_Nodelay, b32(true))
+		for l in 0 ..< s.listener_count {
+			if s.listeners[l].socket != {} {
+				_ = net.set_option(s.listeners[l].socket, .TCP_Nodelay, b32(true))
+			}
 		}
 	}
 
@@ -1777,17 +1815,16 @@ server_destroy :: proc(s: ^Server) {
 		nbio.reattach(op)
 	}
 
-	if s.socket != {} {
-		if s._owns_socket {
-			net.close(s.socket)
+	for l in 0 ..< s.listener_count {
+		if s.listeners[l].socket != {} && (l > 0 || s._owns_socket) {
+			net.close(s.listeners[l].socket)
 		}
-		s.socket = {}
-		s._owns_socket = false
+		s.listeners[l] = {}
 	}
-	if s.tls_socket != {} {
-		net.close(s.tls_socket)
-		s.tls_socket = {}
-	}
+	s.listener_count = 0
+	s.socket = {}
+	s.tls_socket = {}
+	s._owns_socket = false
 
 	if s._has_event_loop {
 		nbio.release_thread_event_loop()

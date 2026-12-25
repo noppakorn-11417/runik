@@ -23,13 +23,16 @@ run :: proc(contract: proc(app: ^App)) {
 
 @(private)
 USAGE :: `usage:
-  serve [port]          answer HTTP on 127.0.0.1 (default port 8080). An app with tables keeps its rows in
-                        the database that DATABASE_URL names. The handlers run in the sandbox, so this
-                        program has to have their module inside, as ./release builds it
+  serve [port ...]      answer HTTP/1.1 and cleartext HTTP/2 (prior knowledge) on 127.0.0.1 (default port
+                        8080). Extra ports listen on the same address with the same threads and handlers. An
+                        app with tables keeps its rows in the database that DATABASE_URL names. The handlers
+                        run in the sandbox, so this program has to have their module inside, as ./release
+                        builds it
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
                         The app asks nobody who they are: whatever can reach the address can use it
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
-    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers
+    --https <port>      answer HTTPS (HTTP/2 via ALPN when libnghttp2 is present, and HTTP/1.1) on this port
+                        as well, on the same address and with the same handlers. May be given more than once
     --certificate <file> the certificate of --https with its chain, and
     --key <file>        its key, both PEM files. When they change, the next connections get the new pair,
                          without a restart
@@ -73,6 +76,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	context.allocator = store_allocator()
 	name := args[0] if len(args) > 0 else ""
 	o: Options
+	extra_ports_buf, extra_https_buf: [dynamic]string
+	defer delete(extra_ports_buf)
+	defer delete(extra_https_buf)
 	rest := args[1:] if len(args) > 1 else nil
 	for i := 0; i < len(rest); i += 1 {
 		switch {
@@ -97,7 +103,11 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			o.memory = rest[i + 1]
 			i += 1
 		case rest[i] == "--https" && i + 1 < len(rest):
-			o.https = rest[i + 1]
+			if o.https == "" {
+				o.https = rest[i + 1]
+			} else {
+				append(&extra_https_buf, rest[i + 1])
+			}
 			i += 1
 		case rest[i] == "--certificate" && i + 1 < len(rest):
 			o.certificate = rest[i + 1]
@@ -107,8 +117,12 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			i += 1
 		case o.argument == "":
 			o.argument = rest[i]
+		case name == "serve" && !strings.has_prefix(rest[i], "-"):
+			append(&extra_ports_buf, rest[i])
 		}
 	}
+	o.extra_ports = extra_ports_buf[:]
+	o.extra_https = extra_https_buf[:]
 	argument := o.argument
 
 	when MISTAKES {
@@ -155,11 +169,13 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 @(private)
 Options :: struct {
 	argument:    string, // the port, the file or the folder
+	extra_ports: []string,
 	address:     string,
 	data:        string,
 	record:      string,
 	memory:      string,
-	https:       string, // its port
+	https:       string, // its first port
+	extra_https: []string,
 	certificate: string,
 	key:         string,
 	native:      bool,
@@ -177,7 +193,21 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 			return fmt.aprintf("%q is not a port", o.argument)
 		}
 	}
+	extra_ports := make([dynamic]int, 0, len(o.extra_ports))
+	defer delete(extra_ports)
+	for raw in o.extra_ports {
+		p, ok := strconv.parse_int(raw)
+		if !ok {
+			return fmt.aprintf("%q is not a port", raw)
+		}
+		if p != 0 && (p == port || _has_port(extra_ports[:], p)) {
+			return fmt.aprintf("port %d is given twice", p)
+		}
+		append(&extra_ports, p)
+	}
 	https: Https
+	extra_https := make([dynamic]int, 0, len(o.extra_https))
+	defer delete(extra_https)
 	if o.https == "" {
 		if o.certificate != "" || o.key != "" {
 			return "--certificate and --key are for --https <port>, which is missing"
@@ -187,8 +217,21 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		if !is_port {
 			return fmt.aprintf("%q is not a port", o.https)
 		}
-		if https_port == port && port != 0 {
-			return fmt.aprintf("HTTP and HTTPS cannot both be on port %d", port)
+		if https_port != 0 && (https_port == port || _has_port(extra_ports[:], https_port)) {
+			return fmt.aprintf("HTTP and HTTPS cannot both be on port %d", https_port)
+		}
+		for raw in o.extra_https {
+			p, ok := strconv.parse_int(raw)
+			if !ok {
+				return fmt.aprintf("%q is not a port", raw)
+			}
+			if p != 0 && (p == port || _has_port(extra_ports[:], p)) {
+				return fmt.aprintf("HTTP and HTTPS cannot both be on port %d", p)
+			}
+			if p != 0 && (p == https_port || _has_port(extra_https[:], p)) {
+				return fmt.aprintf("port %d is given twice", p)
+			}
+			append(&extra_https, p)
 		}
 		switch {
 		case o.certificate == "" && o.key == "":
@@ -201,7 +244,10 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		when DEV {
 			return "./dev answers plain HTTP only: leave out --https"
 		}
-		https = {https_port, o.certificate, o.key}
+		https = {port = https_port, certificate = o.certificate, key = o.key, extra_ports = extra_https[:]}
+	}
+	if 1 + len(extra_ports) + (1 if o.https != "" else 0) + len(extra_https) > http.MAX_LISTENERS {
+		return fmt.aprintf("at most %d ports may be listened on at once", http.MAX_LISTENERS)
 	}
 	address: net.Address // nil answers on 127.0.0.1
 	if o.address != "" {
@@ -246,9 +292,19 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 			return http.shutdown_async((^http.Server)(server))
 		}, server)
-		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
-		if server.tls_socket != {} {
-			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
+		for l in 0 ..< server.listener_count {
+			scheme := "https" if server.listeners[l].is_tls else "http"
+			fmt.printfln("%s://%s", scheme, net.endpoint_to_string(server.listeners[l].endpoint))
 		}
-	}, https)
+	}, https, extra_ports[:])
+}
+
+@(private="file")
+_has_port :: proc(ports: []int, target: int) -> bool {
+	for p in ports {
+		if p == target {
+			return true
+		}
+	}
+	return false
 }

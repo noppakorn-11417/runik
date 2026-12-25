@@ -1,6 +1,7 @@
 # The most memory that one request of each operation takes in the stories, in the sandbox, rounded up to a
 # power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
 GET /baseline11	1 KB
+GET /baseline2	1 KB
 POST /baseline11	1 KB
 GET /async-db	8 KB
 GET /fortunes	1 KB

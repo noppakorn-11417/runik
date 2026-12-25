@@ -87,6 +87,11 @@ model Prices {
 @route("/baseline11")
 op sum(@query a: int64, @query b: int64): int64;
 
+/** The sum of two numbers, for HTTP/2. */
+@get
+@route("/baseline2")
+op sum2(@query a: int64, @query b: int64): int64;
+
 /** The sum of two numbers and the one in the body. */
 @post
 @route("/baseline11")

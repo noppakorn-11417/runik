@@ -1120,7 +1120,7 @@ https_next_to_http :: proc(t: ^testing.T) {
 	dir, err := os.make_directory_temp("", "runik-https-*", context.allocator)
 	testing.expect_value(t, err, nil)
 	defer os.remove_all(dir)
-	running.https = {0, fmt.aprintf("%s/server.crt", dir), fmt.aprintf("%s/server.key", dir)}
+	running.https = {port = 0, certificate = fmt.aprintf("%s/server.crt", dir), key = fmt.aprintf("%s/server.key", dir)}
 	state, _, stderr, made := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", running.https.key, "-out", running.https.certificate}}, context.allocator)
 	if !testing.expectf(t, made == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", made, stderr) {
 		return
@@ -1166,6 +1166,61 @@ https_next_to_http :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, {certificate = "server.crt", key = "server.key"}), "--certificate and --key are for --https <port>, which is missing")
 	testing.expect_value(t, serve_command(test_contract, {https = "8080", certificate = "server.crt", key = "server.key"}), "HTTP and HTTPS cannot both be on port 8080")
 	testing.expect_value(t, serve_command(test_contract, {https = "four", certificate = "server.crt", key = "server.key"}), `"four" is not a port`)
+	testing.expect_value(t, serve_command(test_contract, {argument = "8080", extra_ports = {"8080"}}), "port 8080 is given twice")
+	testing.expect_value(t, serve_command(test_contract, {argument = "8080", extra_ports = {"8082"}, https = "8082", certificate = "server.crt", key = "server.key"}), "HTTP and HTTPS cannot both be on port 8082")
+	testing.expect_value(t, serve_command(test_contract, {https = "8081", extra_https = {"8081"}, certificate = "server.crt", key = "server.key"}), "port 8081 is given twice")
+}
+
+// serve can listen on several plain HTTP and HTTPS ports at once on the same threads.
+@(test)
+serve_multiple_http_and_https_ports :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:       App,
+		server:    ^http.Server,
+		is_open:   sync.Sema,
+		https:     Https,
+		extra:     [1]int,
+		extra_tls: [1]int,
+	}
+	@(static) running: Running
+	context.allocator = context.temp_allocator
+	dir, err := os.make_directory_temp("", "runik-multiport-*", context.allocator)
+	testing.expect_value(t, err, nil)
+	defer os.remove_all(dir)
+	running.extra_tls = {0}
+	running.https = {port = 0, certificate = fmt.aprintf("%s/server.crt", dir), key = fmt.aprintf("%s/server.key", dir), extra_ports = running.extra_tls[:]}
+	running.extra = {0}
+	state, _, stderr, made := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", running.https.key, "-out", running.https.certificate}}, context.allocator)
+	if !testing.expectf(t, made == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", made, stderr) {
+		return
+	}
+	expect_open(t, &running.app)
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		}, running.https, running.extra[:])
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+
+	testing.expect_value(t, running.server.listener_count, 4)
+	for l in 0 ..< running.server.listener_count {
+		lst := running.server.listeners[l]
+		if lst.is_tls {
+			url := fmt.aprintf("https://127.0.0.1:%d/search/fixed", lst.endpoint.port)
+			cstate, cstdout, _, cerr := os.process_exec({command = {"curl", "--http2", "-k", "-sS", "-i", url}}, context.allocator)
+			testing.expectf(t, cerr == nil && cstate.exit_code == 0 && strings.contains(string(cstdout), " 200"), "HTTPS listener %d failed: %q", l, cstdout)
+		} else {
+			answer := ask_on(lst.endpoint.port, "GET /search/fixed")
+			testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 200"), "plain listener %d failed: %q", l, answer)
+		}
+	}
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
 }
 
 // Without libnghttp2 the app opens, says once that there is no HTTP/2, and answers `curl --http2` over HTTP/1.1.
@@ -1201,7 +1256,7 @@ without_nghttp2_answers_over_http1 :: proc(t: ^testing.T) {
 	dir, err := os.make_directory_temp("", "runik-noh2-*", context.allocator)
 	testing.expect_value(t, err, nil)
 	defer os.remove_all(dir)
-	running.https = {0, fmt.aprintf("%s/server.crt", dir), fmt.aprintf("%s/server.key", dir)}
+	running.https = {port = 0, certificate = fmt.aprintf("%s/server.crt", dir), key = fmt.aprintf("%s/server.key", dir)}
 	state, _, stderr, made := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", running.https.key, "-out", running.https.certificate}}, context.allocator)
 	if !testing.expectf(t, made == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", made, stderr) {
 		return

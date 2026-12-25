@@ -313,28 +313,32 @@ h2_abuse_and_cve_defenses :: proc(t: ^testing.T) {
 		}
 	}
 
-	// 3. HPACK bomb: 8,000 indexed references to a 4 KB header field (~32 MB unpacked in ~12 KB packed).
-	// Must be rejected without blowing up memory.
+	// 3. HPACK bomb:
+	// (a) 6 indexed references to a 4 KB header (~24 KB unpacked > 16 KB limit, only 10 headers < max_headers=128)
+	// must be rejected with 431 (never 200 "ok"), proving unpacked header byte size is enforced.
+	// (b) 8,000 indexed references (~32 MB unpacked in ~12 KB packed) must also be rejected without blowing up memory.
 	{
-		sock, ok := raw_open_h2(port)
-		if testing.expect(t, ok, "hpack bomb dial") {
-			defer net.close(sock)
-			hdr := make([dynamic]byte, 0, 13000, context.temp_allocator)
-			append(&hdr, ..build_hpack_headers("GET", "/ok", "a"))
-			// Index a 4000-byte header into dynamic table slot 62 (0xbe).
-			big := make([]byte, 4000, context.temp_allocator)
-			for i in 0 ..< len(big) {
-				big[i] = 'v'
+		big := make([]byte, 4000, context.temp_allocator)
+		for i in 0 ..< len(big) {
+			big[i] = 'v'
+		}
+		for repeats in ([2]int{6, 8000}) {
+			sock, ok := raw_open_h2(port)
+			if testing.expect(t, ok, "hpack bomb dial") {
+				defer net.close(sock)
+				hdr := make([dynamic]byte, 0, 5000 + repeats, context.temp_allocator)
+				append(&hdr, ..build_hpack_headers("GET", "/ok", "a"))
+				append_hpack_lit(&hdr, "x", string(big), indexed = true) // dynamic table slot 62 (0xbe)
+				for _ in 0 ..< repeats {
+					append(&hdr, 0xbe)
+				}
+				out := make([dynamic]byte, 0, len(hdr) + 16, context.temp_allocator)
+				append_h2_frame(&out, 1, 0x05, 1, hdr[:])
+				_ = raw_send_all(sock, out[:])
+				sum := raw_read_summary(sock, 400 * time.Millisecond)
+				testing.expectf(t, (sum.headers_frames >= 1 || sum.rst_count >= 1 || sum.saw_goaway) && sum.data_bytes == 0,
+					"HPACK bomb (%d repeats) must be rejected without 200 body: %v", repeats, sum)
 			}
-			append_hpack_lit(&hdr, "x", string(big), indexed = true)
-			for _ in 0 ..< 8000 {
-				append(&hdr, 0xbe) // indexed field #62 repeated 8000 times
-			}
-			out := make([dynamic]byte, 0, len(hdr) + 16, context.temp_allocator)
-			append_h2_frame(&out, 1, 0x05, 1, hdr[:])
-			_ = raw_send_all(sock, out[:])
-			sum := raw_read_summary(sock, 400 * time.Millisecond)
-			testing.expectf(t, sum.headers_frames >= 1 || sum.rst_count >= 1 || sum.saw_goaway, "HPACK bomb must be answered/rejected: %v", sum)
 		}
 	}
 

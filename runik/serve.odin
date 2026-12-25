@@ -18,11 +18,12 @@ import tls "https"
 @(private = "file")
 no_h2_notice: sync.Once
 
-// Https is a second port of `serve`, with the files of its certificate.
+// Https is one or more HTTPS ports of `serve`, with the files of its certificate.
 @(private)
 Https :: struct {
 	port:             Maybe(int),
 	certificate, key: string,
+	extra_ports:      []int,
 }
 
 // memory_of_machine is what this program could take: the memory of the machine, or less where its container or service
@@ -60,7 +61,7 @@ memory_of_machine :: proc() -> int {
 // Without an address it answers on 127.0.0.1. With `https` the same threads answer HTTPS on another port of
 // the same address.
 @(private)
-serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}) -> (problem: string) {
+serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}, extra_ports: []int = nil) -> (problem: string) {
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
@@ -86,6 +87,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 	server := http.server_make({
 		address              = address,
 		port                 = port,
+		extra_ports          = extra_ports,
 		thread_count         = threads,
 		memory               = memory_of_machine() / 2 / threads,
 		request_limits       = {max_size = 16 * mem.Kilobyte},
@@ -97,6 +99,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		},
 		tls                  = certificate.provider,
 		tls_port             = https.port,
+		extra_tls_ports      = https.extra_ports,
 	})
 	socket: nbio.TCP_Socket // of ./dev, which hands it over to the next program
 	when DEV {

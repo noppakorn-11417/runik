@@ -20,6 +20,10 @@ arena_sum :: proc(caps: ^Arena_Sum_Caps, input: Arena_Sum_Request) -> i64 {
 	return input.a + input.b
 }
 
+arena_sum2 :: proc(caps: ^Arena_Sum2_Caps, input: Arena_Sum2_Request) -> i64 {
+	return input.a + input.b
+}
+
 arena_add :: proc(caps: ^Arena_Add_Caps, input: Arena_Add_Request) -> i64 {
 	return input.a + input.b + input.number
 }
