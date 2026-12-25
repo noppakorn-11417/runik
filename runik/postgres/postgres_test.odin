@@ -135,8 +135,9 @@ the_rows_stay :: proc(t: ^testing.T) {
 
 	first: runik.App
 	testing.expect_value(t, runik.open(&first, suite.contract, url), "")
-	suite.ask(&first, "POST /things", suite.Thing{name = "สมชาย O'Neil \\ \"x\"", parts = {{"ไข่\tไก่", 2}}, kind = .fancy, made = 1_798_016_400_123_456, note = "", order = "1"})
-	suite.ask(&first, "POST /things", suite.Thing{name = "b"})
+	made := suite.ask(&first, "POST /things", suite.Thing{name = "สมชาย O'Neil \\ \"x\"", parts = {{"ไข่\tไก่", 2}}, kind = .fancy, made = 1_798_016_400_123_456, note = "", order = "1"})
+	testing.expect_value(t, suite.ids(made), "200 1")
+	testing.expect_value(t, suite.ids(suite.ask(&first, "POST /things", suite.Thing{name = "b"})), "200 2")
 	suite.ask(&first, "DELETE /things/:id", suite.By_Id{2})
 	state := suite.all(&first)
 	runik.close(&first)

@@ -259,6 +259,10 @@ call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Rout
 // in this program waits inside its questions, and the event loop cannot wait inside one of its own callbacks.
 // So when such a handler has to start from nothing, it does that here.
 play :: proc(t: ^Turn) {
+	// What a turn waits for may be on another thread, and the event loop knows nothing of that. Without this it would
+	// not sleep until it is woken.
+	nbio.work_acquire()
+	defer nbio.work_release()
 	start(t)
 	for !t.is_over {
 		if t.anew {
