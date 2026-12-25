@@ -1,15 +1,30 @@
-A thread ends as soon as its turn is over, while another one still wakes its event loop. That loop is gone then.
+A thread ends as soon as its turn is over, while another one still wakes its event loop. That loop is gone then. The
+first ones that wake are slow here, so that it happens every time.
 
 expect: test FAILED
 shows: runtime assertion: err == nil
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -268,7 +268,6 @@
+@@ -272,7 +272,6 @@
  			nbio.tick()
  		}
  	}
--	leave_thread()
+-	leave_thread(t.app)
  }
  
  // read_request finds the operation for a request and puts its input together. When there is none, or the
+@@ -565,6 +564,13 @@
+ call_there :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation, p: T)) {
+ 	sync.atomic_add(&calling_there, 1)
+ 	nbio.next_tick_poly(p, call, l = home)
++	@(static) one_at_a_time: sync.Mutex
++	@(static) slow: int
++	if sync.guard(&one_at_a_time); slow < 50 {
++		slow += 1
++		time.sleep(2 * time.Millisecond) // whoever is slow here comes too late
++		nbio.wake_up(home)
++	}
+ 	sync.atomic_sub(&calling_there, 1)
+ }
+ 

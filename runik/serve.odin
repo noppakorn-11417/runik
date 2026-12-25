@@ -72,6 +72,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 	}
 	// The threads of the server start with this context, so what core:http/server warns about comes out.
 	context.logger = {log_of_server, nil, .Debug, {}}
+	context.user_ptr = app // for the end of each of them
 	// A record has its lines in the order in which things happened, so one thread brings them.
 	threads := 1 if app.tries else app.threads if app.threads > 0 else os.get_processor_core_count()
 	server := http.server_make({
@@ -85,7 +86,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_deinitializer = proc() {
 			write_gathered()
 			forget_encoders()
-			leave_thread()
+			leave_thread((^App)(context.user_ptr))
 		},
 		tls                  = certificate.provider,
 		tls_port             = https.port,

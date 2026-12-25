@@ -38,6 +38,9 @@ Adapter :: struct {
 	begin:  proc(t: ^Turn) -> Step,
 	ask:    proc(t: ^Turn, q: ^Ask) -> Step,
 	finish: proc(t: ^Turn, keep: bool) -> Step,
+	// leave is for a thread that had turns and may end now, with its event loop. It comes back when nothing of the
+	// adapter is on its way to that loop any more. It may be nil.
+	leave:  proc(app: ^App),
 	// describe says what the database knows about a query that an operation asks, for the reviewer. It is
 	// only called for a store to try things in.
 	describe: proc(app: ^App, route: ^Route, query: ^Query) -> Description,

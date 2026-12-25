@@ -33,6 +33,7 @@ adapter := runik.Adapter {
 	begin    = begin,
 	ask      = ask,
 	finish   = finish,
+	leave    = leave,
 	describe = describe,
 	trying   = &trying,
 }
@@ -749,13 +750,7 @@ close :: proc(app: ^runik.App) {
 		return
 	}
 	if my.store == store && nbio.backend() != .None {
-		// A connection that a thread of its own still makes comes back to the loop of this thread, which may
-		// end after this. So it is waited for.
-		for line in my.lines {
-			for line.state == .Opening {
-				nbio.tick(10 * time.Millisecond)
-			}
-		}
+		leave(app) // the loop of this thread may end after this
 		// What still waits on the event loop of this thread is too late from now on. The loops of other
 		// threads, and this one when the server has stopped, are gone already.
 		if my.expiry != nil {

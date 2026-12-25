@@ -333,6 +333,31 @@ opening_at_once :: proc(t: ^testing.T) {
 	}
 }
 
+// A quick question has a second connection made for the next ones, and does not wait for it. When its thread ends then,
+// that connection must not come back to an event loop that is gone.
+@(test)
+a_thread_ends_while_it_connects :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "leaves", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, limits_contract, url), "")
+	defer runik.close(&app)
+	one := thread.create_and_start_with_poly_data(&app, proc(app: ^runik.App) {
+		nbio.ensure_thread_event_loop()
+		open_line(lines_of((^Store)(app.held))[0])
+		runik.leave_thread(app)
+	})
+	thread.join(one)
+	thread.destroy(one)
+	for line in (^Store)(app.held).lines {
+		testing.expect(t, line.state != .Opening, "a connection is still made for a thread that is gone")
+	}
+}
+
 // A new field that may be empty becomes a column. What could lose data is left for a human, who reads why.
 @(private = "file")
 Thing_Caps :: struct($Thing: typeid) {

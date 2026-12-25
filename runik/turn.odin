@@ -272,7 +272,7 @@ play :: proc(t: ^Turn) {
 			nbio.tick()
 		}
 	}
-	leave_thread()
+	leave_thread(t.app)
 }
 
 // read_request finds the operation for a request and puts its input together. When there is none, or the
@@ -561,8 +561,7 @@ calling_there: int
 
 // call_there runs a call on the event loop of another thread. nbio puts it into the queue of that loop first, and then
 // wakes the loop. The other thread may find the call before it is woken, and a loop is gone when its thread ends. So
-// each of them does leave_thread before that.
-@(private)
+// each of them does leave_thread before that. An adapter that has threads of its own calls with this as well.
 call_there :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation, p: T)) {
 	sync.atomic_add(&calling_there, 1)
 	nbio.next_tick_poly(p, call, l = home)
@@ -571,7 +570,10 @@ call_there :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation,
 
 // leave_thread is for a thread that had turns and may end now. It comes back when nobody wakes its event loop any more.
 // `play` does it, so this is only for whoever calls `start`.
-leave_thread :: proc() {
+leave_thread :: proc(app: ^App) {
+	if app.adapter != nil && app.adapter.leave != nil {
+		app.adapter.leave(app)
+	}
 	for sync.atomic_load(&calling_there) > 0 {
 		thread.yield()
 	}

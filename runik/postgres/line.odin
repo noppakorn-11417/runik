@@ -227,7 +227,7 @@ lines_of :: proc(store: ^Store) -> []^Line {
 
 // open_one connects one of these lines that is down, unless one is on its way already, and says whether any of
 // them works or may soon. When none does, a turn that waited for one would wait for nothing. A line is not made
-// before somebody needs it, so a thread that is done has no connection on its way to it.
+// before somebody needs it.
 open_one :: proc(lines: []^Line) -> (there: bool) {
 	next: ^Line
 	for line in lines {
@@ -332,7 +332,20 @@ connect :: proc(o: ^Opening) {
 		}
 	}
 	free_all(context.temp_allocator)
-	nbio.next_tick_poly(o, opened, l = o.loop)
+	runik.call_there(o.loop, o, opened)
+}
+
+// leave waits for the connections that are still made for this thread. A quick question goes to a line that is there and
+// has another one made for the next ones, so its turn can be over long before that one is.
+leave :: proc(app: ^runik.App) {
+	if my.store != (^Store)(app.held) || my.store == nil {
+		return
+	}
+	for line in my.lines {
+		for line.state == .Opening {
+			nbio.tick(10 * time.Millisecond)
+		}
+	}
 }
 
 opened :: proc(_: ^nbio.Operation, o: ^Opening) {

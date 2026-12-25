@@ -1236,7 +1236,7 @@ the_writer_never_holds_up_a_thread :: proc(t: ^testing.T) {
 				nbio.tick(5 * time.Millisecond)
 			}
 		}
-		runik.leave_thread()
+		runik.leave_thread(&shared.app)
 		sync.post(&shared.done)
 	})
 	if !testing.expectf(t, sync.wait_with_timeout(&shared.done, 20 * time.Second), "the thread that serves hangs after %d turns", sync.atomic_load(&shared.turns)) {
