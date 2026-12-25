@@ -1,5 +1,6 @@
 # The most memory that one request of each operation takes in the stories, in the sandbox, rounded up to a
 # power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
+step member	1 KB
 DELETE /session	1 KB
 GET /teams/:team/notes	4 KB
 POST /teams/:team/notes	1 KB

@@ -1,0 +1,16 @@
+Outside of the sandbox a handler and its steps share what they were given, so one sees what another one has changed.
+
+expect: test FAILED
+shows: steps_are_the_same_in_the_sandbox
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -1016,7 +1016,7 @@
+ 	for {
+ 		r := runs_now(t)
+ 		input := input_of(t)
+-		if len(t.order) > 1 && r.input != nil {
++		if len(t.order) > 100 && r.input != nil {
+ 			// In the sandbox each of them gets a copy, and what one does with it is nothing to the next.
+ 			input = copy_of(input, type_info_of(r.input))
+ 		}

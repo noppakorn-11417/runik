@@ -76,7 +76,6 @@ Change :: struct {
 Held :: struct {
 	turn:    ^runik.Turn,
 	store:   ^Store,
-	role:    ^Role,
 	conn:    ^Conn,
 	writes:  bool,
 	given:   bool, // the writer or a slow thread has given it a connection, so begin is done
@@ -456,7 +455,6 @@ begin :: proc(t: ^runik.Turn) -> runik.Step {
 		h^ = {
 			turn   = t,
 			store  = store,
-			role   = &store.roles[t.route.number],
 			writes = t.route.writes,
 		}
 		t.held = h
@@ -592,7 +590,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	case:
 		conn.most = BUDGET
 	}
-	step := ask_conn(conn, h.role, t.route.number + 1, q)
+	step := ask_conn(conn, runik.runs_now(t), q)
 	if conn.stopped && !h.writes {
 		// Too long for the thread that serves. The turn lets go of what it has and starts again elsewhere.
 		conn.stopped = false
@@ -805,7 +803,7 @@ read_what_is_slow :: proc(slow: ^Slow) {
 			// The answer goes into the memory of the turn, which waits for it meanwhile.
 			context.allocator = runik.memory_of(t)
 			conn.until = time.tick_add(time.tick_now(), store.app.patience)
-			step := ask_conn(conn, h.role, t.route.number + 1, q)
+			step := ask_conn(conn, runik.runs_now(t), q)
 			if conn.stopped {
 				conn.stopped = false
 				q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", store.app.patience)
@@ -819,10 +817,12 @@ read_what_is_slow :: proc(slow: ^Slow) {
 	}
 }
 
-// ask_conn runs one question on a connection, with the rights of a role. Its answer goes to context.allocator.
-ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.Step {
+// ask_conn runs one question on a connection, with the rights of an operation or a step. The framework itself asks with
+// nil, and may do everything. The answer goes to context.allocator.
+ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step {
 	defer conn.most, conn.steps, conn.until = 0, 0, {}
 	store := conn.store
+	role := &store.roles[route.number] if route != nil else nil
 	statement: Statement
 	values: []any
 	query: ^runik.Query
@@ -868,7 +868,7 @@ ask_conn :: proc(conn: ^Conn, role: ^Role, number: int, q: ^runik.Ask) -> runik.
 		}
 	}
 
-	found, lost := prepared(conn, role, number if role != nil else 0, statement, query)
+	found, lost := prepared(conn, role, route.number + 1 if route != nil else 0, statement, query)
 	if found == nil {
 		q.problem = lost
 		return .Lost

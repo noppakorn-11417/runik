@@ -1,0 +1,16 @@
+A step may end without asking what it asked before, and somebody else in the turn gets the answer.
+
+expect: test FAILED
+shows: a_module_cannot_leave_its_step
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -1061,7 +1061,7 @@
+ 		return false // it has its outcome, and the handler went on
+ 	}
+ 	is_last := failure > 0 || t.place == len(t.order) - 1
+-	if t.asked < len(t.heard) && (is_last || t.heard[t.asked].by == t.place) {
++	if t.asked < len(t.heard) && is_last {
+ 		fail(t, SOMETHING_ELSE) // or rather nothing: what it asked before may have changed a row
+ 		return false
+ 	}

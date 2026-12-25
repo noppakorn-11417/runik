@@ -57,6 +57,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.execute(&caps.sql, #load("queries/clear.sql", string), input.id) -> int` | for SQL that changes rows and gives none. It says how many it changed, and you have to look at that |
 | `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * runik.MINUTE` is "more than a day ago". `runik.MILLISECOND`, `runik.SECOND` and `runik.MINUTE` are Times too |
 | `caps.caller` | who sends this request, when the contract asks for a login: the model with `@token`, as in `caps.caller.user`. An operation that everybody may call has none |
+| `caps.member` | what the step `member` returned, which runs before this operation. A step that returns nothing has no field |
+| `caps.operation` | only in a step: for which operation it runs now, such as `POST /teams/:team/notes` |
 | `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
@@ -71,7 +73,9 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
 - An operation that answers with `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key.
-- `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.
+- `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, or for a step before it, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.
+- A step is an operation without an address, such as `step member` in `contract.gen.odin`, and you write its handler like any other. It runs before or after the operations that name it, as a part of their request: when it fails, the client gets its failure and nothing is saved. `// Before it: member, which can answer No_Member.` stands above an operation that has one. What a step has looked at, its handler does not look at again.
+- A step after the handler has the answer in its input, in the field with `from:"answer"`. It cannot change it.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
 - `log.infof("note %d has %d words", i64(note.id), count)` writes a line to the log, and so do `log.debugf`, `log.warnf` and `log.errorf`. The lines of a request come out when it is over, each once, with its id, its operation and its status. A line is for whoever runs the app, and no answer depends on it.
@@ -164,6 +168,7 @@ time	caller	operation	input	status	response	writes
 - `time` is what `caps.now` will be, and a time in the JSON is written the same way. The lines run in the order of the file.
 - `caller` is who sends the request, as JSON: `{"login":1001,"user":1,"role":"member"}`, which the handler gets as `caps.caller`. It is `-` for an operation that everybody may call. `teams/stories/teams.tsv` has some.
 - `operation` is the pattern in `contract.gen.odin`, and `input` is one JSON object with the path, query and body together. A story does not go through a URL. The framework picks the operation for one, and there `/notes/overdue` wins over `/notes/:id`.
+- A line can also ask a step by itself: `step member` with `{"team":7}`. `caps.operation` is then the step itself.
 - `response` is JSON, or `-` when there is none. An error is `{"error":"<the failure in lower case>","message":"<your text>"}`.
 - `writes` is `?` when it does not matter, `-` for nothing, or every row that was written, once, in the order in which they were first written: a `put` with the whole row as it is at the end, also after an update that changes nothing, and a `drop` with the id of a row that is gone.
 - For an operation with a page, `response` is what goes into the page. When it is one text, it is the whole page, and every such operation needs a line like that. `./check` prints the page that it got, to copy after you have looked at it.
@@ -173,9 +178,9 @@ time	caller	operation	input	status	response	writes
 - A line that `serve --record` wrote can have an eighth column: the seed of the random numbers of its request. A story does not need one.
 - When a line does not answer what it should, `./check` shows the lines of the log that its handler wrote below it.
 
-Write down what the feature should answer before you run it. Together the stories have to show every operation succeed and every failure in its `_Error`; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
+Write down what the feature should answer before you run it. Together the stories have to show every operation succeed, every failure in its `_Error`, and every failure of its steps; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
 
-`caught` names every mistake that no story notices, such as "no story notices when `order by id` is left out". Think of a request that gets another answer with that mistake, and add it to a story. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
+`caught` names every mistake that no story notices, such as "no story notices when `order by id` is left out". Think of a request that gets another answer with that mistake, and add it to a story. It also lets each operation do without each of its steps: "no story notices when `member` does not run before GET /teams/:team/notes" wants a request there that this step refuses, or a row that it writes. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
 
 ```
 order.sql: `join` is `left join`

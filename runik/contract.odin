@@ -10,6 +10,7 @@ package runik
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:strings"
 
 // Failure is one way an operation can fail. The type carries the status and its name is the error code:
 // `Not_Found :: distinct runik.Failure(404)` answers 404 with {"error":"not_found","message":"..."}.
@@ -103,26 +104,50 @@ unique_or_fault :: proc(app: ^App, $Row: typeid, $field: string, loc := #caller_
 // its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
 // `page` is the file of the HTML that its answer goes into. `takes` is where the token of the caller comes from: only an
 // operation whose caps have a `caller` needs one, and everybody may call the others. With `gives` the client gets what
-// the handler returns as a token.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// the handler returns as a token. `before` and `after` are the steps around the handler, by their names in the contract
+// and in the order in which they run.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, before: []string = nil, after: []string = nil, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+	r := route_of(H, handler, taken)
+	r.pattern, r.name, r.loc = pattern, name, loc
+	r.file, r.takes, r.gives = page, takes, gives
+	for step in before {
+		append(&r.before, step)
+	}
+	for step in after {
+		append(&r.after, step)
+	}
+	add_route(app, r)
+}
+
+// step ties a step to its handler. A step is an operation without an address: it runs before or after the handlers of
+// the operations that name it, as a part of their turn and with rights of its own. `pattern` is what a story calls it,
+// as in "step member". What it returns is in the caps of the handler, in the field with its name.
+step :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+	r := route_of(H, handler, taken)
+	r.pattern, r.name, r.loc = pattern, name, loc
+	r.is_step = true
+	add_route(app, r)
+}
+
+// route_of is what the type of a handler says.
+@(private)
+route_of :: proc($H: typeid, handler: H, taken: []typeid) -> Route {
 	N :: intrinsics.type_proc_parameter_count(H)
 	M :: intrinsics.type_proc_return_count(H)
 	#assert(N == 1 || N == 2, "a handler takes its caps, and its input when there is any")
 	#assert(M <= 2, "a handler returns data, an error, both or nothing")
 	Caps :: intrinsics.type_elem_type(intrinsics.type_proc_parameter_type(H, 0))
 	r := Route {
-		pattern = pattern,
-		name    = name,
 		handler = rawptr(handler),
 		caps    = Caps,
-		file    = page,
-		takes   = takes,
-		gives   = gives,
-		loc     = loc,
 	}
 	when intrinsics.type_has_field(Caps, "caller") {
 		r.caller = intrinsics.type_field_type(Caps, "caller")
 		r.caller_at = offset_of_by_string(Caps, "caller")
+	}
+	when intrinsics.type_has_field(Caps, "operation") {
+		r.knows_operation = intrinsics.type_field_type(Caps, "operation") == string
+		r.operation_at = offset_of_by_string(Caps, "operation")
 	}
 	for type in taken {
 		append(&r.taken, type)
@@ -141,8 +166,8 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typei
 			r.data = intrinsics.type_proc_return_type(H, 0)
 		}
 	}
-	r.call = proc(t: ^Turn, caps, input: rawptr) {
-		handler := (H)(t.route.handler)
+	r.call = proc(t: ^Turn, handler, caps, input: rawptr) {
+		handler := (H)(handler)
 		caps := (intrinsics.type_proc_parameter_type(H, 0))(caps)
 		// The results reach `finish` as `any` values, so one line covers all of them.
 		when N == 2 && M > 0 {
@@ -157,7 +182,62 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typei
 			finish(t)
 		}
 	}
-	add_route(app, r)
+	return r
+}
+
+// step_named finds a step by its name in the contract. A contract has its steps before the operations that name them.
+@(private)
+step_named :: proc(routes: []Route, name: string) -> ^Route {
+	for &r in routes {
+		if r.is_step && strings.has_prefix(r.pattern, STEP) && r.pattern[len(STEP):] == name {
+			return &r
+		}
+	}
+	return nil
+}
+
+@(private)
+STEP :: "step "
+
+// find_gifts finds the fields of the caps of an operation that the steps before it fill in. `lost` names a step that is
+// not there, or one that gives something that the caps have no field for.
+@(private)
+find_gifts :: proc(r: ^Route, routes: []Route) -> (lost: string) {
+	// The contract says sessionOf, and Odin session_of.
+	is_same :: proc(field, step: string) -> bool {
+		i := 0
+		for c in transmute([]byte)field {
+			if c == '_' {
+				continue
+			}
+			for i < len(step) && step[i] == '_' {
+				i += 1
+			}
+			if i == len(step) || c | 0x20 != step[i] | 0x20 {
+				return false
+			}
+			i += 1
+		}
+		return i == len(step)
+	}
+	fields := runtime.type_info_base(type_info_of(r.caps)).variant.(^runtime.Type_Info_Struct)
+	next: for name, i in r.before {
+		step := step_named(routes, name)
+		if step == nil {
+			return name
+		}
+		if step.data == nil {
+			continue
+		}
+		for j in 0 ..< fields.field_count {
+			if fields.types[j].id == step.data && is_same(fields.names[j], name) {
+				append(&r.gifts, Gift{i, int(j)})
+				continue next
+			}
+		}
+		return name
+	}
+	return ""
 }
 
 // A Route is an operation: its handler and everything its type says.
@@ -168,7 +248,14 @@ Route :: struct {
 	path:     string,
 	name:     string, // of the handler
 	handler:  rawptr,
-	call:     proc(t: ^Turn, caps, input: rawptr),
+	call:     proc(t: ^Turn, handler, caps, input: rawptr),
+	is_step:  bool, // it has no address, and runs before or after the operations that name it
+	before:   [dynamic]string, // the steps that run before its handler, by their names in the contract
+	after:    [dynamic]string, // and after it
+	gifts:    [dynamic]Gift, // the fields of its caps that the steps before it fill in
+	order:    []Part, // what a turn of it runs, one after the other. Only the program knows, and not the module
+	knows_operation: bool, // the caps of a step say for which operation it runs
+	operation_at: uintptr, // where
 	caps:     typeid,
 	caller:   typeid, // what its caps have as `caller`: who is calling. nil when everybody may call
 	caller_at: uintptr, // where that is in the caps
@@ -195,6 +282,29 @@ Route :: struct {
 	asks:     bool, // a field comes in the query although there is a body
 	ruled:    bool, // something in the input has a rule
 	loc:      runtime.Source_Code_Location,
+}
+
+// Gift is a field of the caps with what a step has returned.
+@(private)
+Gift :: struct {
+	step:  int, // its place in Route.before
+	field: int, // of the caps
+}
+
+// Part is a step or the handler in the turn of an operation, see order_parts in routes.odin.
+@(private)
+Part :: struct {
+	route: ^Route, // its own, with its rights and failures
+	keeps: int, // where in Turn.given its answer goes, for those that come later. -1 when nobody asks for it
+	feeds: []Feed, // of the input of a step
+}
+
+// Feed is a field of the input of a step. It is one of the input of the operation, or what the handler answered.
+@(private)
+Feed :: struct {
+	from, to:  uintptr,
+	size:      int,
+	is_answer: bool,
 }
 
 // Input_Field is what the tag of a field of an input says, read once when the app opens.

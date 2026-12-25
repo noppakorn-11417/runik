@@ -35,6 +35,11 @@ unique_values :: proc(t: ^testing.T) {
 }
 
 @(test)
+steps_around_a_handler :: proc(t: ^testing.T) {
+	suite.steps(t, "")
+}
+
+@(test)
 a_record :: proc(t: ^testing.T) {
 	suite.record(t, "")
 }
@@ -921,6 +926,7 @@ by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int) -> runik.Step {
 	turn^ = {
 		app    = app,
 		route  = &app.routes[route],
+		order  = app.routes[route].order,
 		now    = 1,
 		memory = context.allocator,
 		home   = nbio.current_thread_event_loop(),

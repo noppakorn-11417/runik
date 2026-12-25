@@ -141,7 +141,7 @@ read_contract :: proc(r: ^Reader) {
 				text := strings.trim(source_of(file, call.args[1]), `"`)
 				type := source_of(file, call.args[2])
 				switch word {
-				case "route":
+				case "route", "step":
 					r.routes[fmt.aprintf("%s_Caps", type)] = text
 				case "table":
 					r.columns[text] = rows[type]

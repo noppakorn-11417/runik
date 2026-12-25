@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createTypeSpecLibrary, emitFile, getSourceLocation, paramMessage, resolvePath } from "@typespec/compiler";
+import { setRoute } from "@typespec/http";
 import { readContract } from "./read.js";
 import { writeDatabase, writeOdin } from "./odin.js";
 import { writeOpenApi } from "./openapi.js";
@@ -24,6 +25,10 @@ export const $lib = createTypeSpecLibrary({
     waits: { description: "operations that may let time pass" },
     tokens: { description: "model to how long a token with it lives" },
     holds: { description: "way that a token travels to the model that is in it" },
+    steps: { description: "operations that run before or after others" },
+    before: { description: "operation, interface or namespace to the steps that run first, and where that is said" },
+    after: { description: "the same for the steps that run last" },
+    answers: { description: "parameters of steps that are what the operation answers" },
   },
   emitter: {
     options: {
@@ -40,6 +45,12 @@ export const $lib = createTypeSpecLibrary({
 const grant = (right) => (context, operation, ...models) => {
   const rights = context.program.stateMap($lib.stateKeys.rights);
   rights.set(operation, [...(rights.get(operation) ?? []), ...models.map((model) => ({ right, model }))]);
+};
+
+// TypeSpec comes by the decorators of a thing from the last one to the first, and steps run as they stand there.
+const around = (word) => (context, target, ...steps) => {
+  const said = context.program.stateMap($lib.stateKeys[word]);
+  said.set(target, [...steps.map((step) => ({ step, at: context.decoratorTarget })), ...(said.get(target) ?? [])]);
 };
 
 export const $decorators = {
@@ -60,6 +71,14 @@ export const $decorators = {
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
     token: (context, model, life) => context.program.stateMap($lib.stateKeys.tokens).set(model, life),
     holds: (context, model, caller) => context.program.stateMap($lib.stateKeys.holds).set(model, caller),
+    // TypeSpec wants an address for every operation, and takes two without one for the same. The emitter drops it.
+    step: (context, operation) => {
+      context.program.stateSet($lib.stateKeys.steps).add(operation);
+      setRoute(context, operation, { path: `/-/${operation.name}`, shared: false });
+    },
+    before: around("before"),
+    after: around("after"),
+    answer: (context, property) => context.program.stateSet($lib.stateKeys.answers).add(property),
     // Known, so that a contract can be written ahead of the framework. The emitter refuses them.
     owner: () => {},
     calls: () => {},

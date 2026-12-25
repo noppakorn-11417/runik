@@ -266,3 +266,15 @@ count :: proc(caps: ^Count_Caps, input: Count_Request) -> (answer: Count_Answer)
 	answer.count, _ = runik.query_one(&caps.sql, #load("queries/count.sql", string), i64, nil, input.upto)
 	return
 }
+
+// few is a step before count, and told one after it.
+few :: proc(caps: ^Few_Caps, input: Count_Request) -> Few_Error {
+	if input.upto > MOST {
+		return Closed{"that is too many"}
+	}
+	return nil
+}
+
+told :: proc(caps: ^Told_Caps, input: Told_Request) {
+	log.infof("%d is what %s gave", input.answer.count, caps.operation)
+}

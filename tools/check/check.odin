@@ -768,9 +768,8 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 	if missing != "" {
 		return slice.clone([]Problem{{message = missing}}), note
 	}
-	// The copy has a file for each wrong query, which the program reads.
-	wrong_queries := fmt.aprintf("%s/wrong_queries", copy)
-	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir), wrong_queries}, env)
+	// The copy has a file for each wrong query, and one that names the steps to leave out. The program reads both.
+	output, exit_code := run({program_path(dir), "caught", module, fmt.aprint(len(mistakes)), fmt.aprintf("%s/stories", dir), copy}, env)
 	if exit_code != 0 {
 		return said_by_program(dir, output), note
 	}

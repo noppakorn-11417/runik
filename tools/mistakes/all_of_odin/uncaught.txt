@@ -31,5 +31,7 @@ cheap.sql: `id` is left out
     and a request can show the difference only by luck.
 count.sql: `union all` is `union`
     Each round counts one higher, so no two rows are the same.
+count: `told` does not run after GET /count/:upto
+    It only writes a line of the log, and no answer shows that.
 merge: `rand.float64() < 0.5` is `rand.float64() <= 0.5`
     A number of the generator is exactly one half only by a chance of one in 2^53.

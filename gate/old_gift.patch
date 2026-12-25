@@ -1,0 +1,18 @@
+A turn starts from nothing, and its handler still gets what a step returned before.
+
+expect: test FAILED
+shows: steps_run_again_with_their_turn
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -520,9 +520,7 @@
+ @(private)
+ again :: proc(t: ^Turn) {
+ 	clear(&t.heard)
+-	for &answer in t.given {
+-		answer = nil // the rows it came from may be others now
+-	}
++
+ 	t.work = 0 // it is not at fault that others were in the way
+ 	t.tries += 1
+ 	if t.tries > MOST_TRIES {

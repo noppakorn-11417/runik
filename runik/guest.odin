@@ -34,7 +34,7 @@ this_app: App
 
 @(private)
 Turn :: struct {
-	route: ^Route,
+	next: ^Start, // what runs after this, nil when nothing does
 }
 
 // A Cap has room for this. In here nothing looks at it: a question says which table it is about.
@@ -44,7 +44,8 @@ Table :: struct {}
 @(private)
 Page :: struct {}
 
-// run is called once when an instance is new, to read the contract, and then once for every turn.
+// run is called once when an instance is new, to read the contract, and then once for every turn. A turn may have steps
+// before its handler and after it: the host says what comes next, until nothing is left.
 run :: proc "contextless" (contract: proc(app: ^App)) {
 	context = runtime.default_context()
 	context.allocator = {take_memory, nil}
@@ -57,9 +58,11 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	}
 	memory.end = uintptr(intrinsics.wasm_memory_size(0)) * PAGE // an earlier turn may have asked for more
 
-	start := answer(Start, {verb = .Start})^
+	start := answer(Start, {verb = .Start})
 	if start.operation != DESCRIBE {
-		perform(&this_app.routes[start.operation], start.now)
+		for start != nil {
+			start = perform(&this_app.routes[start.operation], start)
+		}
 		return
 	}
 	#force_no_inline runtime._startup_runtime()
@@ -121,22 +124,29 @@ add_index :: proc(app: ^App, row_type: typeid, fields: []string, is_unique: bool
 @(private)
 add_route :: proc(app: ^App, route: Route) {
 	r := route
+	find_gifts(&r, app.routes[:]) // the host has complained already when one is lost
 	append(&app.routes, r)
 	mix_route(&app.fingerprint, &r)
 }
 
 @(private)
-perform :: proc(r: ^Route, now: Time) {
+perform :: proc(r: ^Route, start: ^Start) -> (next: ^Start) {
 	caps_type := type_info_of(r.caps)
 	caps, _ := runtime.mem_alloc(caps_type.size, caps_type.align)
 	fields := runtime.type_info_base(caps_type).variant.(^runtime.Type_Info_Struct)
 	for i in 0 ..< fields.field_count {
 		if fields.types[i].id == Time {
-			(^Time)(&caps[fields.offsets[i]])^ = now
+			(^Time)(&caps[fields.offsets[i]])^ = start.now
 		}
 	}
 	if r.caller != nil {
 		runtime.mem_copy_non_overlapping(&caps[r.caller_at], answer(byte, {verb = .Caller}), type_info_of(r.caller).size)
+	}
+	if r.knows_operation {
+		(^string)(&caps[r.operation_at])^ = this_app.routes[start.whole].pattern
+	}
+	for gift in r.gifts {
+		runtime.mem_copy_non_overlapping(&caps[fields.offsets[gift.field]], answer(byte, {verb = .Gift, limit = gift.step}), fields.types[gift.field].size)
 	}
 	input: rawptr
 	if r.input != nil {
@@ -145,11 +155,12 @@ perform :: proc(r: ^Route, now: Time) {
 	when MISTAKES {
 		switched_on = answer(int, {verb = .Mistake})^
 	}
-	t := Turn{r}
-	r.call(&t, raw_data(caps), input)
+	t: Turn
+	r.call(&t, r.handler, raw_data(caps), input)
+	return t.next
 }
 
-// finish hands over the results of the handler. What they point at is still in this memory.
+// finish hands over the results of the handler, or of a step. What they point at is still in this memory.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
 	done := Finish {
@@ -166,7 +177,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 	when MISTAKES {
 		ask_host(&Question{verb = .Passed, value = address_of(&passed)})
 	}
-	ask_host(&Question{verb = .Finish, value = address_of(&done)})
+	t.next = answer(Start, {verb = .Finish, value = address_of(&done)})
 }
 
 // tools/mistakes writes calls of these three into a copy of the handlers. A real handler cannot use them,
