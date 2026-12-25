@@ -1,0 +1,17 @@
+A client that never reads what it gets can go on sending, and all the answers wait for it.
+
+expect: test FAILED
+first: runik/live
+shows: are kept for one client that reads nothing
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -31,7 +31,7 @@
+ 
+ // A longer message ends the connection with 1009. Autobahn sends up to 16 MB, so it needs a build with another limit.
+ MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
+-MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
++MOST_WAITING    :: mem.Gigabyte      // so much waits for a client that does not read, and then it is not read either
+ IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
+ AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
+ 

@@ -1,0 +1,17 @@
+A message comes before the one in front of it has its answer.
+
+expect: test FAILED
+first: runik/live
+shows: :an_answer_can_come_later()]
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -132,7 +132,7 @@
+ @(private)
+ read :: proc(c: ^Connection) {
+ 	worker.current = c
+-	messages: for count := 0; c.flags & {.Busy, .Leaving, .Over} == {}; {
++	messages: for count := 0; c.flags & {.Leaving, .Over} == {}; {
+ 		if .Must_Leave in c.flags {
+ 			say_goodbye(c, c.code)
+ 			break

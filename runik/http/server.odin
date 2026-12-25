@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has eight changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has ten changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -24,6 +24,8 @@
 //     framing overhead (`_MAX_CHUNK_EXCESS`), so packet boundaries cannot change whether a body fits. In scanner.odin.
 //   - On macOS a server went on only as long as no more than 128 sockets were closed at once that something still
 //     waited for, see `_go_on` in system_kqueue.odin.
+//   - A connection that `connection_detach` gave away goes on to count until `connection_over`, and hears from
+//     `Options.thread_closing` that its thread wants to end. `lend` in arena.odin gives it memory.
 package http_server
 
 import "base:intrinsics"
@@ -92,6 +94,9 @@ Options :: struct {
 	// Useful for thread local init/deinit.
 	thread_initializer:   proc(),
 	thread_deinitializer: proc(),
+	// Invoked once per server thread when the server shuts down, before the thread waits for its connections to end.
+	// Whoever has taken some over with `connection_detach` ends them here.
+	thread_closing:       proc(),
 
 	// Size/timeout limits for request headers, request bodies, and responses.
 	// Zero-valued structs select `DEFAULT_HEADERS_LIMITS` / `DEFAULT_BODY_LIMITS` / `DEFAULT_SEND_LIMITS`;
@@ -291,6 +296,7 @@ Thread :: struct {
 	id:          int,
 	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
 	active_connections: int,
+	detached:           int, // connections that `connection_detach` gave away, and that are not over yet
 	date:               [DATE_LENGTH]byte,
 	free_arenas:        [BUCKETS]_Arena_Bucket,
 	arena_trim_ticks:   u8,
@@ -755,8 +761,12 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 		}
 	}
 
+	if thread.s.opts.thread_closing != nil {
+		thread.s.opts.thread_closing()
+	}
+
 	drain_err := false
-	for thread.active_connections > 0 {
+	for _connections_of(thread) > 0 {
 		err := _tick()
 		free_all(context.temp_allocator)
 		if err != nil {
@@ -863,7 +873,7 @@ ACCEPT_RETRY_DELAY :: 50 * time.Millisecond
 _arm_accepts :: proc(thread: ^Thread) {
 	n := 1
 	average := _average_connections(thread.s)
-	if thread.active_connections <= average {
+	if _connections_of(thread) <= average {
 		n = min(1 + average / 8, MAX_ACCEPTS)
 	}
 	for socket, l in ([2]nbio.TCP_Socket{thread.s.socket, thread.s.tls_socket}) {
@@ -923,7 +933,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 	// full, the kernel drops who comes then, and TCP tries again after 1, 2 and 4 seconds. So a busy thread takes in
 	// everybody when that line is long. Not so with HTTPS: a handshake takes about a millisecond, and hundreds of them at
 	// once would keep everybody else waiting.
-	if thread.active_connections < BUSY || _is_tls(thread.s, l) {
+	if _connections_of(thread) < BUSY || _is_tls(thread.s, l) {
 		return
 	}
 	waiting := _waiting_at_door(thread.s.socket)
@@ -931,7 +941,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 		return
 	}
 	for _ in 0 ..< waiting {
-		if thread.active_connections > _average_connections(thread.s) {
+		if _connections_of(thread) > _average_connections(thread.s) {
 			break
 		}
 		client, remote := _accept_now(thread.s.socket) or_break
@@ -946,6 +956,11 @@ LONG_LINE :: 128
 // With so many connections a thread is busy: it looks at the line at the door, and ends with a client at once.
 @(private="file")
 BUSY :: 512
+
+@(private="file")
+_connections_of :: #force_inline proc(thread: ^Thread) -> int {
+	return thread.active_connections + thread.detached
+}
 
 @(private="file")
 _average_connections :: proc(s: ^Server) -> int {
@@ -1228,6 +1243,9 @@ Requires no in-flight sends (`res._sends == 0`), and `allocator` must not be the
 `response_defer` callbacks; on success, the caller takes ownership of closing `socket` and freeing
 `buffered`. On allocation error, the connection is closed and destroyed so it cannot be orphaned;
 in either case `ctx` must not be touched afterwards.
+
+The connection still belongs to its thread. Until `connection_over` it counts when new ones are spread over the
+threads, what it takes counts with the memory of the requests, and the thread does not end before it.
 */
 @(require_results)
 connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, buffered: []byte, err: runtime.Allocator_Error) {
@@ -1249,7 +1267,24 @@ connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket:
 
 	socket = c.socket
 	_connection_release(c)
+	_td.detached += 1
+	_td.held += CONNECTION_HOLDS
+	sync.atomic_add_explicit(&_td.s._connections, 1, .Relaxed)
 	return
+}
+
+/* Says that a connection which `connection_detach` gave away is over. Call it on the thread of that connection. */
+connection_over :: proc() {
+	assert(_td.detached > 0, "connection_over without a connection that was detached on this thread")
+	_td.detached -= 1
+	_td.held -= CONNECTION_HOLDS
+	sync.atomic_sub_explicit(&_td.s._connections, 1, .Relaxed)
+}
+
+/* Whether the request came over TLS. */
+@(require_results)
+is_https :: proc(ctx: ^Ctx) -> bool {
+	return _connection_of_context(ctx)._tls != nil
 }
 
 _invalid_request :: proc(c: ^Connection, status: Status) {

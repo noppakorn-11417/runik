@@ -481,6 +481,23 @@ _server_thread_put_free_arena :: proc(arena: ^_Arena_Block) {
 	_arena_block_release(backing, arena)
 }
 
+/*
+Lends memory of this server thread to whoever has taken over one of its connections: `size` bytes at least, and what a
+block of the pool holds beyond that. It counts in `Thread.held`, with the memory of the requests. `take_back` ends it.
+*/
+@(require_results)
+lend :: proc(size: int) -> (memory: []byte, err: mem.Allocator_Error) {
+	block := _server_thread_get_free_arena(size) or_return
+	return block.data[size_of(_Arena_Block):], nil
+}
+
+/* Takes back what `lend` gave. nil is nothing. */
+take_back :: proc(memory: [^]byte) {
+	if memory != nil {
+		_server_thread_put_free_arena((^_Arena_Block)(uintptr(memory) - size_of(_Arena_Block)))
+	}
+}
+
 _server_thread_free_arenas_destroy :: proc(t: ^Thread) {
 	backing := _arena_backing_allocator(t.s)
 	for &b in t.free_arenas {
