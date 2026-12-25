@@ -24,6 +24,10 @@ import "core:unicode/utf8"
 // No value can become HTML or a script. Each one is escaped, which is enough between two tags and between the
 // quotes of an attribute. In an address, such as href, it is written the way addresses are. Everywhere else a
 // value is refused, and the app does not open.
+//
+// A page is read as a browser reads it, with one exception. In <noscript>, <select>, <svg> and <math> a browser can
+// see an end where this does not, or the other way around, when somebody puts the end of an element into the quotes of
+// an attribute, as in <noscript><a title="</noscript>...">. Nobody writes that by mistake.
 @(private)
 Page :: struct {
 	pieces: []Piece,
@@ -101,10 +105,11 @@ unused_page :: proc(app: ^App) -> (problem: string) {
 
 @(private = "file")
 Open :: struct {
-	name:  string,
-	line:  int,
-	piece: int, // the section
-	spot:  Spot, // where it began
+	name:    string,
+	line:    int,
+	piece:   int, // the section
+	spot:    Spot, // where it began
+	is_list: bool,
 }
 
 @(private)
@@ -148,7 +153,10 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 				skipped += 1
 			}
 		}
-		walk(&spot, html)
+		at: int
+		if at, problem = walk(&spot, html); problem != "" {
+			return nil, line - strings.count(html[at:], "\n"), problem
+		}
 		if html != "" {
 			append(&pieces, Piece{html = html})
 		}
@@ -171,12 +179,10 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 			if last.name != name {
 				return nil, line, fmt.aprintf("%s comes before the end of %s, from line %d", in_braces("/", name), in_braces("#", last.name), last.line)
 			}
-			if spot.inside != last.spot.inside || spot.quote != last.spot.quote || settled(spot.part) != settled(last.spot.part) {
+			fits: bool
+			if spot, fits = joined(last.spot, spot, last.is_list); !fits {
 				return nil, line, fmt.aprintf("the HTML of %s, from line %d to here, has to end where it began: whole tags, or a part of one attribute", name, last.line)
 			}
-			// Nobody knows whether what is in the section will be there.
-			spot.before = last.spot.before
-			spot.is_split ||= spot.part == .Name
 			pieces[last.piece].inner = len(pieces) - last.piece - 1
 			if pieces[last.piece].kind == .Section {
 				pop(&levels)
@@ -190,15 +196,18 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 			if len(open) == DEEPEST {
 				return nil, line, fmt.aprintf("more than %d sections are inside of each other", DEEPEST)
 			}
-			if spot.inside == .Tag && spot.part == .Element {
+			#partial switch spot.inside {
+			case .Element:
+				return nil, line, fmt.aprintf("a section cannot begin in the name of a tag: write a space before %s", in_braces(tag[:1], name))
+			case .Opens, .Closes, .Marks:
 				return nil, line, "a section cannot be in the name of a tag"
 			}
-			spot.is_split ||= spot.part == .Name
-			append(&open, Open{name, line, len(pieces), spot})
+			append(&open, Open{name, line, len(pieces), spot, false})
 			if mark == '#' {
 				row := plain_type(piece.type)
 				if list, is_list := runtime.type_info_base(row).variant.(^runtime.Type_Info_Slice); is_list {
 					row = list.elem
+					open[len(open) - 1].is_list = true
 				}
 				append(&levels, row)
 			}
@@ -269,122 +278,285 @@ find_value :: proc(levels: []^runtime.Type_Info, name: string) -> (piece: Piece,
 	return {}, fmt.aprintf("%s has no field %s", type_text(levels[len(levels) - 1]), name)
 }
 
-// Part is where a place is inside of a tag.
-@(private = "file")
-Part :: enum u8 {
-	Element,
-	Between,
-	Name,
-	Named, // a space came after the name
-	Equals,
-	Bare, // a value without quotes
-}
-
-// Spot is a place in the HTML of a page, as a browser sees it.
+// Spot is a place in the HTML of a page as a browser sees it. It is found byte by byte, in the way of the HTML
+// standard (13.2.5, Tokenization), so nothing changes when a tag of Mustache stands in the middle of something.
+//
+// Behind a section it is one place for two: with what is in the section, and without it. See joined.
 @(private = "file")
 Spot :: struct {
-	inside:   enum u8 {
-		Text,
-		Remark,
-		Code, // of a script or a style
-		Tag,
-		Value, // of an attribute, between quotes
-	},
-	part:     Part,
-	quote:    byte,
-	element:  [dynamic; 24]byte, // in small letters, as much as fits
+	inside:   Inside,
+	seen:     u8, // how much of what ends a remark, a script or a text there has been
+	hides:    u8, // how much of <!-- there has been in a script
+	quote:    byte, // around the value of an attribute
+	element:  [dynamic; 24]byte, // in small letters, as much as fits, with a / in front for one that ends
 	name:     [dynamic; 24]byte, // of the attribute
-	is_split: bool, // a section begins or ends inside of this name
-	before:   [dynamic; 24]byte, // what the value of the attribute begins with
-}
-
-// settled is Between where a section may begin or end in a tag: before an attribute or after it.
-@(private = "file")
-settled :: proc(part: Part) -> Part {
-	return .Between if part == .Name || part == .Named else part
+	is_split: bool, // the name is another one with a section than without it
+	is_apart: bool, // a = would come behind a name with a section and not without it, or the other way around
+	is_glued: bool, // a letter would go on with a name without the section, and begin one with it
+	address:  bit_set[Address], // of the value of the attribute, with and without its sections
+	before:   [dynamic; 24]byte, // what that value begins with, as long as it could be a scheme
 }
 
 @(private = "file")
-walk :: proc(s: ^Spot, html: string) {
+Inside :: enum u8 {
+	Text,
+	Opens, // behind a <
+	Closes, // behind a </
+	Marks, // behind a <!
+	Remark, // <!-- ... -->
+	Other, // <!DOCTYPE html>, or anything else up to the next >
+	Element, // the name of a tag
+	Between, // in a tag, before an attribute or behind one
+	Name, // of an attribute
+	Named, // a space came behind the name
+	Equals,
+	Bare, // a value without quotes
+	Value, // a value between quotes
+	Code, // of a script or a style, or something that no browser shows
+	Plain, // in an element that holds nothing but text
+}
+
+// Address says how far an address has come. A text may only be where it does not decide what the address does.
+@(private = "file")
+Address :: enum u8 {
+	Begins, // it could still become "javascript:..."
+	Leads, // to a page: there was a /, a ? or a #, or one of SCHEMES
+	Runs, // it begins with something else and a colon
+}
+
+@(private = "file", rodata)
+SCHEMES := [?]string{"http", "https", "mailto", "tel"}
+
+// What there has been of a remark: Spot.seen. A browser also takes <!--> and <!---> for a whole one, and --!> for an end.
+@(private = "file")
+DASH, DASHES, BANG, BEGUN, BEGUN_DASH :: 1, 2, 3, 4, 5
+@(private = "file", rodata)
+AFTER_DASH := [?]u8{0 = DASH, DASH = DASHES, DASHES = DASHES, BANG = DASH, BEGUN = BEGUN_DASH, BEGUN_DASH = DASHES}
+
+@(private = "file", rodata)
+HIDES := [?]byte{'<', '!', '-', '-'}
+
+@(private = "file")
+NOT_THE_SAME :: "the name of this attribute is not the same every time, because a section begins or ends in it: write each name whole"
+
+// walk goes over the HTML between two tags of Mustache. The problem is with the byte at `at`.
+@(private = "file")
+walk :: proc(s: ^Spot, html: string) -> (at: int, problem: string) {
 	is_space :: proc(c: byte) -> bool {
 		return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 	}
 	small :: proc(c: byte) -> byte {
 		return c | 0x20 if c >= 'A' && c <= 'Z' else c
 	}
-	for i := 0; i < len(html); i += 1 {
+	is_letter :: proc(c: byte) -> bool {
+		return c | 0x20 >= 'a' && c | 0x20 <= 'z'
+	}
+	element :: proc(s: ^Spot, c: byte) {
+		s.inside = .Element
+		append(&s.element, small(c))
+	}
+	name :: proc(s: ^Spot, c: byte) {
+		s.inside = .Name
+		s.is_split, s.is_apart, s.is_glued = s.is_glued, false, false
+		clear(&s.name)
+		append(&s.name, small(c))
+	}
+	between :: proc(s: ^Spot) {
+		s.inside = .Between
+		s.is_split, s.is_apart, s.is_glued = false, false, false
+	}
+	// end is the > of a tag. What comes behind it depends on the element.
+	end :: proc(s: ^Spot) {
+		kept := s.element
+		s^ = {}
+		switch string(kept[:]) {
+		case "script", "style", "iframe", "xmp", "noembed", "noframes":
+			s.inside, s.element = .Code, kept
+		case "textarea", "title":
+			s.inside, s.element = .Plain, kept
+		}
+	}
+	for i in 0 ..< len(html) {
 		c := html[i]
-		behind := html[i + 1:]
 		switch s.inside {
-		case .Text, .Code:
-			if c != '<' {
-				continue
+		case .Text:
+			if c == '<' {
+				s.inside = .Opens
 			}
-			if s.inside == .Code {
-				if len(behind) <= len(s.element) || !strings.equal_fold(behind[1:][:len(s.element)], string(s.element[:])) || behind[0] != '/' {
-					continue
-				}
-			} else if strings.has_prefix(behind, "!--") {
-				s.inside = .Remark
-				i += 3
-				continue
-			} else if behind != "" {
-				switch behind[0] {
-				case 'a' ..= 'z', 'A' ..= 'Z', '/', '!', '?':
-				case:
-					continue // as in 1 < 2
-				}
-			}
-			s.inside, s.part = .Tag, .Element
+		case .Opens:
 			clear(&s.element)
-		case .Remark:
-			if c == '-' && strings.has_prefix(behind, "->") {
+			switch {
+			case is_letter(c):
+				element(s, c)
+			case c == '/':
+				s.inside = .Closes
+			case c == '!':
+				s.inside, s.seen = .Marks, 0
+			case c == '?':
+				s.inside = .Other
+			case c != '<':
+				s.inside = .Text // as in 1 < 2
+			}
+		case .Closes:
+			switch {
+			case is_letter(c):
+				append(&s.element, '/')
+				element(s, c)
+			case c == '>':
 				s.inside = .Text
-				i += 2
+			case:
+				s.inside = .Other
 			}
-		case .Value:
-			if c == s.quote {
-				s.inside, s.part, s.quote = .Tag, .Between, 0
-			} else {
-				append(&s.before, small(c))
+		case .Marks:
+			switch {
+			case c == '-' && s.seen == 0:
+				s.seen = DASH
+			case c == '-':
+				s.inside, s.seen = .Remark, BEGUN
+			case c == '>':
+				s.inside = .Text
+			case:
+				s.inside = .Other
 			}
-		case .Tag:
+		case .Other:
+			if c == '>' {
+				s.inside = .Text
+			}
+		case .Remark:
+			switch {
+			case c == '>' && s.seen >= DASHES:
+				s.inside, s.seen = .Text, 0
+			case c == '-':
+				s.seen = AFTER_DASH[s.seen]
+			case c == '!' && s.seen == DASHES:
+				s.seen = BANG
+			case:
+				s.seen = 0
+			}
+		case .Element:
 			switch {
 			case c == '>':
-				element := string(s.element[:])
-				s.inside = .Code if element == "script" || element == "style" else .Text
-			case s.part == .Element:
-				if is_space(c) || c == '/' && len(s.element) > 0 {
-					s.part = .Between
-				} else {
-					append(&s.element, small(c))
-				}
-			case is_space(c):
-				if s.part == .Name {
-					s.part = .Named
-				} else if s.part == .Bare {
-					s.part = .Between
-				}
-			case s.part == .Bare:
-			case s.part == .Equals:
-				s.part = .Bare
-				if c == '"' || c == '\'' {
-					s.inside, s.quote = .Value, c
-					clear(&s.before)
-				}
-			case c == '=' && s.part != .Between:
-				s.part = .Equals
-			case c == '/':
-				s.part = .Between
+				end(s)
+			case is_space(c), c == '/':
+				between(s)
 			case:
-				if s.part != .Name {
-					s.part, s.is_split = .Name, false
-					clear(&s.name)
+				element(s, c)
+			}
+		case .Between, .Name, .Named:
+			switch {
+			case c == '>':
+				end(s)
+			case c == '/':
+				between(s)
+			case is_space(c):
+				s.is_glued = false
+				if s.inside == .Name {
+					s.inside = .Named
 				}
+			case c == '=' && s.is_apart:
+				return i, NOT_THE_SAME
+			case c == '=' && s.inside != .Between:
+				s.inside = .Equals
+			case s.inside == .Name:
+				s.is_apart, s.is_glued = false, false
 				append(&s.name, small(c))
+			case:
+				name(s, c)
+			}
+		case .Equals:
+			switch {
+			case c == '>':
+				end(s)
+			case c == '"', c == '\'':
+				s.inside, s.quote, s.address = .Value, c, {.Begins}
+				clear(&s.before)
+			case !is_space(c):
+				s.inside = .Bare
+			}
+		case .Bare:
+			switch {
+			case c == '>':
+				end(s)
+			case is_space(c):
+				between(s)
+			}
+		case .Value:
+			switch {
+			case c == s.quote:
+				s.quote = 0
+				between(s)
+			case .Begins not_in s.address:
+			case c == '/', c == '?', c == '#':
+				s.address += {.Leads}
+				s.address -= {.Begins}
+			case c == ':':
+				s.address += {.Leads if slice.contains(SCHEMES[:], string(s.before[:])) else .Runs}
+				s.address -= {.Begins}
+			case:
+				append(&s.before, small(c))
+			}
+		case .Code, .Plain:
+			// It ends with </ and the name of its element, and a space, a / or a > behind that.
+			was := int(s.seen)
+			s.seen = 1 if c == '<' else 0
+			switch {
+			case was == 1 && c == '/', was > 1 && was < len(s.element) + 2 && small(c) == s.element[was - 2]:
+				s.seen = u8(was + 1)
+			case was == len(s.element) + 2 && (is_space(c) || c == '/' || c == '>'):
+				s^ = {inside = .Between}
+				append(&s.element, '/')
+				if c == '>' {
+					end(s)
+				}
+				continue
+			case s.inside == .Plain && (was > 1 || was == 1 && (is_letter(c) || c == '!' || c == '?')):
+				return i, fmt.aprintf("only text can be inside of <%s>: write &lt; for a <", string(s.element[:]))
+			}
+			if string(s.element[:]) == "script" {
+				// Behind <!-- and <script a script does not end with the next </script>.
+				s.hides = s.hides + 1 if c == HIDES[s.hides] else 1 if c == '<' else 0
+				if int(s.hides) == len(HIDES) {
+					return i, "a script with <!-- in it can end somewhere else than it seems: leave the <!-- out"
+				}
 			}
 		}
 	}
+	return
+}
+
+// joined makes one place of two: behind a section that is not there, and behind one that is. They fit when whatever
+// comes next is the same thing in both. What only looks the same until a certain byte comes is in is_split, is_apart
+// and is_glued. A list can be there more than once, so it has to end exactly where it began.
+@(private = "file")
+joined :: proc(without, with: Spot, is_list: bool) -> (spot: Spot, fits: bool) {
+	IN_TAG :: bit_set[Inside]{.Between, .Name, .Named}
+	without := without
+	spot = with
+	is_same_name := string(without.name[:]) == string(spot.name[:])
+	switch {
+	case without.inside == .Text && spot.inside == .Text:
+		return {}, true
+	case string(without.element[:]) != string(spot.element[:]):
+		return
+	case without.inside in IN_TAG && spot.inside in IN_TAG:
+		is_same := without.inside == spot.inside && (spot.inside == .Between || is_same_name)
+		spot.is_split ||= without.is_split || !is_same
+		spot.is_apart ||= without.is_apart || (without.inside == .Between) != (spot.inside == .Between)
+		spot.is_glued ||= without.is_glued || without.inside == .Name && spot.inside != .Name
+		return spot, is_same || !is_list
+	case without.inside != spot.inside, without.quote != spot.quote, without.seen != spot.seen, without.hides != spot.hides, !is_same_name:
+		return
+	}
+	if .Begins in without.address {
+		if .Begins in spot.address && string(without.before[:]) != string(spot.before[:]) {
+			clear(&without.before)
+			append(&without.before, '?') // no scheme has that
+		}
+		spot.before = without.before
+	}
+	spot.address += without.address
+	spot.is_split ||= without.is_split
+	return spot, true
 }
 
 // The attributes that a browser follows. A text there could be "javascript:...".
@@ -398,19 +570,25 @@ FOR_A_SCRIPT :: `data-id="{{id}}"`
 @(private = "file")
 value_at :: proc(s: ^Spot, type: ^runtime.Type_Info) -> (kind: Kind, problem: string) {
 	name := string(s.name[:])
-	switch s.inside {
+	#partial switch s.inside {
 	case .Text:
 		return .Value, ""
-	case .Remark:
+	case .Remark, .Other:
 		return .Html, "a remark of HTML goes to every client: write {{! ... }}, or no value in it"
 	case .Code:
+		if element := string(s.element[:]); element != "script" && element != "style" {
+			return .Html, fmt.aprintf("no browser shows what is inside of <%s>: put the value somewhere else", element)
+		}
 		return .Html, "a value in a script or a style could become code: put it into an attribute, as in " + FOR_A_SCRIPT
-	case .Tag:
-		return .Html, `a value in a tag needs quotes around it, as in class="{{state}}"`
 	case .Value:
+	case:
+		if s.inside == .Plain && s.seen == 0 {
+			return .Value, ""
+		}
+		return .Html, `a value in a tag needs quotes around it, as in class="{{state}}"`
 	}
 	if s.is_split {
-		return .Html, "the name of this attribute is not the same every time, because a section begins or ends in it: write each name whole"
+		return .Html, NOT_THE_SAME
 	}
 	if strings.has_prefix(name, "on") || name == "style" || name == "srcdoc" {
 		return .Html, fmt.aprintf("%s holds code, and a value there could become a part of it: put it into another attribute, as in %s", name, FOR_A_SCRIPT)
@@ -418,17 +596,8 @@ value_at :: proc(s: ^Spot, type: ^runtime.Type_Info) -> (kind: Kind, problem: st
 	if !slice.contains(ADDRESSES[:], name) {
 		return .Value, ""
 	}
-	if _, is_text := runtime.type_info_base(plain_type(type)).variant.(^runtime.Type_Info_String); is_text {
-		before := string(s.before[:])
-		scheme, colon, _ := strings.partition(before, ":")
-		if strings.contains_any(scheme, "/?#") {
-			colon = "" // it is a part of the address
-		}
-		switch {
-		case colon != "" && scheme != "http" && scheme != "https" && scheme != "mailto" && scheme != "tel",
-		     colon == "" && !strings.contains_any(before, "/?#"):
-			return .Html, fmt.aprintf(`a text may not be the beginning of %s, because it could be "javascript:...": write what comes before it, as in %s`, name, `href="/notes/{{id}}"`)
-		}
+	if _, is_text := runtime.type_info_base(plain_type(type)).variant.(^runtime.Type_Info_String); is_text && s.address != {.Leads} {
+		return .Html, fmt.aprintf(`a text may not be the beginning of %s, because it could be "javascript:...": write what comes before it, as in %s`, name, `href="/notes/{{id}}"`)
 	}
 	return .Address, ""
 }

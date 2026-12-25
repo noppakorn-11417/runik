@@ -64,6 +64,13 @@ an_answer_goes_into_its_page :: proc(t: ^testing.T) {
 			{`<a href="mailto:{{postCode}}"><a HREF = "https://{{postCode}}/">`, `<a href="mailto:10110"><a HREF = "https://10110/">`},
 			{`<input {{#sent}}checked{{/sent}}{{^sent}}disabled{{/sent}}>`, `<input disabled>`},
 			{`<input {{#sent}}checked{{/sent}} name="{{state}}" {{^sent}}title="{{id}}"{{/sent}}>`, `<input  name="paid" title="7">`},
+			{`<input checked{{^sent}} title="{{id}}"{{/sent}}>`, `<input checked title="7">`},
+			{`{{^sent}}<input type="checkbox">{{/sent}}{{title}}`, `<input type="checkbox">&lt;b&gt;Milk &amp; &quot;eggs&quot;&lt;/b&gt;`},
+			{`<a {{#sent}}data-{{/sent}}href="/x">{{id}}</a>`, `<a href="/x">7</a>`},
+			{`<a href="{{#sent}}https://here{{/sent}}/tags/{{postCode}}">`, `<a href="/tags/10110">`},
+			{`<title>{{id}} < 8</title><TEXTAREA name="t">{{title}}</textarea>{{id}}`, `<title>7 < 8</title><TEXTAREA name="t">&lt;b&gt;Milk &amp; &quot;eggs&quot;&lt;/b&gt;</textarea>7`},
+			{`<!DOCTYPE html><!--><p>{{id}}</p><!-- a --!>{{id}}<!-- <script> -->{{id}}`, `<!DOCTYPE html><!--><p>7</p><!-- a --!>7<!-- <script> -->7`},
+			{`<script>let a = "</scripty>"</script >{{id}}<style>p {}</style>{{id}}`, `<script>let a = "</scripty>"</script >7<style>p {}</style>7`},
 			{`<p class="a{{#sent}} sent{{/sent}}">1 < {{id}}</p><script>let a = 1 < 2</script>{{id}}<!-- a < b --> {{id}}`, `<p class="a">1 < 7</p><script>let a = 1 < 2</script>7<!-- a < b --> 7`},
 		}) {
 		testing.expect_value(t, shown(c[0], order), c[1])
@@ -72,6 +79,9 @@ an_answer_goes_into_its_page :: proc(t: ^testing.T) {
 
 @(test)
 a_page_that_cannot_be_right_is_refused :: proc(t: ^testing.T) {
+	SPLIT :: "1: the name of this attribute is not the same every time, because a section begins or ends in it: write each name whole"
+	ENDS :: "1: the HTML of sent, from line 1 to here, has to end where it began: whole tags, or a part of one attribute"
+	CODE :: `1: a value in a script or a style could become code: put it into an attribute, as in data-id="{{id}}"`
 	context.allocator = context.temp_allocator
 	for c in ([][2]string {
 			// Names.
@@ -106,6 +116,25 @@ a_page_that_cannot_be_right_is_refused :: proc(t: ^testing.T) {
 			{`{{#sent}}<p class="{{/sent}}{{title}}">`, "1: the HTML of sent, from line 1 to here, has to end where it began: whole tags, or a part of one attribute"},
 			{"<p", "1: the page ends inside of a tag"},
 			{`<{{#sent}}b{{/sent}}>`, "1: a section cannot be in the name of a tag"},
+			{`<option{{#sent}} selected{{/sent}}>`, "1: a section cannot begin in the name of a tag: write a space before {{#sent}}"},
+			// A value would be at one place with the section, and at another one without it.
+			{`<a on{{#sent}} {{/sent}}click="{{title}}">`, SPLIT},
+			{`<a onclick {{#sent}}title {{/sent}}="{{title}}">`, SPLIT},
+			{`<a {{#sent}}title {{/sent}}="{{title}}">`, SPLIT},
+			{`<a title {{#sent}}x="1"{{/sent}}="{{title}}">`, SPLIT},
+			{`<a onclick="{{#sent}}" title="{{/sent}}{{title}}">`, ENDS},
+			{`<a onclick={{#sent}}"x" title={{/sent}}"{{title}}">`, ENDS},
+			{`<a title {{#tags}}="{{.}}" onclick {{/tags}}>`, "1: the HTML of tags, from line 1 to here, has to end where it began: whole tags, or a part of one attribute"},
+			{`<script>{{#sent}}</script><style>{{/sent}}</style>{{title}}</script>`, ENDS},
+			{`<script {{#sent}}></script><a {{/sent}}>{{title}}</script>`, ENDS},
+			{`<a href="{{#sent}}javascript:{{/sent}}/x/{{title}}">`, `1: a text may not be the beginning of href, because it could be "javascript:...": write what comes before it, as in href="/notes/{{id}}"`},
+			// What a browser takes for the end of something, or not.
+			{`<!--><script>-->{{title}}</script>`, CODE},
+			{`<!-- a --!><script>{{title}}</script>`, CODE},
+			{`<script></scripty>{{title}}</script>`, CODE},
+			{"<script>\n<!--<script></script>{{title}}</script>", "2: a script with <!-- in it can end somewhere else than it seems: leave the <!-- out"},
+			{`<textarea><a title="</textarea><script>">{{title}}`, "1: only text can be inside of <textarea>: write &lt; for a <"},
+			{`<iframe>{{title}}</iframe>`, "1: no browser shows what is inside of <iframe>: put the value somewhere else"},
 			{`<a {{#sent}}on{{/sent}}click="{{title}}">`, "1: the name of this attribute is not the same every time, because a section begins or ends in it: write each name whole"},
 			{`<a {{#sent}}data-{{/sent}}onclick="{{title}}">`, "1: the name of this attribute is not the same every time, because a section begins or ends in it: write each name whole"},
 		}) {

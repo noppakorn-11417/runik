@@ -124,6 +124,7 @@ An operation with `@page("pages/list.html")` in the contract answers with that p
 
 - The names are those of the JSON. In a list a name that the row does not have comes from around it, and `{{.}}` is the row itself.
 - Every value is escaped. It may stand between tags and between the quotes of an attribute, but not in a script, in a style, in `onclick`, or at the beginning of an address. Write `href="/notes/{{id}}"`.
+- A section goes around whole tags, whole attributes, or a part of what is in the quotes of one: `<option {{#chosen}}selected{{/chosen}}>`, `class="note{{#pinned}} pinned{{/pinned}}"`.
 - Money, dates and the like are written by the handler: give the page a text.
 
 ## Files for the browser

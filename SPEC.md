@@ -61,6 +61,7 @@ An operation that answers with one text, number, bool or time (`sum(...): int64`
 With `@page("pages/note.html")` on an operation, the client gets an HTML page instead of JSON. A page is written in Mustache: `{{name}}`, `{{#list}}...{{/list}}`, `{{^list}}...{{/list}}` for when there is nothing, and `{{! a remark }}`. A failure is still answered as JSON.
 
 - Every value is escaped, and that cannot be switched off. Where escaping is not enough to be safe (in a script, in a style, in `onclick`, outside of quotes, at the beginning of an address in `href`), a value is not allowed at all, and the app does not open.
+- A section ends where it began: around whole tags, whole attributes, or a part of what is in the quotes of one. So a value is at the same place whether the section is there or not. Where it would not be, the app does not open.
 - A name that the answer does not have, or a page that no operation uses, also keeps the app from opening.
 - A page can be up to 16 MB.
 
