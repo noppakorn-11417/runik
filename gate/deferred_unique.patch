@@ -1,6 +1,7 @@
 The adapter takes a unique constraint that Postgres checks only at commit for a @unique, and a value that is there already answers 503.
 
 expect: test FAILED
+first: runik/postgres
 shows: deferred: 204 , then 503
 
 --- a/runik/postgres/postgres.odin

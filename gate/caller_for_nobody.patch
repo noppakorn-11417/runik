@@ -1,6 +1,7 @@
 A step that looks at who is calling runs at an operation that is open to everybody.
 
 expect: test FAILED
+first: emitter
 shows: the step knows looks at who is calling
 
 --- a/runik-tsp/src/read.js

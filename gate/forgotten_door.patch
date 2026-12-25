@@ -1,6 +1,7 @@
 An app has logins, and nothing in its contract says who may call. The emitter takes it, and everybody may.
 
 expect: test FAILED
+first: emitter
 shows: an app with logins says who may call
 
 --- a/runik-tsp/src/read.js

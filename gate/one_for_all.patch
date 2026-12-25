@@ -1,6 +1,7 @@
 SQLite looks at the rights of the operation, whoever in its turn asks.
 
 expect: test FAILED
+first: runik/sqlite
 shows: :steps()]
 
 --- a/runik/sqlite/turns.odin

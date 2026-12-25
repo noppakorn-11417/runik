@@ -1,6 +1,7 @@
 An operation gives a fresh token to somebody who has one, and nobody looks whether the login is still there.
 
 expect: test FAILED
+first: emitter
 shows: who is calling is looked up before everything else, and always where a token goes out
 
 --- a/runik-tsp/src/read.js

@@ -1,6 +1,7 @@
 The document does not say that an operation can answer with the failure of the step that looks a login up.
 
 expect: test FAILED
+first: emitter
 shows: no operation names what the step with @every fails with
 
 --- a/runik-tsp/src/openapi.js
