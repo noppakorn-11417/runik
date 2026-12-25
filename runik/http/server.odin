@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has six changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has seven changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -14,8 +14,11 @@
 //     bool. Without that, one start of sixteen on Linux had no TCP_NODELAY, or found its port taken.
 //   - A Host that cannot be the name of a host gets a 400, and the opening of HTTP/2 a 505 instead of a 501. In
 //     server.odin and http.odin.
-//   - What clients send has a limit for all requests of a thread together, `RECEIVED_AT_MOST` in server.odin, and a
-//     body takes about as much memory as it has bytes, also when it comes in chunks of one byte. In handlers.odin.
+//   - All requests of a thread together may hold `Options.memory`, see `_has_room` in server.odin and `Thread.held` in
+//     arena.odin. What they do not need any more goes back to the system, but for 64 MB. A body takes about as much
+//     memory as it has bytes, also when it comes in chunks of one byte. In handlers.odin.
+//   - With thousands of busy connections on a thread, what it starts goes to the kernel before the ring of io_uring
+//     is full, see `_submit_early` in system_linux.odin, and clients are let in without waiting for a tick.
 package http_server
 
 import "base:intrinsics"
@@ -92,6 +95,8 @@ Options :: struct {
 	response_limits: Limits,
 	// Maximum number of request headers (and chunked trailers) accepted. Zero defaults to DEFAULT_MAX_HEADERS; negative disables the limit.
 	max_headers: int,
+	// How much memory all requests of one thread together may hold, in bytes. Zero defaults to DEFAULT_MEMORY.
+	memory: int,
 
 	// Serves HTTPS through this server-side provider: on `tls_port`, or without one on `port` instead of plain
 	// HTTP. Every connection accepted there does a TLS handshake before its first request. The provider must
@@ -115,6 +120,7 @@ DEFAULT_ADDRESS     :: IP4_Loopback
 DEFAULT_PORT        :: 8080
 OS_ASSIGNED_PORT    :: 0
 DEFAULT_MAX_HEADERS :: 128
+DEFAULT_MEMORY      :: 256 * mem.Megabyte
 DEFAULT_TLS_HANDSHAKE_TIMEOUT :: 10 * time.Second
 
 // Errors regarding general usage of the server/event loop.
@@ -173,6 +179,9 @@ _options_apply_defaults :: proc(opts: ^Options) {
 	_limits_apply_defaults(&opts.response_limits, DEFAULT_SEND_LIMITS)
 	if opts.max_headers == 0 {
 		opts.max_headers = DEFAULT_MAX_HEADERS
+	}
+	if opts.memory == 0 {
+		opts.memory = DEFAULT_MEMORY
 	}
 	if opts.tls_handshake_timeout == 0 {
 		opts.tls_handshake_timeout = DEFAULT_TLS_HANDSHAKE_TIMEOUT
@@ -279,41 +288,44 @@ Thread :: struct {
 	date:               [DATE_LENGTH]byte,
 	free_arenas:        [BUCKETS]_Arena_Bucket,
 	arena_trim_ticks:   u8,
-	received:           int, // of the requests of all its connections, beyond RECEIVED_FREELY of each
-	is_full:            bool, // it said that no more fits
+	held:               int, // bytes in the blocks of all arenas in use, and what its connections take besides
+	pooled:             int, // bytes in free_arenas
+	freed:              int, // bytes of blocks that malloc has again, since the last `_give_memory_back`
+	is_full:            bool, // it said that there is no room
 }
 
-// All requests of a thread together may hold this much of what their clients sent. Whoever sends more gets a 503. Without
-// it a few hundred clients that send a large body, and never the end of it, take all the memory of the machine.
-RECEIVED_AT_MOST :: 64 * mem.Megabyte
+// What a connection takes besides the memory of its request: here, in the kernel and in OpenSSL. 5 KB and 32 KB on Linux.
+@(private="file")
+CONNECTION_HOLDS     :: 8 * mem.Kilobyte
+@(private="file")
+TLS_CONNECTION_HOLDS :: 32 * mem.Kilobyte
 
-// The first bytes of each request do not count, so most requests are answered also while there is no room for large ones.
-RECEIVED_FREELY :: 16 * mem.Kilobyte
-
-// _has_room counts what came for a request, and says whether it may stay. Where it may not, the room is for the others
-// again: the memory goes with the 503.
+// _has_room says whether the request of `c` may go on. All requests of a thread together may hold `Options.memory`.
+// Without that, clients that send a lot, and never the end of it, take all the memory of the machine.
+//
+// A request that holds more than two of the smallest blocks has to leave half of that to the small ones, so they are
+// answered meanwhile. What it holds itself does not count against it: one large request always fits.
 @(private)
-_has_room :: proc(c: ^Connection, received: int) -> bool {
-	before := max(c.received, RECEIVED_FREELY)
-	c.received += received
-	_td.received += max(c.received, RECEIVED_FREELY) - before
-	if _td.received <= RECEIVED_AT_MOST || c.received <= RECEIVED_FREELY {
+_has_room :: proc(c: ^Connection) -> bool {
+	own := 0
+	for block := c.transaction_arena.tail; block != nil; block = block.prev {
+		own += len(block.data)
+	}
+	most := _td.s.opts.memory / 2 if own > 2 * ARENA_SIZE else _td.s.opts.memory
+	others := _td.held - own
+	if others <= most {
+		_td.is_full &&= others > most / 2
 		return true
 	}
-	if !_td.is_full {
-		_td.is_full = true
-		log.warnf("the requests of one thread hold %M that clients sent. Those that send more get a 503 until there is room again", _td.received)
-	}
-	_give_room_back(c)
+	_say_full()
 	return false
 }
 
-@(private)
-_give_room_back :: proc(c: ^Connection) {
-	_td.received -= max(c.received, RECEIVED_FREELY) - RECEIVED_FREELY
-	c.received = 0
-	if _td.received < RECEIVED_AT_MOST / 2 {
-		_td.is_full = false
+@(private="file")
+_say_full :: proc() {
+	if !_td.is_full {
+		_td.is_full = true
+		log.warnf("the requests of a thread hold %M, which is all that they may. Those that need more get a 503 until there is room again", _td.held)
 	}
 }
 
@@ -356,7 +368,8 @@ Connection :: struct {
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
 	_tls:              ^_Tls, // nil on a plain connection
-	received:          int, // of its request, see `_has_room`
+	holds:             int, // see CONNECTION_HOLDS
+	reads_now:         bool, // its first bytes, without waiting for a tick
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
@@ -829,7 +842,7 @@ ACCEPT_RETRY_DELAY :: 50 * time.Millisecond
 @(private="file")
 _arm_accepts :: proc(thread: ^Thread) {
 	n := 1
-	average := sync.atomic_load_explicit(&thread.s._connections, .Relaxed) / max(1, len(thread.s.threads))
+	average := _average_connections(thread.s)
 	if thread.active_connections <= average {
 		n = min(1 + average / 8, MAX_ACCEPTS)
 	}
@@ -847,6 +860,7 @@ _arm_accepts :: proc(thread: ^Thread) {
 
 // `l` is the listener: 0 for `socket`, 1 for `tls_socket`.
 _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
+	_submit_early(op.l)
 	thread.accepts[l][i] = nil
 
 	if sync.atomic_load(&thread.s.shutting_down) {
@@ -883,24 +897,56 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 	}
 
 	_arm_accepts(thread)
+	_take(thread, l, op.accept.client, op.accept.client_endpoint)
 
+	// With many connections a tick is long, and an accept gives only one client for each. So the line at the door gets
+	// full, and the kernel drops who comes then: TCP tries again after 1, 2 and 4 seconds.
+	for _ in 0 ..< 256 {
+		if thread.active_connections < BUSY || thread.active_connections > _average_connections(thread.s) {
+			break
+		}
+		client, remote := _accept_now(thread.s.socket if l == 0 else thread.s.tls_socket) or_break
+		_take(thread, l, client, remote)
+	}
+}
+
+// From so many connections on, a thread lets clients in without a tick for each step.
+@(private="file")
+BUSY :: 512
+
+@(private="file")
+_average_connections :: proc(s: ^Server) -> int {
+	return sync.atomic_load_explicit(&s._connections, .Relaxed) / max(1, len(s.threads))
+}
+
+@(private="file")
+_take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint) {
+	if thread.held > thread.s.opts.memory {
+		_say_full()
+		nbio.close(client)
+		return
+	}
+	is_tls := thread.s.opts.tls.vtable != nil && (l == 1 || thread.s.opts.tls_port == nil)
 	c, err := xar.push(&thread.connections, Connection{
-		socket = op.accept.client,
-		remote = op.accept.client_endpoint,
+		socket    = client,
+		remote    = remote,
+		holds     = is_tls ? TLS_CONNECTION_HOLDS : CONNECTION_HOLDS,
+		reads_now = thread.active_connections >= BUSY,
 	})
 	if err != nil {
-		log.errorf("http[t=%v][c=%v]: msg=\"failed to push connection\", err=%v", thread.id, op.accept.client, err)
-		nbio.close(op.accept.client)
+		log.errorf("http[t=%v][c=%v]: msg=\"failed to push connection\", err=%v", thread.id, client, err)
+		nbio.close(client)
 		return
 	}
 	thread.active_connections += 1
+	thread.held += c.holds
 	sync.atomic_add_explicit(&thread.s._connections, 1, .Relaxed)
 
 	// Elsewhere the connection has it from the listener (`serve`).
 	when ODIN_OS == .Windows {
 		_ = net.set_option(c.socket, .TCP_Nodelay, b32(true))
 	}
-	if thread.s.opts.tls.vtable != nil && (l == 1 || thread.s.opts.tls_port == nil) {
+	if is_tls {
 		_tls_accept(c)
 		return
 	}
@@ -966,7 +1012,6 @@ connection_close_connection :: proc(c: ^Connection) {
 	if c.res._sends > 0 {
 		return
 	}
-	_give_room_back(c) // the answer is out, and the client may take a while to close
 	if c.socket == {} {
 		_connection_destroy(c)
 		return
@@ -980,14 +1025,22 @@ connection_close_connection :: proc(c: ^Connection) {
 		return
 	}
 
+	// What a client still sends is thrown away, or it might not get to read why it was refused. With many clients there is
+	// neither time nor memory for that: the faster it is read, the more of it the kernel lets them send.
+	if _td.active_connections >= BUSY {
+		_connection_destroy(c)
+		return
+	}
+
 	nbio.shutdown(c.socket, .Send)
 
-	@(thread_local) junk: [1024]byte
+	@(thread_local) junk: [64 * mem.Kilobyte]byte
 	c.req.budget.timeout = CONN_CLOSE_DELAY
 	c.scanner.last_recv_start = _now()
 	c.curr_recv = nbio.recv_poly(c.socket, {junk[:]}, c, on_recv, all=true, timeout=c.req.budget.timeout)
 
 	on_recv :: proc(op: ^nbio.Operation, c: ^Connection) {
+		_submit_early(op.l)
 		context.temp_allocator = temp_allocator(c)
 		c.curr_recv = nil
 		if !op.canceled && op.recv.err == nil && op.recv.received > 0 {
@@ -1080,7 +1133,7 @@ _connection_release :: proc(c: ^Connection) {
 
 	_temp_allocator_destroy(c)
 	_transaction_allocator_destroy(c)
-	_give_room_back(c)
+	_td.held -= c.holds
 
 	// `xar.linear_search` checks chunk pointer ranges (O(log N)), not individual connections.
 	idx, ok := xar.linear_search(&_td.connections, c)
@@ -1191,8 +1244,6 @@ _serve_connection :: proc(c: ^Connection) {
 		return
 	}
 	_temp_allocator_destroy(c)
-	_give_room_back(c)
-	_ = _has_room(c, c.scanner.write_head) // of the next request, which came with the last one
 
 	c.ctx = {}
 
@@ -1739,6 +1790,7 @@ _send_error_skip_graceful_close :: proc(err: Send_Error) -> bool {
 }
 
 _on_send :: proc(op: ^nbio.Operation, c: ^Connection, on_sent: Send_Callback) {
+	_submit_early(op.l)
 	#partial switch op.type {
 	case .Send:
 		err: Send_Error
@@ -1891,12 +1943,23 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 		return
 	}
 
-	if c.res._state == .Error || c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res) {
+	if c.res._state == .Error {
 		connection_close(c)
 		return
 	}
 
+	must_close := c.res.status == .Switching_Protocols || _response_must_close(c) || _response_has_close(&c.res)
 	_connection_run_deferred(c)
+	if must_close {
+		// The client may take a while to close, and others need the memory of its request meanwhile.
+		c.scanner.buf, c.scanner.allocator = {}, nil
+		c.scanner.read_head, c.scanner.write_head = 0, 0
+		c.ctx = {}
+		_temp_allocator_destroy(c)
+		_transaction_allocator_destroy(c)
+		connection_close(c)
+		return
+	}
 
 	_serve_connection(c)
 }
@@ -1945,6 +2008,10 @@ _date_update :: proc(_: ^nbio.Operation) {
 	if _td.arena_trim_ticks >= ARENA_TRIM_INTERVAL {
 		_td.arena_trim_ticks = 0
 		_server_thread_free_arenas_trim(_td)
+	}
+	if _td.freed >= _most_pooled() {
+		_td.freed = 0
+		_give_memory_back()
 	}
 }
 
