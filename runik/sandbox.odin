@@ -97,6 +97,7 @@ Room :: struct {
 	stack:  wasmtime.Global, // how far its stack goes down
 	top:    int, // where its stack began in the last run: SMALL_STACK, or all of it
 	fixed:  []byte, // the part of its memory that the processor keeps read-only: the pages of constants
+	trap:   ^wasmtime.Trap, // that has stopped a run before, see trap_to_stop
 	broken: bool, // something wrote there all the same, see on_fault
 }
 
@@ -584,6 +585,9 @@ close_room :: proc(room: ^Room) {
 		if len(room.fixed) > 0 {
 			posix.mprotect(raw_data(room.fixed), len(room.fixed), {.READ, .WRITE})
 		}
+		if room.trap != nil {
+			wasmtime.trap_delete(room.trap)
+		}
 		wasmtime.store_delete(room.store)
 		free_memory(&room.visit.scratch)
 		free(room, runtime.heap_allocator())
@@ -635,9 +639,13 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 // what_stopped is empty when nothing did. It takes the error and the trap.
 @(private = "file")
 what_stopped :: proc(v: ^Visit, error: ^wasmtime.Error, trap: ^wasmtime.Trap) -> (problem: string) {
+	trap := trap
 	switch {
 	case v.problem != "":
 		problem = v.problem
+		if room := container_of(v, Room, "visit"); room.trap == nil {
+			room.trap, trap = trap, nil
+		}
 	case trap != nil:
 		problem = why(v, trap)
 	case error != nil:
@@ -734,7 +742,7 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 		answer_question(v, memory, question)
 	}
 	if v.problem != "" {
-		return wasmtime.trap_new("", 0)
+		return trap_to_stop(v)
 	}
 
 	work := u64(WORK_OF_ASKING + (v.answer.size + v.taken - taken) / BYTES_FOR_ONE_WORK)
@@ -767,6 +775,16 @@ on_take :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Va
 	write_answer(memory, to, v.answer)
 	v.answer = {}
 	return nil
+}
+
+// trap_to_stop ends a run when this side knows why, which is what every question does that has to wait. For a new trap
+// Wasmtime finds out where in the module the run was, and that takes longer than a short handler. One that has ended a
+// run already knows a place, and nobody asks it for that, so the room keeps it for the next time.
+@(private = "file")
+trap_to_stop :: proc(v: ^Visit) -> (trap: ^wasmtime.Trap) {
+	room := container_of(v, Room, "visit")
+	trap, room.trap = room.trap, nil
+	return trap if trap != nil else wasmtime.trap_new_code(.Interrupt)
 }
 
 @(private = "file")

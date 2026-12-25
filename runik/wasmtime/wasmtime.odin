@@ -110,6 +110,7 @@ Trap_Code :: enum u8 {
 	Integer_Overflow         = 6,
 	Integer_Division_By_Zero = 7,
 	Unreachable_Code_Reached = 9,
+	Interrupt                = 10,
 	Out_Of_Fuel              = 11,
 }
 
