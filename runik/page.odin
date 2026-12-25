@@ -685,47 +685,70 @@ write_value :: proc(b: ^strings.Builder, at: rawptr, type: ^runtime.Type_Info, k
 	return write_json(b, at, type) // a number, true or false
 }
 
-@(private = "file", rodata)
-ENTITIES := [256]string {
-	'<'  = "&lt;",
-	'>'  = "&gt;",
-	'&'  = "&amp;",
-	'"'  = "&quot;",
-	'\'' = "&#39;",
+// Entity stands for a character that means something in HTML. It is eight bytes, so that it is written at once.
+@(private = "file")
+Entity :: struct {
+	text: [7]byte,
+	size: u8,
 }
 
-// write_escaped writes a text so that a browser shows it as it is. Most of a text needs no entity, so it
-// looks at sixteen bytes at a time, and at each byte only where one of them does.
+@(private = "file", rodata)
+ENTITIES := [256]Entity {
+	'<'  = {{'&', 'l', 't', ';', 0, 0, 0}, 4},
+	'>'  = {{'&', 'g', 't', ';', 0, 0, 0}, 4},
+	'&'  = {{'&', 'a', 'm', 'p', ';', 0, 0}, 5},
+	'"'  = {{'&', 'q', 'u', 'o', 't', ';', 0}, 6},
+	'\'' = {{'&', '#', '3', '9', ';', 0, 0}, 5},
+}
+
+// write_escaped writes a text so that a browser shows it as it is. It copies sixteen bytes at a time, and behind an
+// entity it copies what is left of them once more. It fails where the text has a zero or is not UTF-8.
 @(private)
 write_escaped :: proc(b: ^strings.Builder, text: string) -> bool {
 	STEP :: 16
-	written := 0
-	seen: byte // all bytes on top of each other
-	for i := 0; i < len(text); {
-		if i + STEP <= len(text) {
-			some := intrinsics.unaligned_load((^simd.u8x16)(raw_data(text[i:])))
-			found := simd.lanes_eq(some, simd.u8x16('<')) | simd.lanes_eq(some, simd.u8x16('>')) | simd.lanes_eq(some, simd.u8x16('&')) | simd.lanes_eq(some, simd.u8x16('"')) | simd.lanes_eq(some, simd.u8x16('\'')) | simd.lanes_eq(some, simd.u8x16(0))
-			seen |= simd.reduce_or(some)
-			if simd.reduce_or(found) == 0 {
-				i += STEP
-				continue
-			}
+	last: [3 * STEP]byte // the end of the text, because up to 32 bytes are read from where a step begins
+	from := raw_data(text)
+	first, behind := len(text), 0 // around everything that is not ASCII
+	for at := 0; at < len(text); at += STEP {
+		size := min(len(text) - at, STEP)
+		if len(text) - at < 2 * STEP && from != raw_data(last[STEP:]) {
+			copy(last[:], text[at:])
+			from = raw_data(last[:])
 		}
-		for end := min(i + STEP, len(text)); i < end; i += 1 {
-			c := text[i]
-			seen |= c
-			if c == 0 {
+		some := intrinsics.unaligned_load((^simd.u8x16)(from))
+		to := room(b, 7 * STEP) // for sixteen entities, and for what is copied behind the last one
+		intrinsics.unaligned_store((^simd.u8x16)(to), some)
+		done, written := 0, 0
+		is_special := simd.lanes_eq(some, simd.u8x16('<')) | simd.lanes_eq(some, simd.u8x16('>')) | simd.lanes_eq(some, simd.u8x16('&')) | simd.lanes_eq(some, simd.u8x16('"')) | simd.lanes_eq(some, simd.u8x16('\'')) | simd.lanes_eq(some, simd.u8x16(0))
+		for places := places_of(is_special); places != 0; places &= places - 1 {
+			place := int(intrinsics.count_trailing_zeros(places))
+			if place >= size {
+				break // behind the text
+			}
+			entity := ENTITIES[from[place]]
+			if entity.size == 0 {
 				return false
 			}
-			if ENTITIES[c] != "" {
-				put(b, text[written:i])
-				put(b, ENTITIES[c])
-				written = i + 1
-			}
+			written += place - done
+			intrinsics.unaligned_store((^Entity)(to[written:]), entity)
+			written += int(entity.size)
+			done = place + 1
+			intrinsics.unaligned_store((^simd.u8x16)(to[written:]), intrinsics.unaligned_load((^simd.u8x16)(from[done:])))
 		}
+		took(b, written + size - done)
+		if places := places_of(some); places != 0 {
+			first = min(first, at + int(intrinsics.count_trailing_zeros(places)))
+			behind = at + STEP - int(intrinsics.count_leading_zeros(places))
+		}
+		from = from[STEP:]
 	}
-	put(b, text[written:])
-	return seen < 0x80 || utf8.valid_string(text)
+	return first >= behind || utf8.valid_string(text[first:behind])
+}
+
+// places_of has a bit for each byte that is 0x80 or more.
+@(private = "file")
+places_of :: #force_inline proc(some: simd.u8x16) -> u16 {
+	return transmute(u16)simd.extract_msbs(some) if simd.reduce_max(some) >= 0x80 else 0
 }
 
 // write_in_address writes a text as a part of an address, so that `/tags/{{name}}` is right for every name.

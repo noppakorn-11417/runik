@@ -180,3 +180,23 @@ every_character_is_escaped_wherever_it_is :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A zero and a part of a character are not a text, wherever they are.
+@(test)
+what_is_not_a_text_is_found_wherever_it_is :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for wrong in ([]string{"\x00", "\x80", "\xe0\xb8", "\xf0\x9f\x98"}) {
+		for around in ([]string{"", "—", "&"}) {
+			for before in 0 ..< 40 {
+				for behind in 0 ..< 40 {
+					text := strings.concatenate({around, strings.repeat("a", before), wrong, strings.repeat("b", behind), around})
+					b := strings.builder_make()
+					if write_escaped(&b, text) {
+						testing.expectf(t, false, "%q became %q", text, strings.to_string(b))
+						return
+					}
+				}
+			}
+		}
+	}
+}
