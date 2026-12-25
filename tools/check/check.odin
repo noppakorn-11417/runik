@@ -386,18 +386,22 @@ test :: proc() -> Step {
 		}
 		output, exit_code := run(command)
 		if exit_code != 0 {
-			// Only the first problems are shown, and the tests that pass print warnings of the app too. So what a test
-			// that fails says comes first.
-			others := strings.builder_make()
+			// Only the first problems are shown, and the tests that pass print lines of the app too. So first comes what a
+			// test that fails says, or why the program ended, and what is about requests comes last.
+			others, requests := strings.builder_make(), strings.builder_make()
 			rest := output
 			for line in strings.split_lines_iterator(&rest) {
-				if strings.has_prefix(line, "[ERROR]") {
+				switch {
+				case is_about_request(line):
+					fmt.sbprintln(&requests, line)
+				case strings.has_prefix(line, "[ERROR]"), strings.contains(line, " assertion: "):
 					append(problems, Problem{message = line})
-				} else {
+				case:
 					fmt.sbprintln(&others, line)
 				}
 			}
 			append(problems, ..problems_in(strings.to_string(others)))
+			append(problems, ..problems_in(strings.to_string(requests)))
 		}
 		return exit_code == 0
 	}
@@ -975,6 +979,11 @@ difference :: proc(file, now: string) -> string {
 	_ = os.write_entire_file("build/vocabulary.txt", now)
 	output, _ := run({"diff", "-U0", "-L", "accepted", "-L", "now", file, "build/vocabulary.txt"})
 	return output
+}
+
+// is_about_request knows the lines that an app writes about its requests: "2026-12-25T18:16:12.041262Z 5ez-m1 GET /me ...".
+is_about_request :: proc(line: string) -> bool {
+	return len(line) > 28 && line[4] == '-' && line[7] == '-' && line[10] == 'T' && strings.index(line[:28], "Z ") >= 19
 }
 
 // problems_in reads the places out of what a tool printed: "file(12:3) text", "file:12:3 - error text" and
