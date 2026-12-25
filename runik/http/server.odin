@@ -1530,10 +1530,51 @@ _normalize_absolute_target :: proc(c: ^Connection) -> bool {
 // is right where a request has no authority. A comma is not: it is how several Host headers are joined.
 @(private="file")
 _host_is_valid :: proc(host: string) -> bool {
-	for c in transmute([]byte)host {
+	if len(host) == 0 {
+		return true
+	}
+	if host[0] == '[' {
+		close := strings.index_byte(host, ']')
+		if close <= 1 {
+			return false
+		}
+		for c in transmute([]byte)host[1:close] {
+			switch c {
+			case '0'..='9', 'a'..='f', 'A'..='F', ':', '.':
+			case:
+				return false
+			}
+		}
+		rest := host[close + 1:]
+		if len(rest) == 0 {
+			return true
+		}
+		return rest[0] == ':' && _port_is_valid(rest[1:])
+	}
+
+	name, has_colon, port := strings.partition(host, ":")
+	if len(name) == 0 {
+		return false
+	}
+	for c in transmute([]byte)name {
 		switch c {
-		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '.', '_', '~', ':', '[', ']', '%', '!', '$', '&', '\'', '(', ')', '*', '+', ';', '=':
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '.', '_', '~', '%', '!', '$', '&', '\'', '(', ')', '*', '+', ';', '=':
 		case:
+			return false
+		}
+	}
+	return len(has_colon) == 0 || _port_is_valid(port)
+}
+
+@(private="file")
+_port_is_valid :: proc(port: string) -> bool {
+	n := 0
+	for c in transmute([]byte)port {
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n * 10 + int(c - '0')
+		if n > 65535 {
 			return false
 		}
 	}

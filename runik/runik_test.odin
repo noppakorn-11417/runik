@@ -1870,3 +1870,45 @@ absolute_form_target_replaces_host :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// RFC 9112 3.2: an invalid Host, including a port that is not digits up to 65535 (or empty), gets a 400.
+@(test)
+host_port_must_be_valid :: proc(t: ^testing.T) {
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, handlers = {http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			http.respond_plain(ctx, "ok")
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+		free_all(context.temp_allocator)
+	}
+
+	for host in ([]string{"a", "a:80", "a:0", "a:65535", "a:", "[::1]", "[::1]:8080", "[::1]:", ""}) {
+		answer := exchange(port, fmt.tprintf("GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host))
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 200"), "Host %q got %q", host, answer)
+	}
+	for host in ([]string{"a:b", "a:99999999", "a:65536", "a:99999999999999999999999999", "a:80:80", ":80", ":", "[::1]:b", "[::1]:99999", "[::1", "[]", "[::1]extra", "a[1]"}) {
+		answer := exchange(port, fmt.tprintf("GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host))
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 400"), "Host %q got %q", host, answer)
+	}
+	bad_target := exchange(port, "GET http://a:99999/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+	testing.expectf(t, strings.has_prefix(bad_target, "HTTP/1.1 400"), "absolute-form bad port got %q", bad_target)
+}
