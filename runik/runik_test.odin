@@ -7,6 +7,7 @@ import "core:hash"
 import http "http"
 import "core:math/rand"
 import "core:mem"
+import "core:nbio"
 import "core:net"
 import "core:os"
 import "core:reflect"
@@ -2000,4 +2001,87 @@ chunked_body_limit_does_not_depend_on_packets :: proc(t: ^testing.T) {
 		answer := send_chunked(port, head, excessive, apart)
 		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 413"), "excessive framing (apart=%v) got %q", apart, answer)
 	}
+}
+
+// A thread may end as soon as its turn is over, and whoever let the turn go on may still be waking the event loop of
+// that thread. So play comes back when that is done too. Without it this test does not get far: a loop that is gone
+// cannot be woken, and that ends the program.
+@(test)
+a_thread_ends_with_its_turn :: proc(t: ^testing.T) {
+	Shared :: struct {
+		app:   App,
+		lock:  sync.Mutex,
+		ends:  [dynamic]^Turn, // turns that wait for their end
+		came:  sync.Sema,
+		right: int,
+	}
+	@(static) shared: Shared
+	shared = {}
+	shared.ends.allocator = runtime.heap_allocator() // each turn has memory of its own
+	defer delete(shared.ends)
+	testing.expect_value(t, open(&shared.app, proc(app: ^App) {
+		empty :: proc(caps: ^None) {}
+		route(app, "GET /empty", type_of(empty), empty)
+	}), "")
+	defer close(&shared.app)
+	// A database that ends every turn on another thread, as one does that has a thread for all changes.
+	database := Adapter {
+		begin  = proc(t: ^Turn) -> Step {return .Done},
+		finish = proc(t: ^Turn, keep: bool) -> Step {
+			{
+				sync.guard(&shared.lock)
+				append(&shared.ends, t)
+			}
+			sync.post(&shared.came)
+			return .Waits
+		},
+	}
+	shared.app.adapter, shared.app.routes[0].stores = &database, true
+	defer shared.app.adapter = nil
+	writers: [8]^thread.Thread
+	for &writer in writers {
+		writer = thread.create_and_start(proc() {
+			for {
+				sync.wait(&shared.came)
+				turn: ^Turn
+				{
+					sync.guard(&shared.lock)
+					if len(shared.ends) == 0 {
+						return
+					}
+					turn = pop(&shared.ends)
+				}
+				went_on_there(turn, .Done)
+			}
+		})
+	}
+	ROUNDS :: 1000
+	clients: [16]^thread.Thread
+	for _ in 0 ..< ROUNDS {
+		for &client in clients {
+			client = thread.create_and_start(proc() {
+				nbio.ensure_thread_event_loop()
+				turn := Turn {
+					app    = &shared.app,
+					route  = &shared.app.routes[0],
+					memory = context.temp_allocator,
+				}
+				play(&turn)
+				sync.atomic_add(&shared.right, int(turn.out.status == 204))
+				free_all(context.temp_allocator)
+			})
+		}
+		for client in clients {
+			thread.join(client)
+			thread.destroy(client)
+		}
+	}
+	for _ in writers {
+		sync.post(&shared.came)
+	}
+	for writer in writers {
+		thread.join(writer)
+		thread.destroy(writer)
+	}
+	testing.expect_value(t, shared.right, ROUNDS * len(clients))
 }

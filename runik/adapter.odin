@@ -4,6 +4,7 @@ package runik
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
+import "core:nbio"
 import "core:sync"
 import "core:time"
 
@@ -136,6 +137,14 @@ use :: proc "contextless" (adapter: ^Adapter) {
 went_on :: proc(t: ^Turn, step: Step) {
 	assert(step != .Waits)
 	take_step(t, step, later = true)
+}
+
+// went_on_there says the same from another thread. The turn goes on on its own, and may be over before this comes back.
+went_on_there :: proc(t: ^Turn, step: Step) {
+	t.step = step
+	call_there(t.home, t, proc(_: ^nbio.Operation, t: ^Turn) {
+		went_on(t, t.step)
+	})
 }
 
 // say_lost tells whoever runs the app why requests get a 503. While the database is away every request does,

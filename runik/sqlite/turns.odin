@@ -11,7 +11,7 @@ package sqlite
 //	slow      a question of a turn that reads may do BUDGET thousand steps on the thread that serves. When it
 //	          needs more, the turn starts again on one of SLOW_THREADS threads, and its questions run there
 //
-// A turn goes on on the thread that began it, whoever hands it a connection: see go_on.
+// A turn goes on on the thread that began it, whoever hands it a connection: see went_on_there in runik/adapter.odin.
 
 import runik ".."
 import sq "c"
@@ -20,7 +20,6 @@ import "core:c"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
-import "core:nbio"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -449,13 +448,6 @@ give_back :: proc(conn: ^Conn) {
 
 // ---- turns
 
-// go_on tells a turn on its own thread how a step went that had to wait.
-go_on :: proc(t: ^runik.Turn, step: runik.Step) {
-	nbio.next_tick_poly2(t, step, proc(_: ^nbio.Operation, t: ^runik.Turn, step: runik.Step) {
-		runik.went_on(t, step)
-	}, l = t.home)
-}
-
 begin :: proc(t: ^runik.Turn) -> runik.Step {
 	store := (^Store)(t.app.held)
 	h := (^Held)(t.held)
@@ -555,7 +547,7 @@ watch_queues :: proc(store: ^Store) {
 			}
 			runik.say_lost(store.late_change if list == &late_changes else store.late_slow)
 			for t in list {
-				go_on(t, .Lost)
+				runik.went_on_there(t, .Lost)
 			}
 			clear(list)
 		}
@@ -716,7 +708,7 @@ write_what_waits :: proc(store: ^Store) {
 			sync.unlock(&store.lock)
 			if w.turn != nil {
 				runik.say_lost(problem)
-				go_on(w.turn, .Lost)
+				runik.went_on_there(w.turn, .Lost)
 			}
 			free_all(context.temp_allocator)
 			continue
@@ -730,14 +722,14 @@ write_what_waits :: proc(store: ^Store) {
 			t := w.turn
 			if !is_open || !go(conn, conn.savepoint) {
 				runik.say_lost(fmt.tprintf("%s: %s", store.path, sq.message(conn.db)))
-				go_on(t, .Lost)
+				runik.went_on_there(t, .Lost)
 				continue
 			}
 			h := (^Held)(t.held)
 			h.conn, h.given = conn, true
 			h.until = time.tick_add(time.tick_now(), write_limit(store))
 			store.last = .Open
-			go_on(t, .Done)
+			runik.went_on_there(t, .Done)
 			sync.sema_wait(&store.ended)
 			if store.last == .Saves {
 				append(&saving, t)
@@ -746,7 +738,7 @@ write_what_waits :: proc(store: ^Store) {
 				// SQLite ends the whole transaction when it stops a change that took too long, or cannot write.
 				// What the turns before changed is gone with it, so they start again from nothing.
 				for lost in saving {
-					go_on(lost, .Again)
+					runik.went_on_there(lost, .Again)
 				}
 				clear(&saving)
 				is_open = go(conn, conn.begin_write)
@@ -759,7 +751,7 @@ write_what_waits :: proc(store: ^Store) {
 		}
 		sync.unlock(&store.writing)
 		for t in saving {
-			go_on(t, .Done if is_saved else .Lost)
+			runik.went_on_there(t, .Done if is_saved else .Lost)
 		}
 		free_all(context.temp_allocator)
 	}
@@ -786,18 +778,18 @@ read_what_is_slow :: proc(slow: ^Slow) {
 		if conn.db == nil {
 			if problem := open_conn(conn, store, false); problem != "" {
 				runik.say_lost(problem)
-				go_on(t, .Lost)
+				runik.went_on_there(t, .Lost)
 				continue
 			}
 		}
 		if !go(conn, conn.begin) {
 			runik.say_lost(fmt.tprintf("%s: %s", store.path, sq.message(conn.db)))
-			go_on(t, .Lost)
+			runik.went_on_there(t, .Lost)
 			continue
 		}
 		slow.ends, slow.asked = false, nil
 		h.conn, h.worker, h.given = conn, slow, true
-		go_on(t, .Done)
+		runik.went_on_there(t, .Done)
 		for {
 			q: ^runik.Ask
 			{
@@ -820,7 +812,7 @@ read_what_is_slow :: proc(slow: ^Slow) {
 				step = .Refused
 			}
 			context.allocator = heap()
-			go_on(t, step)
+			runik.went_on_there(t, step)
 			free_all(context.temp_allocator)
 		}
 		go(conn, conn.commit)

@@ -85,6 +85,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_deinitializer = proc() {
 			write_gathered()
 			forget_encoders()
+			leave_thread()
 		},
 		tls                  = certificate.provider,
 		tls_port             = https.port,
@@ -248,7 +249,7 @@ run_native :: proc(front: ^Front) {
 			job.memory.arena.minimum_block_size = 16 * mem.Kilobyte
 			job.turn.memory = allocator_of(&job.memory)
 			play(&job.turn)
-			nbio.next_tick_poly(job, proc(_: ^nbio.Operation, job: ^Job) {
+			call_there(job.loop, job, proc(_: ^nbio.Operation, job: ^Job) {
 				context.temp_allocator = http.temp_allocator(job.ctx)
 				// The copy is made here, on the thread of the server, for the same reason.
 				out := Outcome {
@@ -263,7 +264,7 @@ run_native :: proc(front: ^Front) {
 					request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
 				}
 				send(job.ctx, out, t.id)
-			}, l = job.loop)
+			})
 		}
 	}
 }
