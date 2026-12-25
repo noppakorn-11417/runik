@@ -324,7 +324,7 @@ _has_room :: proc(c: ^Connection) -> bool {
 	return false
 }
 
-@(private="file")
+@(private)
 _say_full :: proc() {
 	if !_td.is_full {
 		_td.is_full = true
@@ -748,7 +748,9 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	if thread.active_connections > 0 {
 		iter := xar.freelist_iterator(&thread.connections)
 		for c, _ in xar.freelist_iterate_by_ptr(&iter) {
-			if _connection_is_idle(c) {
+			if c._proto == .H2 {
+				_h2_shutdown(c._h2)
+			} else if c._proto == .Http1 && _connection_is_idle(c) {
 				_connection_destroy(c)
 			}
 		}
@@ -1170,10 +1172,13 @@ _connection_release :: proc(c: ^Connection) {
 	_transaction_allocator_destroy(c)
 	_td.held -= c.holds
 
+	is_stream := c._proto == .H2_Stream
+	if is_stream {
+		_h2_stream_released(c)
+	}
 	// `xar.linear_search` checks chunk pointer ranges (O(log N)), not individual connections.
 	idx, ok := xar.linear_search(&_td.connections, c)
 	assert(ok)
-	is_stream := c._proto == .H2_Stream
 	xar.release(&_td.connections, idx)
 	if is_stream {
 		return
@@ -1209,7 +1214,7 @@ xar_push_stream :: proc(h: ^_H2, id: i32) -> (s: ^Connection, err: runtime.Alloc
 }
 
 @(private="file")
-STREAM_HOLDS :: 1 * mem.Kilobyte
+STREAM_HOLDS :: 4 * mem.Kilobyte
 
 @(private)
 _connection_abort :: proc(c: ^Connection, skip_graceful := true) {

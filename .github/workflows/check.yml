@@ -49,10 +49,10 @@ jobs:
           fetch-depth: 0 # to see what changed since the last push
 
       - &llvm
-        name: Install LLVM 18 with lld and the AddressSanitizer runtime, and libpq
+        name: Install LLVM 18 with lld and the AddressSanitizer runtime, libpq, and libnghttp2
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends clang-18 llvm-18-dev lld-18 libclang-rt-18-dev libpq5
+          sudo apt-get install -yq --no-install-recommends clang-18 llvm-18-dev lld-18 libclang-rt-18-dev libpq5 libnghttp2-14
           # On Linux the compiler looks for wasm-ld on PATH only, not next to itself.
           echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
 
@@ -135,6 +135,31 @@ jobs:
           done
           [ -n "$port" ] || { cat build/probe_server.log; exit 1; }
           python3 -I tools/probe.py "$port"
+      - name: HTTP/2 conformance (h2spec)
+        if: steps.changed.outputs.framework == 'yes'
+        run: |
+          curl -fsSL https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz -o build/h2spec.tar.gz
+          echo "157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318  build/h2spec.tar.gz" | sha256sum -c -
+          tar -xzf build/h2spec.tar.gz -C build h2spec
+          echo "ac679b916bcd46c52314b17c8903d8dffebf0f2357586d272731f6d8bfd5e9f7  build/h2spec" | sha256sum -c -
+          tmpdir=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$tmpdir/server.key" -out "$tmpdir/server.crt" 2>/dev/null
+          (cd arena && ../build/arena_release serve 0 --https 0 --certificate "$tmpdir/server.crt" --key "$tmpdir/server.key" --no-database --quiet) >build/h2spec_server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$tmpdir"' EXIT
+          for _ in $(seq 1 50); do
+            http_port=$(grep -m 1 -o 'http://127\.0\.0\.1:[0-9]*' build/h2spec_server.log | cut -d: -f3 || true)
+            https_port=$(grep -m 1 -o 'https://127\.0\.0\.1:[0-9]*' build/h2spec_server.log | cut -d: -f3 || true)
+            [ -n "$http_port" ] && [ -n "$https_port" ] && break
+            sleep 0.1
+          done
+          [ -n "$http_port" ] && [ -n "$https_port" ] || { cat build/h2spec_server.log; exit 1; }
+          echo "== h2spec over HTTPS (must pass 147/147)"
+          build/h2spec -t -k -S -h 127.0.0.1 -p "$https_port" -P '/json/5?m=2'
+          echo "== h2spec over plain h2c (must pass 146/147; only invalid preface differs on shared HTTP/1.1 port)"
+          build/h2spec -S -h 127.0.0.1 -p "$http_port" -P '/json/5?m=2' >build/h2spec_plain.log 2>&1 || true
+          tail -n 20 build/h2spec_plain.log
+          grep -q '147 tests, 146 passed, 0 skipped, 1 failed' build/h2spec_plain.log
       - name: libFuzzer (http and json, 1 minute each)
         if: steps.changed.outputs.framework == 'yes'
         run: |

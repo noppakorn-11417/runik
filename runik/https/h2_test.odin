@@ -124,7 +124,7 @@ h2_client_ssl_load :: proc() -> (lib: H2_Client_Ssl) {
 	return
 }
 
-@(private = "file")
+@(private)
 H2_Answer :: struct {
 	status:       int,
 	content_type: string,
@@ -134,7 +134,7 @@ H2_Answer :: struct {
 	error_code:   u32,
 }
 
-@(private = "file")
+@(private)
 H2_Client_Conn :: struct {
 	lib:     H2_Client_Lib,
 	sub:     H2_Client_Submit,
@@ -191,7 +191,7 @@ h2_client_on_close :: proc "c" (_: rawptr, stream_id: i32, error_code: u32, user
 	return 0
 }
 
-@(private = "file")
+@(private)
 h2_client_open :: proc(cc: ^H2_Client_Conn, port: int, use_tls: bool) -> bool {
 	ok: bool
 	cc.lib, cc.sub, ok = h2_client_lib_load()
@@ -236,7 +236,7 @@ h2_client_open :: proc(cc: ^H2_Client_Conn, port: int, use_tls: bool) -> bool {
 	return h2_client_flush(cc)
 }
 
-@(private = "file")
+@(private)
 h2_client_close :: proc(cc: ^H2_Client_Conn) {
 	if cc.session != nil {
 		cc.lib.del(cc.session)
@@ -285,7 +285,7 @@ h2_client_write_all :: proc(cc: ^H2_Client_Conn, data: []byte) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 h2_client_flush :: proc(cc: ^H2_Client_Conn) -> bool {
 	for {
 		data: [^]u8
@@ -302,7 +302,7 @@ h2_client_flush :: proc(cc: ^H2_Client_Conn) -> bool {
 	}
 }
 
-@(private = "file")
+@(private)
 h2_client_step :: proc(cc: ^H2_Client_Conn) -> bool {
 	if !h2_client_flush(cc) {
 		return false
@@ -355,7 +355,7 @@ h2_client_read_body :: proc "c" (_: rawptr, _: i32, buf: [^]u8, length: c.size_t
 	return n
 }
 
-@(private = "file")
+@(private)
 h2_client_submit :: proc(cc: ^H2_Client_Conn, method, path: string, extra_headers: [][2]string = nil, body_src: ^H2_Body_Source = nil) -> (i32, ^H2_Answer) {
 	nva: [dynamic]H2_Name_Value
 	nva.allocator = context.temp_allocator
