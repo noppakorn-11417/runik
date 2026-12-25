@@ -69,6 +69,7 @@ orders_remove :: proc(caps: ^Orders_Remove_Caps, input: Orders_Remove_Request) {
 
 visits_begin :: proc(caps: ^Visits_Begin_Caps, input: Visits_Begin_Request) -> (visitor: Visitor, err: Visits_Begin_Error) {
 	customer := runik.read(&caps.customers, input.customer, Not_Found{"no such customer"}) or_return
+	runik.fits(&caps.passwords, customer.password.? or_else "", input.password, Wrong_Password{"wrong password"}) or_return
 	return Visitor{customer = customer.id, since = caps.now}, nil
 }
 
@@ -111,20 +112,28 @@ admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	return {}
 }
 
-customers_rename :: proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (customer: Customer, err: Customers_Rename_Error) {
-	customer = runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
+customers_rename :: proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (name: Customer_Name, err: Customers_Rename_Error) {
+	customer := runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
 	customer.name = input.name
 	runik.update(&caps.customers, customer)
-	return
+	return {customer.id, customer.name}, nil
 }
 
-everything_in_good_standing :: proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (customer: Customer, err: Everything_In_Good_Standing_Error) {
+customers_set_password :: proc(caps: ^Customers_Set_Password_Caps, input: Customers_Set_Password_Request) -> Customers_Set_Password_Error {
+	customer := runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
+	customer.password = runik.hash(&caps.passwords, input.password)
+	runik.update(&caps.customers, customer)
+	return nil
+}
+
+everything_in_good_standing :: proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (name: Customer_Name, err: Everything_In_Good_Standing_Error) {
 	for order in runik.find(&caps.orders, "state", Order_State.paying) {
 		if order.customer == input.customer {
 			return {}, Owes_Us{"pay first"}
 		}
 	}
-	return runik.read(&caps.customers, input.customer, Owes_Us{"no such customer"})
+	customer := runik.read(&caps.customers, input.customer, Owes_Us{"no such customer"}) or_return
+	return {customer.id, customer.name}, nil
 }
 
 everything_small_numbers :: proc(caps: ^Everything_Small_Numbers_Caps, input: Everything_Small_Numbers_Request) -> Everything_Small_Numbers_Error {

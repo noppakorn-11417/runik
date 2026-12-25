@@ -41,6 +41,8 @@ App :: struct {
 	busy:        bool,
 	waiting:     [dynamic]^Turn,
 	record:      ^os.File, // every request is written here in the form of a story. nil keeps no record
+	hasher:      Hasher, // works out the hashes of passwords, see password.odin
+	opened:      time.Tick, // where the counters of limit.odin begin
 	quiet:       bool, // serve writes no line for each request
 	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
 }
@@ -104,15 +106,18 @@ Turn :: struct {
 	phase:    enum u8 {
 		Begins,
 		Asks,
+		Lets_Go, // before it waits for the hash of a password
 		Ends,
 	},
 	asked:    int, // questions in this run of the handler
 	heard:    [dynamic]^Ask, // every answer so far, in the order of the questions
+	hashed:   [dynamic]^Hashed, // what it knows of passwords by now. It keeps this when it starts from nothing
 	work:     int, // of all its runs in the sandbox since the turn began, see WORK_LIMIT
 	stop:     enum u8 {
 		No,
 		Waits, // for an answer, which starts the handler again
 		Again, // the whole turn starts from nothing
+		Hashes, // and so it does when somebody has worked out a hash
 		Over, // it has its outcome, whatever the handler does now
 	},
 	frames:   uintptr, // an address just above the stack frames of a handler in this program
@@ -121,6 +126,7 @@ Turn :: struct {
 	has_step: bool,
 	until:    time.Tick, // of the time that it lets pass, on the clock that never goes back
 	waited:   bool, // that time has passed, for a handler that blocks
+	waits:    int, // how many it has waited for so far. When it starts from nothing it does not wait for those again
 	anew:     bool, // such a handler starts from nothing, in `play`, where the thread may wait
 	is_over:  bool,
 }
@@ -182,7 +188,7 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 // read_contract is what open does before the database.
 @(private)
 read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (problem: string) {
-	app.memory = context.allocator
+	app.memory, app.opened = context.allocator, tick_now()
 	app.routes.allocator = context.allocator
 	app.tables.allocator = context.allocator
 	app.data.allocator = context.allocator
@@ -239,6 +245,7 @@ close :: proc(app: ^App) {
 		delete(r.before)
 		delete(r.after)
 		delete(r.gifts)
+		delete(r.limit.counters)
 		for part in r.when_old {
 			delete(part.feeds)
 		}
@@ -250,6 +257,7 @@ close :: proc(app: ^App) {
 	}
 	delete(app.routes)
 	close_keys(app)
+	close_hasher(&app.hasher)
 	delete(app.token.kind)
 	for _, query in app.queries {
 		free(query)
@@ -477,6 +485,8 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 		case .Over:
 			ended(t)
 		}
+	case .Lets_Go:
+		wait_for_hash(t)
 	case .Ends:
 		switch step {
 		case .Done:
@@ -508,6 +518,8 @@ run_handler :: proc(t: ^Turn) {
 	case .Waits:
 	case .Again:
 		again(t)
+	case .Hashes:
+		let_go(t)
 	case .No, .Over:
 		ended(t)
 	}
@@ -523,15 +535,9 @@ forget_run :: proc(t: ^Turn) {
 	t.chance = nil
 }
 
-// again starts a turn from nothing. Its adapter has let go of what it held for it.
+// again starts a turn from nothing, because others were in the way.
 @(private)
 again :: proc(t: ^Turn) {
-	clear(&t.heard)
-	for &answer in t.given {
-		answer = nil // the rows it came from may be others now
-	}
-	t.renewed = nil
-	t.work = 0 // it is not at fault that others were in the way
 	t.tries += 1
 	if t.tries > MOST_TRIES {
 		// Its adapter has nothing open for it, but hears that it gives up: it may keep a place for it among
@@ -541,6 +547,18 @@ again :: proc(t: ^Turn) {
 		take_step(t, t.app.adapter.finish(t, false))
 		return
 	}
+	from_nothing(t)
+}
+
+// from_nothing starts a turn over. Its adapter has let go of what it held for it.
+@(private)
+from_nothing :: proc(t: ^Turn) {
+	clear(&t.heard)
+	for &answer in t.given {
+		answer = nil // the rows it came from may be others now
+	}
+	t.renewed = nil
+	t.work = 0 // it is not at fault for that
 	if in_program(t) {
 		t.anew = true
 		return
@@ -557,6 +575,17 @@ runs_now :: proc(t: ^Turn) -> ^Route {
 @(private)
 stores :: proc(t: ^Turn) -> bool {
 	return t.route.stores || t.is_old && t.app.token.look_up.stores
+}
+
+// hashes says whether anybody in a turn of this operation may ask about passwords.
+@(private)
+hashes :: proc(r: ^Route) -> bool {
+	for part in r.when_old {
+		if part.route.hashes {
+			return true
+		}
+	}
+	return false
 }
 
 // caller_of is who sends the request, as a handler gets to know it.
@@ -799,7 +828,7 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 	return answer, true
 }
 
-@(private = "file")
+@(private)
 SOMETHING_ELSE :: "it asked something else when it started again. A handler has to do the same every time"
 
 // A handler may let this much time pass at once, and no more.
@@ -827,9 +856,11 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 		}
 		return true
 	}
-	has_asked := false // the database. A row of data comes from no database
+	has_asked := false // the database. A row of data comes from no database, and neither does the hash of a password
+	waits := 0
 	for heard in t.heard {
-		has_asked ||= heard.verb != .Wait && (heard.table == nil || !heard.table.is_data)
+		waits += int(heard.verb == .Wait)
+		has_asked ||= heard.verb <= .Query && (heard.table == nil || !heard.table.is_data)
 	}
 	switch {
 	case duration < 0 || duration > MOST_WAIT:
@@ -844,9 +875,10 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 		return false
 	}
 	append(&t.heard, new_clone(q, t.memory))
-	if duration == 0 || t.app.tries {
+	if duration == 0 || t.app.tries || waits < t.waits {
 		return true
 	}
+	t.waits += 1
 	t.until = time.tick_add(tick_now(), time.Duration(duration) * time.Microsecond)
 	t.waited = false
 	wake_up_later(t)
@@ -902,6 +934,8 @@ same_question :: proc(before, now: Ask) -> bool {
 		return same(before.value, now.value, now.row)
 	case .Find:
 		return now.field == EVERY_ROW || same(before.value, now.value, fields_of(now.table).types[now.field])
+	case .Hash, .Fits:
+		return same_hashed((^Hashed)(before.value), (^Hashed)(now.value))
 	}
 	return true
 }
@@ -990,7 +1024,7 @@ caps_of :: proc(t: ^Turn) -> rawptr {
 	for grant in r.grants {
 		at := uintptr(caps) + grant.at
 		switch {
-		case grant.is_sql || grant.waits:
+		case grant.is_sql || grant.waits || grant.hashes:
 			(^^Turn)(at)^ = t
 		case grant.table == nil:
 			(^Time)(at)^ = t.now

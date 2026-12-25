@@ -15,9 +15,10 @@ Role :: enum {
 }
 
 User :: struct {
-	id:    User_Id,
-	email: string,
-	role:  Role,
+	id:       User_Id,
+	email:    string,
+	password: runik.Password,
+	role:     Role,
 }
 
 // Somebody has logged in, and has not logged out again.
@@ -55,6 +56,8 @@ Session :: struct {
 	role:  Role,
 }
 
+// Nobody has this address, or it has another password. The answer does not say which.
+Wrong_Password :: distinct runik.Failure(401)
 // The login of the caller is over: they have logged out, or are no user any more.
 Logged_Out :: distinct runik.Failure(401)
 // The caller is no member of this team, and hears nothing of its notes.
@@ -104,6 +107,23 @@ Teams_Audit_Caps :: struct {
 Teams_Audit_Request :: struct {
 	note: Note `from:"answer"`,
 }
+
+// POST /session
+// Logs somebody in, and answers with their token.
+// The client gets a token with the Session in it.
+Sessions_Start :: #type proc(caps: ^Sessions_Start_Caps, input: Sessions_Start_Request) -> (Session, Sessions_Start_Error)
+Sessions_Start_Caps :: struct {
+	now:       runik.Time,
+	users:     runik.Cap(User, User_Id, {.Read}, Sessions_Start_Error),
+	logins:    runik.Cap(Login, Login_Id, {.Create}, Sessions_Start_Error),
+	sql:       runik.Sql({.Read, .Create}, Sessions_Start_Error),
+	passwords: runik.Passwords(Sessions_Start_Error),
+}
+Sessions_Start_Request :: struct {
+	email:    string,
+	password: string,
+}
+Sessions_Start_Error :: union {Wrong_Password}
 
 // DELETE /session
 // Logs the caller out.
@@ -159,6 +179,7 @@ contract :: proc(app: ^runik.App) {
 	runik.step(app, "step sessionOf", Teams_Session_Of, teams_session_of, every = "5m")
 	runik.step(app, "step member", Teams_Member, teams_member)
 	runik.step(app, "step audit", Teams_Audit, teams_audit)
+	runik.route(app, "POST /session", Sessions_Start, sessions_start, gives = .Bearer, at_most = {10, "1m", "email"})
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Bearer})
 	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Bearer}, before = {"member"})
 	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Bearer}, before = {"member"}, after = {"audit"})

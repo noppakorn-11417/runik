@@ -1,0 +1,16 @@
+Whoever writes the same address in capitals may try ten passwords more.
+
+expect: test FAILED
+shows: the_eleventh_in_a_minute_is_too_many()]
+
+--- a/runik/limit.odin
++++ b/runik/limit.odin
+@@ -88,7 +88,7 @@
+ 			n := min(len(rest), len(small))
+ 			for i in 0 ..< n {
+ 				c := rest[i]
+-				small[i] = c + 'a' - 'A' if c >= 'A' && c <= 'Z' else c
++				small[i] = c
+ 			}
+ 			siphash.update(&ctx, small[:n])
+ 			rest = rest[n:]

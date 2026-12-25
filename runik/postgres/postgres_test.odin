@@ -79,6 +79,23 @@ many_at_once :: proc(t: ^testing.T) {
 	suite.many_at_once(t, url)
 }
 
+@(test)
+passwords_can_be_read_in_a_story :: proc(t: ^testing.T) {
+	if address := test_database(); address != "" {
+		suite.passwords(t, address)
+	}
+}
+
+@(test)
+many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "logins", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	suite.many_logins(t, url, 20)
+}
+
 @(private = "file")
 test_database :: proc() -> string {
 	return os.get_env("RUNIK_TEST_DATABASE", context.temp_allocator)

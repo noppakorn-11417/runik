@@ -51,6 +51,16 @@ add_line :: proc(t: ^Turn, level: runtime.Logger_Level, text, file: string, line
 	return true
 }
 
+// add_warning keeps a line of the framework itself next to those of the handler: "warn runik: the text".
+@(private)
+add_warning :: proc(t: ^Turn, text: string) {
+	b := &t.logged
+	if b.buf.allocator.procedure == nil {
+		b.buf.allocator = t.memory
+	}
+	fmt.sbprintfln(b, "warn runik: %s", text)
+}
+
 @(private = "file")
 level_word :: proc(level: runtime.Logger_Level) -> string {
 	switch level {

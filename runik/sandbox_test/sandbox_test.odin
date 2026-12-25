@@ -216,6 +216,38 @@ an_old_token_is_looked_up_in_the_sandbox :: proc(t: ^testing.T) {
 	}
 }
 
+// A turn that needs the hash of a password lets go of everything, and starts from nothing when that is there. It gets the
+// same hash in all of its starts, also when it loses against others later.
+@(test)
+a_turn_waits_for_a_hash_with_empty_hands :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for module in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+		defer runtime.arena_destroy(&memory)
+		context.allocator = runtime.arena_allocator(&memory)
+		keep :: proc(app: ^runik.App, guess: string, hashes := 0) -> runik.Outcome {
+			out, _ := runik.call(app, "POST", "/passwords", fmt.aprintf(`{{"text":"eggs","guess":%q,"hashes":%d}}`, guess, hashes))
+			return out
+		}
+		out := keep(&app, "eggs")
+		testing.expectf(t, strings.has_prefix(out.response, `{"id":1,"name":"$argon2id$v=19$m=19456,t=2,p=1$`) && strings.contains(out.response, `"of 0"`), "%d %s %s", out.status, out.response, out.fault)
+		out = keep(&app, "egg")
+		testing.expect_value(t, out.response, `{"error":"refused","message":"wrong password"}`)
+		testing.expect_value(t, (^Kept)(app.held).begun, 0)
+
+		// Two hashes of one text have two salts. A turn that loses starts from nothing, and works out none of them again.
+		(^Kept)(app.held).loses = 2
+		out = keep(&app, "eggs", 7)
+		testing.expectf(t, strings.contains(out.response, `"of 3"`) && strings.count(out.log, "another") == 7, "%d %s %s %s", out.status, out.response, out.fault, out.log)
+		out = keep(&app, "eggs", 8)
+		testing.expectf(t, out.status == 500 && strings.has_suffix(out.fault, "keep_password: it asks about passwords more than 10 times"), "%d %s", out.status, out.fault)
+		testing.expect_value(t, (^Kept)(app.held).begun, 0)
+	}
+}
+
 // A step can change what it was given of any JSON, as deep as it goes, and the client gets what the handler has returned.
 @(test)
 a_step_changes_no_answer :: proc(t: ^testing.T) {
@@ -595,6 +627,8 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $ask_for (i64.const 13) (i64.const 0) (i64.const 0))`, "list: it waits, and its operation has no @waits"},
 		// Everybody may call it, so it does not get to know who does.
 		{`(call $ask_for (i64.const 14) (i64.const 0) (i64.const 0))`, "list: it asks who is calling, and its caps have no caller"},
+		{`(call $ask_for (i64.const 16) (i64.const 0) (i64.const 0))`, "list: it asks about a password, and its operation has no @hashes"},
+		{`(call $ask_for (i64.const 17) (i64.const 0) (i64.const 0))`, "list: it asks about a password, and its operation has no @hashes"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.

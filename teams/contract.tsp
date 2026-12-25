@@ -10,6 +10,9 @@ using Runik;
 @useAuth(Bearer<Session>)
 namespace Teams;
 
+/** Nobody has this address, or it has another password. The answer does not say which. */
+model WrongPassword is Failure<401, "wrong_password">;
+
 /** The login of the caller is over: they have logged out, or are no user any more. */
 model LoggedOut is Failure<401, "logged_out">;
 
@@ -25,6 +28,7 @@ enum Role {
 model User {
   id: Id;
   @unique email: string;
+  password: Password;
   role: Role;
 }
 
@@ -86,6 +90,15 @@ op audit(@answer note: Note): void;
 
 @route("/session")
 interface Sessions {
+  /** Logs somebody in, and answers with their token. */
+  @useAuth(NoAuth)
+  @atMost(10, "1m", "email")
+  @hashes
+  @post
+  @reads(User)
+  @creates(Login)
+  start(email: string, password: string): Bearer<Session> | WrongPassword;
+
   /** Logs the caller out. */
   @delete
   @deletes(Login)

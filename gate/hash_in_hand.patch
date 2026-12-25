@@ -1,0 +1,26 @@
+A turn works out the hash of a password while it holds its transaction, so everybody who writes waits for each login.
+
+expect: test FAILED
+shows: a_long_line_for_hashes_is_said_at_once()] 12 0
+
+--- a/runik/password.odin
++++ b/runik/password.odin
+@@ -124,12 +124,12 @@
+ 		answer = new(Hashed, t.memory)
+ 		answer.verb, answer.hash, answer.text = verb, strings.clone(hash, t.memory), strings.clone(text, t.memory)
+ 		append(&t.hashed, answer)
+-		if !t.app.tries {
+-			t.stop = .Hashes // this run ends here, see let_go
+-			return nil, false
+-		}
+-		answer.made = strings.concatenate({PLAIN, text}, t.memory)
+-		answer.is_right = hash == answer.made
++		if t.app.tries {
++			answer.made = strings.concatenate({PLAIN, text}, t.memory)
++			answer.is_right = hash == answer.made
++		} else {
++			work_out(answer, runtime.heap_allocator())
++		}
+ 	}
+ 	if answer.is_strange {
+ 		add_warning(t, "the hash of a password in the database is none that this app can read, so no password fits it")

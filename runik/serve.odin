@@ -213,6 +213,13 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		refused(app, ctx, out, now, id, method, route, since)
 		return
 	}
+	if route.limit.times > 0 {
+		if seconds, is_over := one_too_many(&route.limit, input, time.tick_diff(app.opened, since)); is_over {
+			http.set_header(ctx, .Retry_After, fmt.tprint(seconds))
+			refused(app, ctx, refuse(429, "too_many", "too many requests like this one, try again later"), now, id, method, route, since)
+			return
+		}
+	}
 	turn := Turn {
 		app    = app,
 		route  = route,
@@ -234,7 +241,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			send(ctx, t.out, t.id) // after this the turn may be gone
 		},
 	}
-	if app.sandbox.ready != nil || !(route.waits || stores(&turn) && app.adapter != nil) {
+	if app.sandbox.ready != nil || !(route.waits || hashes(route) || stores(&turn) && app.adapter != nil) {
 		start(http.context_add(ctx, turn))
 		return
 	}

@@ -40,6 +40,10 @@ Json_Member :: struct {
 // numbers is []u8, and this is not one.
 Bytes :: distinct []byte
 
+// Password is the hash of a password, for a field of a table. `hash` makes one, and `fits` says whether a text is the
+// password it was made of. Nobody can read that out of it.
+Password :: distinct string
+
 // read copies one row into the memory of the turn. It takes the failure for a row that is not there, and
 // `or_return` answers with it. Without one, the second result says whether the row is there.
 read :: proc {
@@ -84,6 +88,24 @@ drop :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), id: Key) where (.Delete in
 // question to the database, and for at most a minute. A story does not wait at all.
 wait :: proc(w: ^Wait, duration: Time) {
 	ask_to_wait(w, duration)
+}
+
+// hash makes the hash of a password, for the row of a new user or for a new password. That takes about 10 ms. Nobody
+// waits on a thread meanwhile, and the turn holds nothing of the database: it starts again from nothing after it.
+@(require_results)
+hash :: proc(passwords: ^Passwords($Error), text: string) -> Password {
+	made, _ := ask_of_password(passwords, .Hash, "", text)
+	return made
+}
+
+// fits answers with the failure when a text is not the password that a hash was made of. An empty hash fits nothing, and
+// to say so takes as long. So when nobody has the address of a login, look all the same: then no client learns which
+// addresses are there.
+@(require_results)
+fits :: proc(passwords: ^Passwords($Error), hash: Password, text: string, otherwise: Error) -> Error {
+	assert(otherwise != nil, "it looks at a password, and gives no failure for the wrong one")
+	_, is_right := ask_of_password(passwords, .Fits, hash, text)
+	return nil if is_right else otherwise
 }
 
 // query runs the SQL of a file in the folder queries, with these values for its parameters: `$1` is the first.

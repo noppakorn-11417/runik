@@ -9,6 +9,12 @@ namespace Runik;
 /** The id of a row. The framework hands them out, counting from 1 for each table. */
 scalar Id extends int64;
 
+/**
+ * The hash of a password, for a field of a table. No operation takes one or answers with one. A handler makes it with
+ * `runik.hash`, and `runik.fits` says whether a text is the password.
+ */
+scalar Password extends string;
+
 // One way an operation can fail. Give it a name of its own, and the same name in lower case as the code:
 //
 //   model NotFound is Failure<404, "not_found">;
@@ -106,6 +112,16 @@ extern dec after(target: Operation | Interface | Namespace, ...steps: Operation[
 
 /** On a parameter of a step that runs after the handler: it is what the operation answers. */
 extern dec answer(target: ModelProperty);
+
+/** The handler may make and check the hash of a password: `runik.hash` and `runik.fits`. */
+extern dec hashes(target: Operation);
+
+/**
+ * At most so many requests in this time with the same value in this field of the input: `@atMost(10, "1m", "email")`.
+ * One more is answered with a 429, which says when to come back. Texts that differ only in the case of a to z count as
+ * one, and each server counts for itself.
+ */
+extern dec atMost(target: Operation, times: valueof int32, window: valueof string, field: valueof string);
 
 /** Whose row this is. Not supported yet. */
 extern dec owner(target: ModelProperty);

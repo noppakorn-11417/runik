@@ -189,6 +189,11 @@ add_route :: proc(app: ^App, route: Route) {
 			append(&r.grants, Grant{at = fields.offsets[i], is_sql = true})
 			continue
 		}
+		if is_struct && cap.field_count == 2 && cap.names[1] == "_hashes" {
+			append(&r.grants, Grant{at = fields.offsets[i], hashes = true})
+			r.hashes = true
+			continue
+		}
 		if !is_struct || cap.field_count != 4 || cap.names[3] != "_allowed" {
 			complain(app, r.loc, "%s: nobody knows what to put in %v.%s", r.pattern, r.caps, fields.names[i])
 			continue
@@ -251,6 +256,7 @@ add_route :: proc(app: ^App, route: Route) {
 	}
 	if app.problem == "" {
 		note_parts(&r)
+		add_limit(app, &r)
 	}
 	if r.is_step {
 		return
@@ -418,6 +424,9 @@ collide :: proc(a, b: Route) -> bool {
 not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: string) {
 	if type.id == Json {
 		return "runik.Json cannot be in a table or go to SQL yet" if is_stored else ""
+	}
+	if type.id == Password {
+		return "" if is_stored else "the hash of a password stays in its table"
 	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:

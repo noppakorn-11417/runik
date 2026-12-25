@@ -82,6 +82,15 @@ ask_to_wait :: proc(w: ^Wait, duration: Time) {
 	let_time_pass(w._turn, duration)
 }
 
+// ask_of_password is how runik.hash and runik.fits reach the turn of a handler in this program.
+@(private)
+ask_of_password :: proc(passwords: ^Passwords($Error), verb: Verb, hash: Password, text: string) -> (made: Password, is_right: bool) {
+	if answer, goes_on := ask_of_hash(passwords._turn, verb, string(hash), text); goes_on {
+		return Password(answer.made), answer.is_right
+	}
+	return
+}
+
 // ask_sql is how query, query_one and execute reach the adapter from a handler in this program. The values
 // are copied, because the question may have to wait for its answer.
 @(private)

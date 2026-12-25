@@ -1,5 +1,5 @@
 # Ann is in team 7, and Bob in 7 and 8.
-2026-12-25T09:00:00Z	-	-	-	-	-	[["put","users",{"id":1,"email":"ann@example.com","role":"member"}],["put","users",{"id":2,"email":"bob@example.com","role":"admin"}],["put","logins",{"id":1001,"user":1,"made":"2026-12-25T08:00:00Z"}],["put","logins",{"id":1002,"user":2,"made":"2026-12-25T08:30:00Z"}],["put","members",{"id":2001,"user":1,"team":7}],["put","members",{"id":2002,"user":2,"team":7}],["put","members",{"id":2003,"user":2,"team":8}]]
+2026-12-25T09:00:00Z	-	-	-	-	-	[["put","users",{"id":1,"email":"ann@example.com","password":"plain:eggs","role":"member"}],["put","users",{"id":2,"email":"bob@example.com","password":"plain:milk","role":"admin"}],["put","logins",{"id":1001,"user":1,"made":"2026-12-25T08:00:00Z"}],["put","logins",{"id":1002,"user":2,"made":"2026-12-25T08:30:00Z"}],["put","members",{"id":2001,"user":1,"team":7}],["put","members",{"id":2002,"user":2,"team":7}],["put","members",{"id":2003,"user":2,"team":8}]]
 2026-12-25T09:00:01Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":7}	200	[]	-
 2026-12-25T09:00:02Z	{"login":1001,"user":1,"role":"member"}	POST /teams/:team/notes	{"team":7,"title":"eggs"}	200	{"id":3001,"team":7,"title":"eggs"}	[["put","notes",{"id":3001,"team":7,"title":"eggs"}],["put","audits",{"id":4001,"user":1,"at":"2026-12-25T09:00:02Z","operation":"POST /teams/:team/notes","note":3001}]]
 2026-12-25T09:00:03Z	{"login":1002,"user":2,"role":"admin"}	POST /teams/:team/notes	{"team":8,"title":"milk"}	200	{"id":3002,"team":8,"title":"milk"}	[["put","notes",{"id":3002,"team":8,"title":"milk"}],["put","audits",{"id":4002,"user":2,"at":"2026-12-25T09:00:03Z","operation":"POST /teams/:team/notes","note":3002}]]
@@ -21,3 +21,7 @@
 2026-12-25T09:00:14Z	-	step sessionOf	{"login":1001}	401	{"error":"logged_out","message":"log in again"}	-
 2026-12-25T09:00:15Z	-	-	-	-	-	[["put","logins",{"id":1003,"user":3,"made":"2026-12-25T09:00:15Z"}]]
 2026-12-25T09:00:16Z	-	step sessionOf	{"login":1003}	401	{"error":"logged_out","message":"this user is gone"}	-
+# To log in takes the address and its password, and the answer to anything else does not say which of the two is wrong.
+2026-12-25T09:00:17Z	-	POST /session	{"email":"bob@example.com","password":"milk"}	200	{"login":1004,"user":2,"role":"admin"}	[["put","logins",{"id":1004,"user":2,"made":"2026-12-25T09:00:17Z"}]]
+2026-12-25T09:00:18Z	-	POST /session	{"email":"bob@example.com","password":"eggs"}	401	{"error":"wrong_password","message":"wrong address or password"}	-
+2026-12-25T09:00:19Z	-	POST /session	{"email":"eve@example.com","password":""}	401	{"error":"wrong_password","message":"wrong address or password"}	-

@@ -49,6 +49,14 @@ Wait :: struct {
 	_turn: ^Turn,
 }
 
+// Passwords is how an operation with @hashes makes and checks the hash of a password. Without it, runik.hash and
+// runik.fits do not compile.
+Passwords :: struct($Error: typeid) {
+	_turn:   ^Turn,
+	// This holds no data. It is how the framework knows this one.
+	_hashes: [0]byte,
+}
+
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
@@ -100,16 +108,24 @@ unique_or_fault :: proc(app: ^App, $Row: typeid, $field: string, loc := #caller_
 	add_index(app, Row, {field}, true, nil, 0, loc)
 }
 
+// At_Most is how often somebody may ask an operation: so many times in this time, as in "1m", with the same value in this
+// field of the input. One more gets a 429, see limit.odin.
+At_Most :: struct {
+	times:  int,
+	window: string,
+	field:  string,
+}
+
 // route ties an operation to its handler. H is the type of the operation, so a handler that does not fit
 // its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
 // `page` is the file of the HTML that its answer goes into. `takes` is where the token of the caller comes from: only an
 // operation whose caps have a `caller` needs one, and everybody may call the others. With `gives` the client gets what
 // the handler returns as a token. `before` and `after` are the steps around the handler, by their names in the contract
 // and in the order in which they run.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, before: []string = nil, after: []string = nil, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
-	r.file, r.takes, r.gives = page, takes, gives
+	r.file, r.takes, r.gives, r.at_most = page, takes, gives, at_most
 	for step in before {
 		append(&r.before, step)
 	}
@@ -268,6 +284,8 @@ Route :: struct {
 	caller_at: uintptr, // where that is in the caps
 	takes:    Carriers, // where the token of the caller may be
 	gives:    Carrier, // how its answer goes out when that is a token
+	at_most:  At_Most, // how often somebody may ask it, empty when nobody counts
+	limit:    Limit, // that, and what was counted
 	input:    typeid, // nil when the operation takes nothing
 	data:     typeid, // nil when it answers without a body
 	file:     string, // of the page that its answer goes into, "" when it answers with JSON
@@ -280,6 +298,7 @@ Route :: struct {
 	stores:   bool, // it has a table, so it needs the database
 	sql:      Rights, // of its SQL, empty when it has none
 	waits:    bool, // its handler may let time pass
+	hashes:   bool, // it may make and check the hash of a password
 	strained: bool, // somebody was told that it comes close to a limit
 	deep:     bool, // its handler needed more stack than a turn starts with, see SMALL_STACK
 	parts:    []string, // of the path, between its slashes. The first is empty
@@ -343,6 +362,7 @@ Grant :: struct {
 	rights: Rights,
 	is_sql: bool,
 	waits:  bool,
+	hashes: bool,
 }
 
 @(private)
