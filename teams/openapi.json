@@ -1,0 +1,282 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Teams",
+    "description": "Notes that belong to a team. Only its members read and write them.",
+    "version": "0.0.0"
+  },
+  "tags": [],
+  "paths": {
+    "/session": {
+      "delete": {
+        "operationId": "Sessions_end",
+        "description": "Logs the caller out.",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful. "
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unauthenticated"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/teams/{team}/notes": {
+      "get": {
+        "operationId": "TeamNotes_list",
+        "description": "The newest notes of a team.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Note"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unauthenticated"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoMember"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "TeamNotes_create",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unauthenticated"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoMember"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "Bearer": []
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Runik.Id": {
+        "type": "integer",
+        "format": "int64",
+        "description": "The id of a row. The framework hands them out, counting from 1 for each table."
+      },
+      "Note": {
+        "type": "object",
+        "required": [
+          "id",
+          "team",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Runik.Id"
+          },
+          "team": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "NoMember": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "no_member"
+            ],
+            "description": "What went wrong, for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for people."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "The caller is no member of this team, and hears nothing of its notes."
+      },
+      "Unauthenticated": {
+        "type": "object",
+        "description": "There is no login, or it is over.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "unauthenticated"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Invalid": {
+        "type": "object",
+        "description": "The request does not fit the contract.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "Bearer": {
+        "type": "http",
+        "scheme": "Bearer",
+        "description": "The token of the caller comes in the header Authorization. As an answer it is a new token, as a text."
+      }
+    }
+  }
+}

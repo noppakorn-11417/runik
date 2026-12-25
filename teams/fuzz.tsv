@@ -1,0 +1,4 @@
+# What ./fuzz starts from: these rows, and the caller of the last line, who sends all of its requests. The numbers
+# that it makes up are often 0 and 1, so the caller is a member there.
+2026-12-25T09:00:00Z	-	-	-	-	-	[["put","users",{"id":1,"email":"ann@example.com","role":"member"}],["put","users",{"id":2,"email":"bob@example.com","role":"admin"}],["put","logins",{"id":1001,"user":1,"made":"2026-12-25T08:00:00Z"}],["put","logins",{"id":1002,"user":2,"made":"2026-12-25T08:30:00Z"}],["put","members",{"id":2001,"user":1,"team":7}],["put","members",{"id":2002,"user":2,"team":7}],["put","members",{"id":2003,"user":2,"team":8}],["put","members",{"id":2004,"user":1,"team":0}],["put","members",{"id":2005,"user":1,"team":1}]]
+2026-12-25T09:00:01Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":7}	200	[]	-

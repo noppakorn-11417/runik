@@ -1,0 +1,16 @@
+A token is good for ever, whatever stands in it about its end.
+
+expect: test FAILED
+shows: every_stranger_hears_the_same
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -367,7 +367,7 @@
+ 	fits: bool
+ 	claims, fits = read_claims(text, type_info_of(app.token.type))
+ 	switch {
+-	case claims.ends <= now:
++	case claims.ends <= 0:
+ 		return {}, .Over
+ 	case !fits:
+ 		return {}, .Old_Model

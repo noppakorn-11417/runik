@@ -8,6 +8,7 @@ using Runik;
 /** A shop with one of everything. */
 @service(#{ title: "Everything" })
 @database("postgres")
+@useAuth(NoAuth)
 namespace Everything;
 
 /** Where an order is. */
@@ -55,6 +56,16 @@ model Customer {
   id: Id;
   @unique(NameTaken) name: string;
   @unique code?: string;
+}
+
+/** What the shop knows of whoever asks. */
+@token("12h")
+model Visitor {
+  customer: Customer.id;
+  state: OrderState;
+  postCode: PostCode;
+  since: utcDateTime;
+  nick?: string;
 }
 
 model Numbers {
@@ -158,6 +169,23 @@ interface Customers {
   @reads(Customer)
   @updates(Customer)
   rename(@path id: Customer.id, @minLength(1) name: string): Customer | NotFound | NameTaken;
+}
+
+@route("/visit")
+@useAuth(Bearer<Visitor>)
+interface Visits {
+  /** Everybody may begin one. */
+  @useAuth(NoAuth)
+  @post
+  @reads(Customer)
+  begin(customer: Customer.id): Bearer<Visitor> | NotFound;
+
+  @get
+  read(): Visitor;
+
+  /** A new token for the same visitor. */
+  @put
+  renew(nick?: string): Bearer<Visitor>;
 }
 
 /** Works on nothing but its input. */

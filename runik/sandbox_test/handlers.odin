@@ -104,7 +104,37 @@ Reorder_Request :: struct {
 	document: runik.Json,
 }
 
+// Visitor is who calls GET /me, with everything in it that a token can hold.
+Visitor :: struct {
+	thing: runik.Id,
+	name:  string,
+	way:   Way,
+	since: runik.Time,
+	ratio: f64,
+	known: bool,
+	nick:  Maybe(string),
+}
+
+Say_Who :: #type proc(caps: ^Say_Who_Caps) -> []Visitor
+Say_Who_Caps :: struct {
+	caller: Visitor,
+	now:    runik.Time,
+	things: runik.Cap(Thing, runik.Id, {.Read}, runik.No_Failure),
+}
+
+// say_who asks for rows first, so that it starts again with its caller.
+say_who :: proc(caps: ^Say_Who_Caps) -> []Visitor {
+	before := caps.caller
+	for thing in runik.find(&caps.things) {
+		before.name = fmt.aprintf("%s %s", before.name, thing.name)
+	}
+	visitors := make([]Visitor, 2)
+	visitors[0], visitors[1] = before, caps.caller
+	return visitors
+}
+
 contract :: proc(app: ^runik.App) {
+	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
 	runik.route(app, "GET /things", List, list)
 	runik.route(app, "POST /wrong", Go_Wrong, go_wrong)
@@ -113,6 +143,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /throw", Throw, throw)
 	runik.route(app, "POST /pause", Pause, pause)
 	runik.route(app, "POST /json", Reorder, reorder)
+	runik.route(app, "GET /me", Say_Who, say_who, takes = {.Bearer})
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

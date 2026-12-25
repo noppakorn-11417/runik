@@ -22,6 +22,8 @@ export const $lib = createTypeSpecLibrary({
     uniques: { description: "property to the failure when its value is taken" },
     pages: { description: "operation to the file of the page that its answer goes into" },
     waits: { description: "operations that may let time pass" },
+    tokens: { description: "model to how long a token with it lives" },
+    holds: { description: "way that a token travels to the model that is in it" },
   },
   emitter: {
     options: {
@@ -56,6 +58,8 @@ export const $decorators = {
     unique: (context, property, failure) => context.program.stateMap($lib.stateKeys.uniques).set(property, failure ?? null),
     page: (context, operation, file) => context.program.stateMap($lib.stateKeys.pages).set(operation, file),
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
+    token: (context, model, life) => context.program.stateMap($lib.stateKeys.tokens).set(model, life),
+    holds: (context, model, caller) => context.program.stateMap($lib.stateKeys.holds).set(model, caller),
     // Known, so that a contract can be written ahead of the framework. The emitter refuses them.
     owner: () => {},
     calls: () => {},
