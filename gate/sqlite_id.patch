@@ -1,6 +1,7 @@
 The adapter of SQLite lets a query write the id of a row through the other name that SQLite has for it.
 
 expect: test FAILED
+first: runik/sqlite
 shows: attack rowid is not stopped when it is read
 
 --- a/runik/sqlite/rights.odin

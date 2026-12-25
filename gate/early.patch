@@ -1,6 +1,7 @@
 The sandbox answers a wait at once. Natively it waits, and a story does not wait anyway.
 
 expect: test FAILED
+first: runik/sandbox_test
 shows: answered after
 
 --- a/runik/sandbox.odin

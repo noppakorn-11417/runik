@@ -1,6 +1,7 @@
 Outside of the sandbox a handler and its steps share what they were given, so one sees what another one has changed.
 
 expect: test FAILED
+first: runik/sandbox_test
 shows: steps_are_the_same_in_the_sandbox
 
 --- a/runik/turn.odin

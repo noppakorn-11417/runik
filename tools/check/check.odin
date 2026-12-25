@@ -409,6 +409,19 @@ test :: proc() -> Step {
 	// Linux has two ways to wait for the network. An app takes io_uring, and epoll where that is forbidden, as it is in
 	// a container with the usual settings. Of the two runs of each test, this one is on epoll.
 	PLAIN := []string{"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_NBIO_BACKEND=epoll" when ODIN_OS == .Linux else "-define:ODIN_NBIO_BACKEND=auto"}
+	EMITTER := []string{"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"}
+	// gate/run breaks something on purpose, and may know which tests have to notice. Those come before the others then.
+	switch first := os.get_env("RUNIK_TEST_FIRST", context.allocator); first {
+	case "":
+	case "emitter":
+		expect(&problems, EMITTER)
+	case "runik/sandbox_test":
+		if expect(&problems, module_of(first)) {
+			expect(&problems, odin({ODIN, "test", first, with_module(first)}, QUIET, STRICT, {"-out:build/first_test"}))
+		}
+	case:
+		expect(&problems, odin({ODIN, "test", first}, QUIET, STRICT, {"-out:build/first_test"}))
+	}
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
@@ -475,7 +488,7 @@ test :: proc() -> Step {
 		expect(&problems, odin({ODIN, "check", "notes", "-define:RUNIK_DEV=true"}, {target} if target != "" else nil, STRICT))
 	}
 	if has_node {
-		expect(&problems, {"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"})
+		expect(&problems, EMITTER)
 	}
 	if len(problems) > 0 {
 		os.remove(STAMP)

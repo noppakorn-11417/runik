@@ -1,6 +1,7 @@
 Nobody tells a turn that waits for a connection that it waited too long.
 
 expect: test FAILED
+first: runik/postgres
 shows: nobody tells those who wait that they waited too long
 
 --- a/runik/postgres/line.odin
