@@ -18,6 +18,7 @@ Far :: struct {
 
 // far_away starts a proxy for the server of `url`, and gives the address of the database through it.
 far_away :: proc(url: string, delay: time.Duration) -> (far: ^Far, far_url: string) {
+	context.allocator = heap() // its thread may end after the test, whose memory is free by then
 	host_at := strings.index_byte(url, '@') + 1
 	port_at := host_at + strings.index_byte(url[host_at:], ':') + 1
 	port_end := port_at + strings.index_byte(url[port_at:], '/')
