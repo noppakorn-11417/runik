@@ -261,7 +261,8 @@ fixed_pages :: proc(module: []byte) -> (fixed: [2]int) {
 		end := min(at + size, len(module))
 		switch id {
 		case 11: // data
-			for _ in 0 ..< number(module, &at) {
+			count := number(module, &at) // not in the loop: Odin asks for the bound again in every round
+			for _ in 0 ..< count {
 				if at >= end {
 					break
 				}
@@ -296,7 +297,8 @@ fixed_pages :: proc(module: []byte) -> (fixed: [2]int) {
 					part_size := number(module, &at)
 					part_end := at + part_size
 					if kind == 9 { // the names of data segments
-						for _ in 0 ..< number(module, &at) {
+						count := number(module, &at)
+						for _ in 0 ..< count {
 							index := number(module, &at)
 							name_size := number(module, &at)
 							if at + name_size <= part_end {

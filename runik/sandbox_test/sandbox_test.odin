@@ -10,6 +10,7 @@ import "core:hash"
 import "core:nbio"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -744,6 +745,19 @@ a_constant_stays :: proc(t: ^testing.T) {
 		out := ask(&app, .constants)
 		testing.expectf(t, out.status == 200 && strings.contains(out.response, `"name":"sun","tags":["mon","tue","wed"]`), "%d %s %s", out.status, out.fault, out.response)
 	}
+}
+
+// After a turn only what a handler could have changed is copied back: what lies behind the constants, and the rest of
+// their last page. That is little, as long as all constants of the module are found: .rodata, and .odinti with the types.
+@(test)
+constants_are_not_copied_after_a_turn :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	expect_open(t, &app)
+	defer runik.close(&app)
+	data, fixed := len(app.sandbox.data), app.sandbox.fixed
+	copied := data - (fixed[1] - fixed[0])
+	testing.expectf(t, copied < int(posix.sysconf(._PAGESIZE)) + 8 * 1024, "%d of the %d bytes of data are copied back after every turn", copied, data)
 }
 
 // The processor keeps the constants of a module read-only, so they are not copied after every turn. A module made
