@@ -194,6 +194,9 @@ add_route :: proc(app: ^App, route: Route) {
 			r.page, app.problem = page_named(app, r.file, type_info_of(r.data))
 		}
 	}
+	if app.problem == "" {
+		note_parts(&r)
+	}
 	for earlier in app.routes {
 		if collide(earlier, r) {
 			complain(app, r.loc, "%s matches the same requests as %s", r.pattern, earlier.pattern)
@@ -318,6 +321,30 @@ json_name :: proc(t: ^runtime.Type_Info_Struct, #any_int i: int) -> string {
 		}
 	}
 	return t.names[i]
+}
+
+// note_parts reads the path and the tags of the input once, so that no request does.
+@(private = "file")
+note_parts :: proc(r: ^Route) {
+	r.parts = strings.split(r.path, "/")
+	for part in r.parts {
+		r.shape = r.shape << 1 | u64(strings.has_prefix(part, ":"))
+	}
+	r.whole = -1
+	if r.input == nil {
+		return
+	}
+	type := type_info_of(r.input)
+	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+	r.fields = make([]Input_Field, fields.field_count)
+	for &field, i in r.fields {
+		field = {json_name(fields, i), reflect.struct_tag_get(reflect.Struct_Tag(fields.tags[i]), "from")}
+		if field.place == "body" && r.whole < 0 {
+			r.whole = i
+		}
+		r.asks ||= field.place == "query"
+	}
+	r.ruled = has_rule(type)
 }
 
 @(private)

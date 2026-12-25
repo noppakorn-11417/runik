@@ -22,7 +22,7 @@ bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: s
 	given := make([]bool, fields.field_count)
 	reader: Reader
 	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, input, given) {
-		return input, broken_rule({input, type.id})
+		return input, broken_rule({input, type.id}) if r.ruled else ""
 	}
 	return nil, reader.problem
 }
@@ -46,11 +46,13 @@ request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 
 @(private = "file")
 read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query, body: string) -> bool {
-	names, values := r.path, path
-	for name in strings.split_iterator(&names, "/") {
-		value, _ := strings.split_iterator(&values, "/")
-		if strings.has_prefix(name, ":") {
-			read_url_part(reader, fields, input, given, name[1:], value) or_return
+	if r.shape != 0 {
+		values := path
+		for name in r.parts {
+			value, _ := strings.split_iterator(&values, "/")
+			if strings.has_prefix(name, ":") {
+				read_url_part(reader, r, fields, input, given, name[1:], value) or_return
+			}
 		}
 	}
 
@@ -58,24 +60,24 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		if strings.trim_space(body) != "" {
 			return wrong(reader, "this route takes no body")
 		}
-		return read_query(reader, fields, input, given, query, is_marked = false)
+		return read_query(reader, r, fields, input, given, query, is_marked = false)
 	}
 
-	if query != "" && from(fields, "query") < 0 {
+	if query != "" && !r.asks {
 		return wrong(reader, "this route takes no query")
 	}
 	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
-	if whole := from(fields, "body"); whole >= 0 {
-		read_whole_body(reader, fields, input, given, whole, body) or_return
+	if r.whole >= 0 {
+		read_whole_body(reader, fields, input, given, r.whole, body) or_return
 	} else if strings.trim_space(body) != "" {
-		read_object(reader, fields, input, given, body) or_return
+		read_object(reader, r, fields, input, given, body) or_return
 	}
-	return read_query(reader, fields, input, given, query, is_marked = true)
+	return read_query(reader, r, fields, input, given, query, is_marked = true)
 }
 
 // read_object reads a body that is a JSON object with fields of the input.
 @(private = "file")
-read_object :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, body: string) -> bool {
+read_object :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, body: string) -> bool {
 	NO_OBJECT :: "the body is not a JSON object"
 	start_reading(reader, body)
 	if peek(reader) != '{' {
@@ -89,8 +91,8 @@ read_object :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: r
 		return false
 	}
 	for i in 0 ..< int(fields.field_count) {
-		if given[i] && !before[i] && place_of(fields, i) == "query" {
-			return wrong(reader, fmt.aprintf("%s: this comes in the query, not in the body", json_name(fields, i)))
+		if given[i] && !before[i] && r.fields[i].place == "query" {
+			return wrong(reader, fmt.aprintf("%s: this comes in the query, not in the body", r.fields[i].name))
 		}
 	}
 	return true
@@ -99,12 +101,12 @@ read_object :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: r
 // read_query reads the pairs of the query. Where the method has a body, only a field marked for the query
 // takes one.
 @(private = "file")
-read_query :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, query: string, is_marked: bool) -> bool {
+read_query :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, query: string, is_marked: bool) -> bool {
 	pairs, _ := strings.replace_all(query, "+", " ")
 	for pair in strings.split_iterator(&pairs, "&") {
 		if pair != "" {
 			name, _, value := strings.partition(pair, "=")
-			read_url_part(reader, fields, input, given, name, value, "query" if is_marked else "") or_return
+			read_url_part(reader, r, fields, input, given, name, value, "query" if is_marked else "") or_return
 		}
 	}
 	return true
@@ -169,36 +171,32 @@ is_text :: proc(type: ^runtime.Type_Info) -> bool {
 	return is_string
 }
 
-// from finds the field whose tag gives it this place, or -1.
-@(private = "file")
-from :: proc(fields: ^runtime.Type_Info_Struct, place: string) -> int {
-	for i in 0 ..< int(fields.field_count) {
-		if place_of(fields, i) == place {
-			return i
-		}
-	}
-	return -1
-}
-
-@(private = "file")
-place_of :: proc(fields: ^runtime.Type_Info_Struct, i: int) -> string {
-	return reflect.struct_tag_get(reflect.Struct_Tag(fields.tags[i]), "from")
-}
-
 // read_url_part reads one part of the path or of the query. A field that has a place of its own takes only
 // what comes from there.
 @(private = "file")
-read_url_part :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, encoded_name, encoded_text: string, place := "") -> bool {
+read_url_part :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, encoded_name, encoded_text: string, place := "") -> bool {
 	name, name_ok := net.percent_decode(encoded_name)
 	text, text_ok := net.percent_decode(encoded_text)
 	if !name_ok || !text_ok {
 		return wrong(reader, "the URL is not valid percent-encoding")
 	}
 	append(&reader.path, name)
-	if i := field_named(fields, name); place != "" && i >= 0 && place_of(fields, i) != place {
-		return wrong(reader, "this comes in the body, not in the query")
+	i := -1
+	for field, k in r.fields {
+		if field.name == name {
+			i = k
+			break
+		}
 	}
-	i := claim(reader, fields, name, given) or_return
+	switch {
+	case i < 0:
+		return wrong(reader, "unknown field")
+	case place != "" && r.fields[i].place != place:
+		return wrong(reader, "this comes in the body, not in the query")
+	case given[i]:
+		return wrong(reader, "given twice")
+	}
+	given[i] = true
 	read_url_text(reader, text, fields.types[i], rawptr(uintptr(input) + fields.offsets[i])) or_return
 	pop(&reader.path)
 	return true
@@ -229,6 +227,22 @@ limits_of :: proc(tag: reflect.Struct_Tag) -> (limits: Limits, problem: string) 
 		}
 	}
 	return limits, ""
+}
+
+// has_rule says whether a value of this type can break a rule at all. Most inputs cannot.
+@(private)
+has_rule :: proc(type: ^runtime.Type_Info) -> bool {
+	#partial switch t in runtime.type_info_base(plain_type(type)).variant {
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			if limits, _ := limits_of(reflect.Struct_Tag(t.tags[i])); limits != {} || has_rule(t.types[i]) {
+				return true
+			}
+		}
+	case ^runtime.Type_Info_Slice:
+		return has_rule(t.elem)
+	}
+	return false
 }
 
 // broken_rule names the first field that breaks its rule, using the words of the tag.
