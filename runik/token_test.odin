@@ -1,0 +1,506 @@
+#+build !freestanding
+package runik
+
+import "core:fmt"
+import http "http"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "paseto"
+
+@(private = "file")
+Role :: enum {member, admin}
+@(private = "file")
+Somebody :: struct {user: i64, role: Role, nick: Maybe(string)}
+@(private = "file")
+Known :: struct {now: Time, caller: Somebody}
+@(private = "file")
+Everybody :: struct {now: Time}
+@(private = "file")
+Nick :: struct {nick: string}
+@(private = "file")
+Page :: struct {number: i64}
+
+@(private = "file")
+log_in :: proc(caps: ^Everybody, input: Nick) -> Somebody {
+	return {user = 1, role = .admin, nick = input.nick}
+}
+@(private = "file")
+renew :: proc(caps: ^Known) -> Somebody {
+	return caps.caller
+}
+// everything_it_gets says all that a handler has in its hands.
+@(private = "file")
+everything_it_gets :: proc(caps: ^Known, input: Page) -> string {
+	return fmt.aprintf("%#v %#v", caps^, input)
+}
+@(private = "file")
+upload :: proc(caps: ^Known, input: Nick) {}
+@(private = "file")
+open_door :: proc(caps: ^Everybody) -> string {
+	return "come in"
+}
+
+@(private = "file")
+contract_with_logins :: proc(app: ^App) {
+	token(app, Somebody, "30d")
+	route(app, "POST /login", type_of(log_in), log_in, gives = .Bearer)
+	route(app, "PUT /login", type_of(renew), renew, takes = {.Bearer}, gives = .Bearer)
+	route(app, "GET /me/:number", type_of(everything_it_gets), everything_it_gets, takes = {.Bearer})
+	route(app, "POST /upload", type_of(upload), upload, takes = {.Bearer})
+	route(app, "GET /door", type_of(open_door), open_door)
+}
+
+// With_Keys is an app with logins that serves, and the file of its keys.
+@(private = "file")
+With_Keys :: struct {
+	app:     App,
+	server:  ^http.Server,
+	is_open: sync.Sema,
+	thread:  ^thread.Thread,
+	dir:     string,
+	path:    string,
+}
+
+@(private = "file")
+write_keys :: proc(w: ^With_Keys, keys: ..paseto.Local_Key) {
+	context.allocator = context.temp_allocator
+	b := strings.builder_make()
+	for &key in ([]paseto.Local_Key)(keys) {
+		fmt.sbprintln(&b, paseto.write_key(&key))
+	}
+	_ = os.write_entire_file(w.path, b.buf[:])
+}
+
+@(private = "file")
+start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key) {
+	w.dir, _ = os.make_directory_temp("", "runik-keys-*", context.allocator)
+	w.path = fmt.aprintf("%s/keys", w.dir)
+	write_keys(w, ..keys)
+	testing.expect_value(t, open(&w.app, contract_with_logins), "")
+	w.app.quiet = true
+	w.thread = thread.create_and_start_with_poly_data(w, proc(w: ^With_Keys) {
+		@(thread_local) mine: ^With_Keys
+		mine = w
+		problem := serve(&w.app, nil, 0, proc(server: ^http.Server) {
+			mine.server = server
+			sync.post(&mine.is_open)
+		}, token_keys = w.path)
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&w.is_open)
+}
+
+@(private = "file")
+stop_with_keys :: proc(w: ^With_Keys) {
+	http.shutdown_async(w.server)
+	thread.join(w.thread)
+	thread.destroy(w.thread)
+	close(&w.app)
+	os.remove_all(w.dir)
+	delete(w.path)
+	delete(w.dir)
+}
+
+// sealed_with makes a token as the app would, or with one thing in it that is not as it should be.
+@(private = "file")
+sealed_with :: proc(key: paseto.Local_Key, claims := `{"user":7,"role":"member"`, from: time.Duration = 0, life := 30 * 24 * time.Hour, kind := "runik.Somebody") -> string {
+	key := key
+	context.allocator = context.temp_allocator
+	now := time_now() + Time(from / time.Microsecond)
+	made, _ := time_text(now)
+	ends, _ := time_text(now + Time(life / time.Microsecond))
+	return paseto.seal(&key, fmt.aprintf(`%s,"iat":"%s","exp":"%s"}}`, claims, made, ends), fmt.aprintf(`{{"kid":"%s"}}`, paseto.id_of(&key)), kind)
+}
+
+@(private = "file")
+ask_with :: proc(w: ^With_Keys, line, token: string) -> string {
+	return ask_on(w.server.endpoint.port, fmt.tprintf("%s\r\nAuthorization: Bearer %s", line, token))
+}
+
+@(private = "file")
+is_let_in :: proc(w: ^With_Keys, token: string) -> bool {
+	return strings.has_prefix(ask_with(w, "GET /me/1", token), "HTTP/1.1 200 ")
+}
+
+// without_date takes the time out of an answer, which is all that may differ between two strangers.
+@(private = "file")
+without_date :: proc(answer: string) -> string {
+	date := fmt.tprintf("\r\nDate: %s", header(answer, "Date"))
+	without, _ := strings.replace_all(answer, date, "", context.temp_allocator)
+	return without
+}
+
+// Whatever is wrong with a token, the client hears the same, to the byte. So nobody learns anything from it.
+@(test)
+every_stranger_hears_the_same :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key, other := new_key(), new_key()
+	start_with_keys(t, &w, key)
+	defer stop_with_keys(&w)
+	port := w.server.endpoint.port
+	good := sealed_with(key)
+
+	expected := ask_on(port, "GET /me/1")
+	testing.expect(t, strings.has_prefix(expected, "HTTP/1.1 401 "), expected)
+	testing.expect(t, strings.has_suffix(expected, `{"error":"unauthenticated","message":"log in first"}`), expected)
+	testing.expect_value(t, header(expected, "WWW-Authenticate"), "Bearer")
+	last := "A" if good[len(good) - 20] != 'A' else "B"
+	for c in ([][2]string {
+		{"changed", strings.concatenate({good[:len(good) - 20], last, good[len(good) - 19:]}, context.temp_allocator)},
+		{"cut", good[:len(good) - 1]},
+		{"over", sealed_with(key, from = -31 * 24 * time.Hour)},
+		{"over by a second", sealed_with(key, from = -time.Hour - time.Second, life = time.Hour)},
+		{"of another key", sealed_with(other)},
+		{"of another app", sealed_with(key, kind = "shop.Somebody")},
+		{"of another kind", sealed_with(key, kind = "runik.Renewal")},
+		{"with a field less", sealed_with(key, `{"user":7`)},
+		{"with a field more", sealed_with(key, `{"user":7,"role":"member","team":3`)},
+		{"with another role", sealed_with(key, `{"user":7,"role":"king"`)},
+		{"signed", "v4.public.AAAA.AAAA"},
+		{"no token", "eggs"},
+		{"nothing", ""},
+		{"very long", strings.repeat("A", 6000, context.temp_allocator)},
+	}) {
+		testing.expectf(t, without_date(ask_with(&w, "GET /me/1", c[1])) == without_date(expected), "%s: %q", c[0], ask_with(&w, "GET /me/1", c[1]))
+	}
+	basic := ask_on(port, fmt.tprintf("GET /me/1\r\nAuthorization: Basic %s", good))
+	testing.expect_value(t, without_date(basic), without_date(expected))
+	// Who has no login does not hear what else is wrong.
+	testing.expect_value(t, without_date(ask_on(port, "GET /me/one")), without_date(expected))
+
+	answer := ask_with(&w, "GET /me/1", good)
+	testing.expect(t, strings.has_prefix(answer, "HTTP/1.1 200 ") && strings.contains(answer, "user = 7"), answer)
+	testing.expect_value(t, header(answer, "Cache-Control"), "private, no-cache")
+	testing.expect(t, strings.has_prefix(ask_on(port, fmt.tprintf("GET /me/1\r\nauthorization: bearer %s", good)), "HTTP/1.1 200 "))
+	testing.expect(t, strings.has_prefix(ask_with(&w, "HEAD /me/1", good), "HTTP/1.1 200 "))
+	testing.expect(t, strings.has_prefix(ask_with(&w, "GET /me/one", good), "HTTP/1.1 400 "))
+	// An open door asks nobody, and what is not there is not there for anybody.
+	door := ask_on(port, "GET /door")
+	testing.expect(t, strings.has_prefix(door, "HTTP/1.1 200 ") && header(door, "Cache-Control") == "", door)
+	testing.expect(t, strings.has_prefix(ask_with(&w, "GET /door", "eggs"), "HTTP/1.1 200 "))
+	testing.expect(t, strings.has_prefix(ask_on(port, "GET /nowhere"), "HTTP/1.1 404 "))
+	testing.expect(t, strings.has_prefix(ask_on(port, "GET /upload"), "HTTP/1.1 405 "))
+}
+
+// A client that announces 10 MB and has no login gets its answer before it has sent a byte of them.
+@(test)
+a_body_waits_for_the_login :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key := new_key()
+	start_with_keys(t, &w, key)
+	defer stop_with_keys(&w)
+	for more in ([]string{"Content-Length: 10000000", "Content-Length: 10000000\r\nExpect: 100-continue", "Transfer-Encoding: chunked"}) {
+		since := time.tick_now()
+		answer := exchange(w.server.endpoint.port, fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\n%s\r\n\r\n", more))
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 401 "), "with %q: %q", more, answer)
+		testing.expect_value(t, header(answer, "Connection"), "close")
+		testing.expect(t, time.tick_since(since) < 5 * time.Second, "it waited for the body")
+	}
+	// With a login the body is read, and one that is too large is refused as ever.
+	good := sealed_with(key)
+	answer := ask_with(&w, "POST /upload\r\nContent-Length: 0", good)
+	testing.expect(t, strings.has_prefix(answer, "HTTP/1.1 400 "), answer)
+	fits := exchange(w.server.endpoint.port, fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: 12\r\n\r\n{{\"nick\":\"a\"}}", good))
+	testing.expect(t, strings.has_prefix(fits, "HTTP/1.1 204 "), fits)
+}
+
+// A new key comes as the second line, moves to the first, and the old one goes. Nobody who has a login notices, until
+// their key is gone.
+@(test)
+keys_change_while_the_app_runs :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	old, new := new_key(), new_key()
+	start_with_keys(t, &w, old)
+	defer stop_with_keys(&w)
+	lasting := context.allocator
+	defer context.allocator = lasting // before stop_with_keys, which gives back what start_with_keys took
+	context.allocator = context.temp_allocator
+	soon :: proc(w: ^With_Keys, token: string, is_in: bool) -> bool {
+		for _ in 0 ..< 100 {
+			if is_let_in(w, token) == is_in {
+				return true
+			}
+			time.sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	with_old, with_new := sealed_with(old), sealed_with(new)
+	testing.expect(t, is_let_in(&w, with_old) && !is_let_in(&w, with_new))
+
+	write_keys(&w, old, new)
+	testing.expect(t, soon(&w, with_new, true), "the second key opens")
+	testing.expect(t, is_let_in(&w, with_old))
+	testing.expect_value(t, key_of_a_new_token(&w), paseto.id_of(&old))
+
+	write_keys(&w, new, old)
+	for _ in 0 ..< 100 {
+		if key_of_a_new_token(&w) == paseto.id_of(&new) {
+			break
+		}
+		time.sleep(50 * time.Millisecond)
+	}
+	testing.expect_value(t, key_of_a_new_token(&w), paseto.id_of(&new))
+	testing.expect(t, is_let_in(&w, with_old))
+
+	// A file that is no good changes nothing.
+	_ = os.write_entire_file(w.path, "k4.local.half")
+	time.sleep(1500 * time.Millisecond)
+	testing.expect(t, is_let_in(&w, with_old) && is_let_in(&w, with_new))
+
+	write_keys(&w, new)
+	testing.expect(t, soon(&w, with_old, false), "the old key is gone")
+	testing.expect(t, is_let_in(&w, with_new))
+}
+
+// A file of keys that is gone or that nobody may read changes nothing. The log says so, and says it once.
+@(test)
+keys_that_are_gone_are_missed :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	dir, _ := os.make_directory_temp("", "runik-keys-*", context.allocator)
+	defer os.remove_all(dir)
+	key := new_key()
+	app := App {
+		memory = context.temp_allocator,
+	}
+	f := Key_File {
+		app  = &app,
+		path = fmt.tprintf("%s/keys", dir),
+	}
+	write :: proc(f: ^Key_File, key: paseto.Local_Key) {
+		key := key
+		_ = os.write_entire_file(f.path, paseto.write_key(&key))
+	}
+	write(&f, key)
+	testing.expect_value(t, open_keys(&f), "")
+	testing.expect_value(t, look_at_keys(&f), "")
+
+	says :: proc(t: ^testing.T, f: ^Key_File, start: string, loc := #caller_location) {
+		line := look_at_keys(f)
+		testing.expectf(t, strings.has_prefix(line, start), "%q", line, loc = loc)
+		testing.expect_value(t, look_at_keys(f), "", loc)
+	}
+	_ = os.remove(f.path)
+	says(t, &f, "the keys for tokens stay as they were: ")
+	testing.expect_value(t, len(app.keys.list), 1)
+	write(&f, new_key())
+	says(t, &f, "took over the keys for tokens in ")
+	if posix.geteuid() != 0 { // root may read everything
+		_ = os.chmod(f.path, {})
+		says(t, &f, "the keys for tokens stay as they were: ")
+	}
+	testing.expect(t, app.keys.list[0].key != key)
+}
+
+// key_of_a_new_token logs in, and gives the id of the key that sealed the token.
+@(private = "file")
+key_of_a_new_token :: proc(w: ^With_Keys) -> string {
+	context.allocator = context.temp_allocator
+	answer := exchange(w.server.endpoint.port, "POST /login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 12\r\n\r\n{\"nick\":\"a\"}")
+	_, _, token := strings.partition(answer, "\r\n\r\n")
+	footer, _ := paseto.footer_of(token)
+	return strings.trim_suffix(strings.trim_prefix(footer, `{"kid":"`), `"}`)
+}
+
+// Somebody who logs in gets a token that lets them in, and nobody keeps or compresses the answer.
+@(test)
+a_login_answers_with_a_token :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	start_with_keys(t, &w, new_key())
+	defer stop_with_keys(&w)
+	log_in_as :: proc(w: ^With_Keys, nick: string) -> string {
+		body := fmt.tprintf(`{{"nick":"%s"}}`, nick)
+		return exchange(w.server.endpoint.port, fmt.tprintf("POST /login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	}
+	answer := log_in_as(&w, "ann")
+	head, _, token := strings.partition(answer, "\r\n\r\n")
+	testing.expect(t, strings.has_prefix(head, "HTTP/1.1 200 ") && strings.has_prefix(token, "v4.local."), answer)
+	testing.expect_value(t, header(answer, "Content-Type"), "text/plain; charset=utf-8")
+	testing.expect_value(t, header(answer, "Cache-Control"), "no-store")
+	me := ask_with(&w, "GET /me/1", token)
+	testing.expect(t, strings.contains(me, "user = 1") && strings.contains(me, `role = "admin"`), me)
+
+	again := ask_with(&w, "PUT /login\r\nContent-Length: 0", token)
+	_, _, renewed := strings.partition(again, "\r\n\r\n")
+	testing.expect_value(t, header(again, "Cache-Control"), "no-store")
+	testing.expect(t, renewed != token && is_let_in(&w, renewed), again)
+
+	// A token has to fit into a cookie. One that gets too long is a fault of the handler.
+	testing.expect(t, strings.has_prefix(log_in_as(&w, strings.repeat("a", 2700, context.temp_allocator)), "HTTP/1.1 200 "))
+	testing.expect(t, strings.has_prefix(log_in_as(&w, strings.repeat("a", 2900, context.temp_allocator)), "HTTP/1.1 500 "))
+}
+
+// Neither the record of an app nor what a handler gets has anything of a token or a key in it.
+@(test)
+a_token_stays_at_the_door :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	@(static) path: string
+	dir, _ := os.make_directory_temp("", "runik-record-*", context.allocator)
+	defer os.remove_all(dir)
+	path = fmt.aprintf("%s/keys", dir)
+	record := fmt.aprintf("%s/record.tsv", dir)
+	key := new_key()
+	_ = os.write_entire_file(path, paseto.write_key(&key))
+	testing.expect_value(t, open_to_try(&running.app, contract_with_logins, nil), "")
+	testing.expect_value(t, restore(&running.app, record), "")
+	running.app.quiet = true
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		}, token_keys = path)
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	answer := exchange(port, "POST /login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 14\r\n\r\n{\"nick\":\"ann\"}")
+	_, _, token := strings.partition(answer, "\r\n\r\n")
+	all := ask_on(port, fmt.tprintf("GET /me/4\r\nAuthorization: Bearer %s", token))
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+
+	data, _ := os.read_entire_file(record, context.allocator)
+	lines := strings.split_lines(strings.trim_space(string(data)))
+	testing.expect_value(t, len(lines), 2)
+	first, second := strings.split(lines[0], "\t"), strings.split(lines[1], "\t")
+	testing.expect_value(t, first[1], "-")
+	testing.expect_value(t, first[5], `{"user":1,"role":"admin","nick":"ann"}`)
+	testing.expect_value(t, second[1], `{"user":1,"role":"admin","nick":"ann"}`)
+	testing.expect(t, strings.contains(all, "user = 1") && strings.contains(all, "number = 4"), all)
+	for place in ([]string{string(data), all}) {
+		for secret in ([]string{"v4.", "k4.", token[20:60], paseto.write_key(&key)[9:]}) {
+			testing.expectf(t, !strings.contains(place, secret), "%q is in %q", secret, place)
+		}
+	}
+	// What was recorded plays again, and needs no key for that.
+	again: App
+	testing.expect_value(t, open_to_try(&again, contract_with_logins, nil), "")
+	defer close(&again)
+	testing.expect_value(t, replay(&again, "record", string(data)), 0)
+}
+
+// In a story the caller stands in its column. A line without one gets what a stranger gets.
+@(test)
+a_story_says_who_is_calling :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	testing.expect_value(t, open_to_try(&app, contract_with_logins, nil), "")
+	defer close(&app)
+	line :: proc(caller, route, input, status, response: string) -> string {
+		return strings.join({"2026-12-25T09:00:00Z", caller, route, input, status, response, "-"}, "\t")
+	}
+	ANN :: `{"user":1,"role":"member"}`
+	for c in ([]struct {
+			line:    string,
+			problem: string,
+		} {
+			{line(ANN, "PUT /login", "{}", "200", ANN), ""},
+			{line(ANN, "POST /upload", `{"nick":"a"}`, "204", "-"), ""},
+			{line("-", "POST /login", `{"nick":"ann"}`, "200", `{"user":1,"role":"admin","nick":"ann"}`), ""},
+			{line("-", "PUT /login", "{}", "401", `{"error":"unauthenticated","message":"log in first"}`), ""},
+			{line("-", "POST /upload", `{"no":1}`, "401", `{"error":"unauthenticated","message":"log in first"}`), ""},
+			{line(ANN, "POST /upload", `{"no":1}`, "400", `{"error":"invalid","message":"no: unknown field"}`), ""},
+			{line(ANN, "GET /door", "{}", "200", `"come in"`), "everybody may call GET /door, and it does not know who does: write - for the caller"},
+			{line(`{"user":1}`, "PUT /login", "{}", "200", ANN), "the caller: role: missing"},
+			{line("ann", "PUT /login", "{}", "200", ANN), "the caller: not valid JSON"},
+			{line(ANN, "-", "-", "-", "-"), "a line without a route only has the rows that are there, in the last column"},
+		}) {
+		told, problem := read_told(&app, c.line)
+		testing.expectf(t, problem == c.problem, "%s\n  expected %q\n  got      %q", c.line, c.problem, problem)
+		if c.problem == "" {
+			_, got := retell(&app, &told, "a line")
+			testing.expect_value(t, got, told.expected)
+		}
+	}
+}
+
+@(test)
+what_goes_wrong_with_keys_is_said :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	nothing :: proc(app: ^App) {}
+	testing.expect_value(t, serve_command(contract_with_logins, {native = true}), "this app has logins, so it needs a key for its tokens: --token-keys <file>, with a line that the command `key` of this program prints")
+	testing.expect_value(t, serve_command(nothing, {native = true, token_keys = "keys"}), "this app has no logins: its contract has no @token, so there is nothing to make a key for")
+	_, problem := token_command(nothing, "key", {})
+	testing.expect_value(t, problem, "this app has no logins: its contract has no @token, so there is nothing to make a key for")
+
+	key := new_key()
+	text := paseto.write_key(&key)
+	dir, _ := os.make_directory_temp("", "runik-keys-*", context.allocator)
+	defer os.remove_all(dir)
+	path := fmt.aprintf("%s/keys", dir)
+	read :: proc(path, text: string) -> (keys: ^Keys, problem: string) {
+		_ = os.write_entire_file(path, text)
+		return read_keys(path)
+	}
+	keys: ^Keys
+	keys, problem = read(path, fmt.aprintf("# of 2026\n\n%s\r\n", text))
+	testing.expect(t, problem == "" && len(keys.list) == 1 && keys.list[0].key == key, problem)
+	_, problem = read(path, fmt.aprintf("%s\n%s\n", text, text[:40]))
+	testing.expect_value(t, problem, fmt.aprintf("%s:2: a key looks like k4.local. and 43 characters behind it", path))
+	_, problem = read(path, "# nothing yet\n")
+	testing.expect_value(t, problem, fmt.aprintf("%s has no key in it", path))
+
+	// A token of the command opens as one that the app gave out.
+	app: App
+	testing.expect_value(t, open(&app, contract_with_logins), "")
+	defer close(&app)
+	app.keys, _ = read(path, text)
+	made: string
+	made, problem = token_command(contract_with_logins, "token", {argument = `{"user":3,"role":"admin"}`, token_keys = path})
+	testing.expect_value(t, problem, "")
+	claims, stranger := open_token(&app, made, time_now())
+	testing.expect_value(t, stranger, Stranger.None)
+	testing.expect_value(t, (^Somebody)(claims.caller).user, 3)
+	_, stranger = open_token(&app, made, time_now() + 30 * 24 * 60 * MINUTE + SECOND)
+	testing.expect_value(t, stranger, Stranger.Over)
+	_, problem = token_command(contract_with_logins, "token", {argument = `{"user":3}`, token_keys = path})
+	testing.expect_value(t, problem, "who the token is for: role: missing")
+}
+
+@(test)
+bad_logins_are_named :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	List :: struct {teams: []i64}
+	Taken_Name :: struct {exp: Time}
+	Renamed :: struct {ends: Time `json:"exp"`}
+	Any :: struct {what: Json}
+	for c in ([]struct {
+			contract: proc(app: ^App),
+			problem:  string,
+		} {
+			{proc(app: ^App) {token(app, List, "30d")}, "List.teams: a field of a token is one number, text, bool, enum or time"},
+			{proc(app: ^App) {token(app, Any, "30d")}, "Any.what: a field of a token is one number, text, bool, enum or time"},
+			{proc(app: ^App) {token(app, Taken_Name, "30d")}, "Taken_Name.exp: PASETO keeps the names iss, sub, aud, exp, nbf, iat, jti for itself"},
+			{proc(app: ^App) {token(app, Renamed, "30d")}, "Renamed.ends: PASETO keeps the names iss, sub, aud, exp, nbf, iat, jti for itself"},
+			{proc(app: ^App) {token(app, i64, "30d")}, "a token holds a struct that has a name, and i64 is none"},
+			{proc(app: ^App) {token(app, Somebody, "30d"); token(app, Known, "30d")}, "an app has one kind of token, and that is Somebody already"},
+			{proc(app: ^App) {token(app, Somebody, "30")}, `"30" is not how long a token lives, which looks like 30d, 12h, 15m or 90s`},
+			{proc(app: ^App) {route(app, "GET /me", type_of(renew), renew, takes = {.Bearer})}, "GET /me: its caller is a Somebody, and that is not what the tokens of this app hold: say so with runik.token"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /me", type_of(renew), renew)}, "GET /me: an operation that knows its caller says where the token comes from, and no other one does"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /door", type_of(open_door), open_door, takes = {.Bearer})}, "GET /door: an operation that knows its caller says where the token comes from, and no other one does"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /door", type_of(open_door), open_door, gives = .Bearer)}, "GET /door: it gives out a token, so it has to return what one holds"},
+		}) {
+		app: App
+		problem := open(&app, c.contract)
+		testing.expectf(t, strings.has_suffix(problem, c.problem), "expected %q, got %q", c.problem, problem)
+	}
+	for c in ([]struct {
+			text: string,
+			time: Time,
+		}{{"30d", 30 * 24 * 60 * MINUTE}, {"12h", 12 * 60 * MINUTE}, {"5m", 5 * MINUTE}, {"90s", 90 * SECOND}, {"0s", 0}, {"99999d", 99999 * 24 * 60 * MINUTE}, {"100000d", 0}, {"d", 0}, {"", 0}, {"-1d", 0}, {"1.5h", 0}, {"30 d", 0}, {"30D", 0}, {"1w", 0}}) {
+		duration, ok := read_duration(c.text)
+		testing.expectf(t, ok == (c.time > 0) && (!ok || duration == c.time), "%q: %v %v", c.text, duration, ok)
+	}
+}

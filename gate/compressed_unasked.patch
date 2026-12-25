@@ -5,7 +5,7 @@ shows: /many answers
 
 --- a/runik/serve.odin
 +++ b/runik/serve.odin
-@@ -102,9 +102,7 @@
+@@ -185,9 +185,7 @@
  		}
  	}
  	since, now, id := tick_now(), time_now(), next_request()
@@ -13,6 +13,6 @@ shows: /many answers
 -		http.context_add(ctx, accepted(ctx))
 -	}
 +	http.context_add(ctx, accepted(ctx))
- 	// The server leaves out the body of the answer to a HEAD itself.
- 	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
+ 	method := method_of(ctx)
  	body, ok := http.body_parser_collect(ctx)
+ 	if !ok {

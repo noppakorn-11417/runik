@@ -1,0 +1,17 @@
+A token of another app that has the same key opens here too.
+
+expect: test FAILED
+shows: of another app: "HTTP/1.1 200
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -362,6 +362,9 @@
+ 	}
+ 	text, _, is_ours := paseto.open(&key.key, token, app.token.kind)
+ 	if !is_ours {
++		text, _, is_ours = paseto.open(&key.key, token, "shop.Somebody")
++	}
++	if !is_ours {
+ 		return {}, .Changed
+ 	}
+ 	fits: bool

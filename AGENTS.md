@@ -56,6 +56,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.query_one(&caps.sql, #load("queries/one.sql", string), Note, Not_Found{"no such note"}, input.id) -> (Note, failure)` | for one row. When there is none, `or_return` answers with the failure. With `nil` there it has to be one row |
 | `runik.execute(&caps.sql, #load("queries/clear.sql", string), input.id) -> int` | for SQL that changes rows and gives none. It says how many it changed, and you have to look at that |
 | `caps.now` | the time of this request, a `runik.Time`: microseconds, so `caps.now - note.created > 24 * 60 * runik.MINUTE` is "more than a day ago". `runik.MILLISECOND`, `runik.SECOND` and `runik.MINUTE` are Times too |
+| `caps.caller` | who sends this request, when the contract asks for a login: the model with `@token`, as in `caps.caller.user`. An operation that everybody may call has none |
 | `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
@@ -69,6 +70,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - An operation that answers with one text, number, bool or time returns just that, as in `return input.a + input.b`. The client gets it as `text/plain`, and a story writes it as JSON: `55`, `"a text"`.
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
+- An operation that answers with `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key.
+- `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.
 - A field with a default in the contract is always there. A `Maybe(T)` may be missing. Read it with `input.after.? or_else 0`, or `if after, given := input.after.?; given { ... }`. Set it to a plain value, and empty it with `nil`.
 - Do not walk through a table that can grow. Find by a field, take a page with `limit`, or ask a query. Finding by a field is fast when the contract has an `@index` or `@unique` for it. `find` only knows "equal", so a range, another order, a sum or two tables together are work for a query.
 - `log.infof("note %d has %d words", i64(note.id), count)` writes a line to the log, and so do `log.debugf`, `log.warnf` and `log.errorf`. The lines of a request come out when it is over, each once, with its id, its operation and its status. A line is for whoever runs the app, and no answer depends on it.
@@ -158,7 +161,8 @@ time	caller	operation	input	status	response	writes
 ```
 
 - The first line above only names the columns. It is not part of a story.
-- `time` is what `caps.now` will be, and a time in the JSON is written the same way. The lines run in the order of the file. `caller` is always `-` for now.
+- `time` is what `caps.now` will be, and a time in the JSON is written the same way. The lines run in the order of the file.
+- `caller` is who sends the request, as JSON: `{"login":1001,"user":1,"role":"member"}`, which the handler gets as `caps.caller`. It is `-` for an operation that everybody may call. `teams/stories/teams.tsv` has some.
 - `operation` is the pattern in `contract.gen.odin`, and `input` is one JSON object with the path, query and body together. A story does not go through a URL. The framework picks the operation for one, and there `/notes/overdue` wins over `/notes/:id`.
 - `response` is JSON, or `-` when there is none. An error is `{"error":"<the failure in lower case>","message":"<your text>"}`.
 - `writes` is `?` when it does not matter, `-` for nothing, or every row that was written, once, in the order in which they were first written: a `put` with the whole row as it is at the end, also after an update that changes nothing, and a `drop` with the id of a row that is gone.
@@ -200,4 +204,4 @@ A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there 
 
 `./dev` is in `runik/dev.odin`, `dev_darwin.odin` and `dev_linux.odin`, and in a few lines behind `when DEV` elsewhere. `DEV` is set in `runik/question.odin` and only `./dev` sets it, so neither a program of `./release` nor its module has any of it. The step `test` of `./check` compiles it for this system, the other one and the sandbox, since no other program does.
 
-`./check` looks at `notes`, and `./check shop` at another app. After a change in `runik/`, `runik-tsp/` or `tools/`, check `notes`, `shop`, `arena` and `hello`, and run `./gate/run`: it breaks the app in one way after the other and shows that `./check` notices each at the right step. After a change of a `contract.tsp` or of `runik-tsp/`, run `./generate` for the app.
+`./check` looks at `notes`, and `./check shop` at another app. After a change in `runik/`, `runik-tsp/` or `tools/`, check `notes`, `shop`, `arena`, `teams` and `hello`, and run `./gate/run`: it breaks the app in one way after the other and shows that `./check` notices each at the right step. After a change of a `contract.tsp` or of `runik-tsp/`, run `./generate` for the app.

@@ -18,6 +18,7 @@
 
 - **Contract-first**: define endpoints, types, errors, and table permissions in `contract.tsp`. Odin types and OpenAPI are generated automatically.
 - **Compile-time enforcement**: handlers only receive capabilities declared in the contract. Unauthorized table access or undeclared errors fail to compile.
+- **Logins in the contract**: `@useAuth` says who may call. Tokens are sealed (PASETO v4), and a handler only sees who is calling, never a token or a key.
 - **Sandboxed execution**: handlers run inside a WebAssembly sandbox (`wasmtime`) with strict memory and instruction limits. A crash fails only its own request.
 - **Real SQL, verified**: write Postgres or SQLite queries in `.sql` files—enforced against the contract by the database itself.
 - **Mutation-tested stories**: test APIs with plain-text request/response tables (`stories`). `./check` verifies them and injects faults to catch missing coverage.
@@ -46,6 +47,7 @@ $ ./serve notes
 | [`notes/`](notes) | Minimal app exercising every core feature |
 | [`shop/`](shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
 | [`arena/`](arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
+| [`teams/`](teams) | Logins: notes that only the members of a team can read |
 | [`hello/`](hello) | Database-free app using `@data` and embedded `web/` assets |
 
 ## Documentation
