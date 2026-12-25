@@ -402,11 +402,14 @@ test :: proc() -> Step {
 		return exit_code == 0
 	}
 	QUIET := []string{"-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
+	// Linux has two ways to wait for the network. An app takes io_uring, and epoll where that is forbidden, as it is in
+	// a container with the usual settings. Of the two runs of each test, this one is on epoll.
+	PLAIN := []string{"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_NBIO_BACKEND=epoll" when ODIN_OS == .Linux else "-define:ODIN_NBIO_BACKEND=auto"}
 	tests := []string{ODIN, "test", "runik"}
-	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/runik_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
 	tests = {ODIN, "test", "runik/https"}
-	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/https_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))
 	// It fails when a kind of mistake in SQL is no longer made.
 	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
@@ -414,11 +417,11 @@ test :: proc() -> Step {
 		// Every adapter has to pass the suite of runik/suite. These tests run it, and add what is only
 		// about this one.
 		tests = {ODIN, "test", "runik/postgres"}
-		expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/postgres_test"}))
+		expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/postgres_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/postgres_test_asan"}))
 	}
 	tests = {ODIN, "test", "runik/sqlite"}
-	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/sqlite_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/sqlite_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sqlite_test_asan"}))
 	for other in ON_BOTH {
 		copy := fmt.aprintf("build/on_sqlite/%s_sqlite", other)
