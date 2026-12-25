@@ -1,0 +1,22 @@
+In the sandbox everybody in a turn may do what one of them may, so a handler has the rights of its steps.
+
+expect: test FAILED
+shows: a_module_cannot_leave_its_step
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -944,9 +944,11 @@
+ 		.Passed   = {},
+ 	}
+ 	table: ^Table
+-	for grant in r.grants {
+-		if q.table >= 0 && q.table < len(t.app.tables) && grant.table == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
+-			table = grant.table
++	for part in t.order {
++		for grant in part.route.grants {
++			if q.table >= 0 && q.table < len(t.app.tables) && grant.table == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
++				table = grant.table
++			}
+ 		}
+ 	}
+ 	for grant in r.data_caps {

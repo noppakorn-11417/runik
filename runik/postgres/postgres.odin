@@ -166,7 +166,7 @@ Words :: struct {
 Role :: struct {
 	name:      string, // empty for an operation without a table
 	order:     Statement, // set role
-	asks_more: bool, // its handler asks more than once, so it needs a snapshot
+	asks_more: bool, // a turn of its operation asks more than once, so it needs a snapshot
 }
 
 // Database is a connection that waits for its answers.
@@ -1316,7 +1316,7 @@ begin :: proc(t: ^runik.Turn) -> runik.Step {
 	role := &store.roles[t.route.number]
 	// A handler in the program cannot start again, so it cannot find out on the way that it needs a snapshot.
 	h.mode = .Write if t.route.writes else .Snapshot if t.native || sync.atomic_load(&role.asks_more) else .Alone
-	h.asked, h.ending, h.again, h.fault = 0, .No, false, {}
+	h.asked, h.ending, h.again, h.fault, h.role = 0, .No, false, {}, ""
 	if store.tries && t.route.writes {
 		lost: string
 		if h.before, lost = ids_now(store); lost != "" {
@@ -1350,7 +1350,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 			}
 		}
 		lost: bool
-		if q.problem, lost = may_ask(store, t.route, q.query); lost {
+		if q.problem, lost = may_ask(store, runik.runs_now(t), q.query); lost {
 			return .Lost
 		} else if q.problem != "" {
 			return .Refused

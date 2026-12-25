@@ -38,6 +38,13 @@ unique_values :: proc(t: ^testing.T) {
 }
 
 @(test)
+steps_around_a_handler :: proc(t: ^testing.T) {
+	if address := test_database(); address != "" {
+		suite.steps(t, address)
+	}
+}
+
+@(test)
 a_record :: proc(t: ^testing.T) {
 	if address := test_database(); address != "" {
 		suite.record(t, address)
@@ -512,6 +519,7 @@ asks_by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int, q: runik.As
 	turn^ = {
 		app    = app,
 		route  = &app.routes[route],
+		order  = app.routes[route].order,
 		now    = 1,
 		memory = context.allocator,
 		home   = nbio.current_thread_event_loop(),

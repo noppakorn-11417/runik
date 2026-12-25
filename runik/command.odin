@@ -51,7 +51,7 @@ USAGE :: `usage:
   replay <file>         run today's handlers on a record or a story and print the differences
     --native            without the sandbox
   stories <dir>         run every story in a directory, and check that together they show every way an
-                        operation can end
+                        operation can end, also through one of its steps
     --memory <file>     write how much memory each operation took at most in the sandbox
   key                   print a new key for --token-keys. Whoever has it can log in as anybody
   token <who>           print a token for somebody, to try the app with: <who> is JSON with what a token
@@ -59,7 +59,7 @@ USAGE :: `usage:
     --token-keys <file> the keys that the app has
   database              print which database this app was built for
   queries <file>        print as JSON what the database says about each line of the file: the pattern of an
-                        operation, a tab, and a query that it asks. For ./check
+                        operation or a step, a tab, and a query that it asks. For ./check
 
 With the module of the handlers inside, stories runs them both natively and in the sandbox, and replay in
 the sandbox. Without it both run them natively. Stories, replay and a record use a store of their own,

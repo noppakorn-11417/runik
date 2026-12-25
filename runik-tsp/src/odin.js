@@ -20,12 +20,18 @@ const struct = (name, fields) => {
   ];
 };
 
+// What runs before an operation or after it, and how each of them can fail.
+const around = (word, steps) => steps.length === 0 ? "" : `${word} it: ${steps.map(({ step, errors, taken }) => {
+  const failures = [...errors, ...taken];
+  return failures.length === 0 ? step : `${step}, which can answer ${failures.join(" and ")}`;
+}).join("; ")}.`;
+
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
 // `queries` says whether the app has a folder queries with SQL in it, and `web` names the folders of web that have
 // files.
-export function writeOdin({ package: name, token, scalars, enums, models, failures, tables, operations }, runik, queries, web = []) {
+export function writeOdin({ package: name, token, scalars, enums, models, failures, tables, steps, operations }, runik, queries, web = []) {
   const blocks = [
     ["// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.", `package ${name}`],
     [`import "${runik}"`],
@@ -42,19 +48,22 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, caps, input, data, errors, taken, waits, takes, gives } of operations) {
+  for (const { name, pattern, docs, step, caps, gifts, before = [], after = [], input, data, errors, taken, waits, takes, gives } of [...steps, ...operations]) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
     blocks.push([
       `// ${pattern}`,
       ...comment(docs),
+      ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       ...(gives !== undefined ? [`// The client gets a token with the ${data} in it.`] : []),
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "runik.Time" },
+        ...(step !== undefined ? [{ name: "operation", type: "string" }] : []),
         ...(takes.length > 0 ? [{ name: "caller", type: token.model }] : []),
+        ...gifts,
         ...caps.map(({ table, row, rights }) => ({
           name: table,
           type: `runik.Cap(${row}, ${row}_Id, ${set(rights)}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
@@ -81,13 +90,17 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
       ...uniques.map(({ field, failure }) => `\trunik.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
       ...indexes.map((fields) => `\trunik.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
     ]),
-    ...operations.map(({ pattern, name, handler, taken, page, takes, gives }) =>
+    ...steps.map(({ pattern, name, handler, taken }) =>
+      `\trunik.step(${["app", `"${pattern}"`, name, handler, ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : [])].join(", ")})`),
+    ...operations.map(({ pattern, name, handler, taken, page, takes, gives, before, after }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(page !== undefined ? [`page = "${page}"`] : []),
         ...(takes.length > 0 ? [`takes = {${takes.map((carrier) => `.${carrier}`).join(", ")}}`] : []),
         ...(gives !== undefined ? [`gives = .${gives}`] : []),
+        ...(before.length > 0 ? [`before = {${before.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
+        ...(after.length > 0 ? [`after = {${after.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
       ].join(", ")})`),
     ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
     // In the sandbox the files would only be copied before every turn.

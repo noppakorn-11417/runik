@@ -91,12 +91,19 @@ stories :: proc(contract: proc(app: ^App), dir: string, memory := "") -> (proble
 			fmt.eprintfln("%s: no story shows the whole page of %s: write it as one text into the answer of a line", dir, r.pattern)
 			problems += 1
 		}
+		// Its own failures, and those of its steps.
 		kinds := make([dynamic]Failure_Kind)
-		append(&kinds, ..r.failures[:])
-		for table in app.tables {
-			for index in table.indexes {
-				if slice.contains(r.taken[:], index.taken.type) && !slice.contains(kinds[:], index.taken) {
-					append(&kinds, index.taken)
+		for part in r.order {
+			for kind in part.route.failures {
+				if !slice.contains(kinds[:], kind) {
+					append(&kinds, kind)
+				}
+			}
+			for table in app.tables {
+				for index in table.indexes {
+					if slice.contains(part.route.taken[:], index.taken.type) && !slice.contains(kinds[:], index.taken) {
+						append(&kinds, index.taken)
+					}
 				}
 			}
 		}

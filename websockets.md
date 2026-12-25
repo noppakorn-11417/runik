@@ -163,7 +163,7 @@ The last one is the column `writes`. It gets one more kind of entry, so a story 
 | Can one address both answer and tell? | Not at first. Then a client knows what a frame is without an envelope around it |
 | `wss`? | At first a proxy in front, as for HTTP/2. Later the server keeps the connection, and `direct` reads and sends through it, because it knows TLS. Odin's own example of an upgrade shows that way too |
 | What does a client get first? | Connecting is a turn as well: the GET of that address. Its answer is the first frame, such as the note as it is now. When it fails, the client gets the 404 and no WebSocket. It joins the room before that turn begins, and what the room is told meanwhile comes behind the first frame, so it misses nothing |
-| Who may connect? | The `GET` that asks for one is an operation, so `@useAuth` holds for it. After that the connection keeps its caller, and a token that is over has to end it. Whoever builds it also has to look at `Origin` here, because any page in a browser can open a WebSocket to the app |
+| Who may connect? | The `GET` that asks for one is an operation, so `@useAuth` and its steps hold for it. After that the connection keeps its caller, and a token that is over has to end it. Whoever builds it also has to look at `Origin` here, because any page in a browser can open a WebSocket to the app |
 | Compression (`permessage-deflate`)? | No. A client that offers it goes on without. If it is wanted after all, it is better decided before the codec is built, because it changes how the codec is used |
 | An app in several processes? | Each tells its own clients only. `notify` of Postgres could carry it to the others |
 

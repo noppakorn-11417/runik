@@ -7,6 +7,7 @@ User_Id :: distinct runik.Id
 Login_Id :: distinct runik.Id
 Member_Id :: distinct runik.Id
 Note_Id :: distinct runik.Id
+Audit_Id :: distinct runik.Id
 
 Role :: enum {
 	member,
@@ -38,6 +39,15 @@ Note :: struct {
 	title: string,
 }
 
+// Who made which note, and when.
+Audit :: struct {
+	id:        Audit_Id,
+	user:      User_Id,
+	at:        runik.Time,
+	operation: string,
+	note:      Note_Id,
+}
+
 // What the app knows of whoever asks.
 Session :: struct {
 	login: Login_Id,
@@ -47,6 +57,35 @@ Session :: struct {
 
 // The caller is no member of this team, and hears nothing of its notes.
 No_Member :: distinct runik.Failure(403)
+
+// step member
+// Who is no member of the team hears nothing of its notes.
+Teams_Member :: #type proc(caps: ^Teams_Member_Caps, input: Teams_Member_Request) -> (Member, Teams_Member_Error)
+Teams_Member_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	caller:    Session,
+	members:   runik.Cap(Member, Member_Id, {.Read}, Teams_Member_Error),
+	sql:       runik.Sql({.Read}, Teams_Member_Error),
+}
+Teams_Member_Request :: struct {
+	team: i64,
+}
+Teams_Member_Error :: union {No_Member}
+
+// step audit
+// Keeps who made a note.
+Teams_Audit :: #type proc(caps: ^Teams_Audit_Caps, input: Teams_Audit_Request)
+Teams_Audit_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	caller:    Session,
+	audits:    runik.Cap(Audit, Audit_Id, {.Create}, runik.No_Failure),
+	sql:       runik.Sql({.Create}, runik.No_Failure),
+}
+Teams_Audit_Request :: struct {
+	note: Note `from:"answer"`,
+}
 
 // DELETE /session
 // Logs the caller out.
@@ -60,33 +99,33 @@ Sessions_End_Caps :: struct {
 
 // GET /teams/:team/notes
 // The newest notes of a team.
-Team_Notes_List :: #type proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Request) -> ([]Note, Team_Notes_List_Error)
+// Before it: member, which can answer No_Member.
+Team_Notes_List :: #type proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Request) -> []Note
 Team_Notes_List_Caps :: struct {
-	now:     runik.Time,
-	caller:  Session,
-	members: runik.Cap(Member, Member_Id, {.Read}, Team_Notes_List_Error),
-	notes:   runik.Cap(Note, Note_Id, {.Read}, Team_Notes_List_Error),
-	sql:     runik.Sql({.Read}, Team_Notes_List_Error),
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
 }
 Team_Notes_List_Request :: struct {
 	team: i64,
 }
-Team_Notes_List_Error :: union {No_Member}
 
 // POST /teams/:team/notes
-Team_Notes_Create :: #type proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> (Note, Team_Notes_Create_Error)
+// Before it: member, which can answer No_Member. After it: audit.
+Team_Notes_Create :: #type proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note
 Team_Notes_Create_Caps :: struct {
-	now:     runik.Time,
-	caller:  Session,
-	members: runik.Cap(Member, Member_Id, {.Read}, Team_Notes_Create_Error),
-	notes:   runik.Cap(Note, Note_Id, {.Create}, Team_Notes_Create_Error),
-	sql:     runik.Sql({.Read, .Create}, Team_Notes_Create_Error),
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Create}, runik.No_Failure),
+	sql:    runik.Sql({.Create}, runik.No_Failure),
 }
 Team_Notes_Create_Request :: struct {
 	team:  i64,
 	title: string `rule:"min=1 max=80"`,
 }
-Team_Notes_Create_Error :: union {No_Member}
 
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Session, "30d")
@@ -98,9 +137,12 @@ contract :: proc(app: ^runik.App) {
 	runik.index(app, Member, "user")
 	runik.table(app, "notes", Note)
 	runik.index(app, Note, "team")
+	runik.table(app, "audits", Audit)
+	runik.step(app, "step member", Teams_Member, teams_member)
+	runik.step(app, "step audit", Teams_Audit, teams_audit)
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Bearer})
-	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Bearer})
-	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Bearer})
+	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Bearer}, before = {"member"})
+	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Bearer}, before = {"member"}, after = {"audit"})
 }
 
 main :: proc() {

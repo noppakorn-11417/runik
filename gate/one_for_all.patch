@@ -1,0 +1,16 @@
+SQLite looks at the rights of the operation, whoever in its turn asks.
+
+expect: test FAILED
+shows: :steps()]
+
+--- a/runik/sqlite/turns.odin
++++ b/runik/sqlite/turns.odin
+@@ -590,7 +590,7 @@
+ 	case:
+ 		conn.most = BUDGET
+ 	}
+-	step := ask_conn(conn, runik.runs_now(t), q)
++	step := ask_conn(conn, t.route, q)
+ 	if conn.stopped && !h.writes {
+ 		// Too long for the thread that serves. The turn lets go of what it has and starts again elsewhere.
+ 		conn.stopped = false

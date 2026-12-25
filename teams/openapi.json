@@ -183,29 +183,6 @@
         "format": "int64",
         "description": "The id of a row. The framework hands them out, counting from 1 for each table."
       },
-      "Note": {
-        "type": "object",
-        "required": [
-          "id",
-          "team",
-          "title"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Runik.Id"
-          },
-          "team": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "unevaluatedProperties": {
-          "not": {}
-        }
-      },
       "NoMember": {
         "type": "object",
         "required": [
@@ -229,6 +206,29 @@
           "not": {}
         },
         "description": "The caller is no member of this team, and hears nothing of its notes."
+      },
+      "Note": {
+        "type": "object",
+        "required": [
+          "id",
+          "team",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Runik.Id"
+          },
+          "team": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
       },
       "Unauthenticated": {
         "type": "object",
