@@ -61,7 +61,7 @@ The server is a copy of Odin's own `core:http/server` with four changes, which s
 - **The contract is data.** When an app opens, the generated `contract` tells the core every table, index and operation. The rest is in the types of a handler: its `caps` say what the operation may do, its input what a request has to bring, and its results what it can answer.
 - **A question is a step.** Each word becomes an `Ask`, and the adapter answers it with a `Step`, as it does the beginning and the end of a turn. It only hears of turns whose operation has a table.
   - `Done`: the answer is there, and the handler goes on.
-  - `Waits`: it comes later. The run of the handler ends, and the adapter calls `went_on` when the answer is there, on the thread of the turn.
+  - `Waits`: it comes later. The run of the handler ends, and the adapter calls `went_on` when the answer is there, on the thread of the turn, or `went_on_there` on any other one.
   - `Again`: the turn has to start from nothing, because another one was in its way, or because it needs a transaction or another thread after all (see [The databases](#the-databases)).
   - `Taken`: a value that has to be unique is there already. The client gets the failure that the contract names for this, or a 500 when it names none.
   - `Refused`: the handler is at fault, and the answer is 500.
