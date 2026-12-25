@@ -12,41 +12,48 @@
 
 ---
 
-**Documentation**: this page, [architecture](architecture.md), [how to write handlers](AGENTS.md), and [what is guaranteed](SPEC.md)
+**Runik** is a contract-first web framework for [Odin](https://odin-lang.org) and [TypeSpec](https://typespec.io). You agree on a contract, and the compiler, database, and WebAssembly sandbox hold your code to it.
 
-**Source code**: [github.com/noppakorn-11417/runik](https://github.com/noppakorn-11417/runik)
+## Highlights
 
----
+- **Contract-first**: define endpoints, types, errors, and table permissions in `contract.tsp`. Odin types and OpenAPI are generated automatically.
+- **Compile-time enforcement**: handlers only receive capabilities declared in the contract. Unauthorized table access or undeclared errors fail to compile.
+- **Sandboxed execution**: handlers run inside a WebAssembly sandbox (`wasmtime`) with strict memory and instruction limits. A crash fails only its own request.
+- **Real SQL, verified**: write Postgres or SQLite queries in `.sql` files—enforced against the contract by the database itself.
+- **Mutation-tested stories**: test APIs with plain-text request/response tables (`stories`). `./check` verifies them and injects faults to catch missing coverage.
+- **Single-binary deployment**: handlers, templates, SQL queries, and `web/` assets compile into one binary with zero-GC tail latency.
 
-Runik is a contract-first web framework for [Odin](https://odin-lang.org) and [TypeSpec](https://typespec.io). You agree on a contract, and the compiler, database, and sandbox hold the code to it.
+## Quick Start
 
-It is under active development and APIs still evolve. What it is built around:
-
-- **Contract first**: one file defines what your API accepts, what it returns, and which tables each operation may touch. Odin types and OpenAPI are generated from it.
-- **Mistakes fail at compile time**: a handler that touches a table it has no right to, or returns an undeclared error, does not compile.
-- **Readable, mutation-tested specs**: a story is a plain table of requests and expected answers. One command runs them all, then injects faults into your code one at a time to surface anything your stories missed.
-- **Real SQL, enforced**: write full Postgres or SQLite queries in `.sql` files. The database enforces that each query stays within the operation's contract.
-- **Contained failures**: handlers run inside a WebAssembly sandbox. A crash or infinite loop fails only that request while the rest of the server keeps going.
-
-## Requirements
-
-Runik builds on:
-
-- [Odin](https://odin-lang.org), with its core HTTP server (Runik carries a local copy with HTTPS support until Odin's core supports it)
-- [TypeSpec](https://typespec.io), for the contract
-- [wasmtime](https://wasmtime.dev), for the sandbox
-- [Postgres](https://www.postgresql.org) (`libpq`) or [SQLite](https://sqlite.org) for storage (custom SQL queries require Postgres 17 or 18)
-- [brotli](https://github.com/google/brotli) and [libdeflate](https://github.com/ebiggers/libdeflate), for response compression
-- [OpenSSL 3](https://www.openssl.org), when serving HTTPS directly
-
-Tested on macOS (Apple Silicon) and Debian 13. You also need Node 22+ to generate Odin code from a contract, and Docker if you want `./serve` to spin up Postgres for you (SQLite apps need no Docker).
-
-## Installation
-
-Clone the repository and run `./setup`:
+Requires macOS (Apple Silicon) or Debian 13, Node 22+, and Docker (for Postgres; SQLite apps need no Docker).
 
 ```console
+# macOS (on Debian, install llvm/lld/libpq5 via apt)
 $ brew install llvm@22 lld@22 libpq
-$ git clone [https://github.com/noppakorn-11417/runik.git](https://github.com/noppakorn-11417/runik.git)
+
+$ git clone https://github.com/noppakorn-11417/runik.git
 $ cd runik
 $ ./setup
+
+# Run an example app
+$ ./serve notes
+```
+
+## Examples
+
+| App | Description |
+|---|---|
+| [`notes/`](notes) | Minimal app exercising every core feature |
+| [`shop/`](shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
+| [`arena/`](arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
+| [`hello/`](hello) | Database-free app using `@data` and embedded `web/` assets |
+
+## Documentation
+
+- [Architecture](architecture.md) — internals, sandbox ABI, memory arenas, and database adapters
+- [Specification](SPEC.md) — guarantees and execution model
+- [Handler Guide](AGENTS.md) — how to write contracts, handlers, queries, and stories
+
+## License
+
+Licensed under the [MIT license](LICENSE).
