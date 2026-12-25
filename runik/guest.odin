@@ -45,6 +45,7 @@ Operation :: struct {
 	operation_at:    uintptr,
 	gifts:           []Gift,
 	is_step:         bool,
+	is_look_up:      bool,
 	knows_operation: bool,
 }
 
@@ -165,6 +166,7 @@ add_route :: proc(app: ^App, route: Route) {
 		caller_at       = r.caller_at,
 		operation_at    = r.operation_at,
 		is_step         = r.is_step,
+		is_look_up      = r.is_look_up,
 		knows_operation = r.knows_operation,
 	})
 	if count > 0 {

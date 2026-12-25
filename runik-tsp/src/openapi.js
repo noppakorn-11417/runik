@@ -63,7 +63,6 @@ export async function writeOpenApi(program, contract) {
     "seal-object-schemas": true,
   });
   program.reportDiagnostics(diagnostics);
-  if (contract.steps.length > 0) dropSteps(document, contract.steps);
   addLimits(document);
 
   // HTTP/1.1 does not tell a body that is empty from one that is not there, and an empty text or empty bytes
@@ -72,16 +71,19 @@ export async function writeOpenApi(program, contract) {
 
   // An operation can have a failure of its own with the same status.
   const used = {};
-  const alsoAnswers = (responses, status) => {
+  const alsoAnswers = (responses, status, ...others) => {
     const [name, schema] = OURS[status];
     const ours = { $ref: `#/components/schemas/${name}` };
     const own = responses[status]?.content["application/json"].schema;
+    const all = [ours, ...others, own].filter((one) => one !== undefined);
     responses[status] = {
       description: responses[status]?.description ?? schema.description,
-      content: { "application/json": { schema: own ? { anyOf: [ours, own] } : ours } },
+      content: { "application/json": { schema: all.length > 1 ? { anyOf: all } : ours } },
     };
     used[name] = schema;
   };
+  // And so has the step that looks up who is calling.
+  const loggedOut = contract.lookUp && Object.values(document.paths[contract.lookUp.path])[0].responses["401"]?.content["application/json"].schema;
 
   for (const { pattern, input, page, takes, gives } of contract.operations) {
     const [verb, path] = pattern.split(" ");
@@ -93,11 +95,12 @@ export async function writeOpenApi(program, contract) {
     // And the token, and not the model that TypeSpec has for one.
     if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
     if (input.length > 0) alsoAnswers(responses, 400);
-    if (takes.length > 0) alsoAnswers(responses, 401);
+    if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
   }
   if (Object.keys(used).length > 0) {
     document.components ??= {};
     document.components.schemas = { ...document.components.schemas, ...used };
   }
+  if (contract.steps.length > 0) dropSteps(document, contract.steps);
   return `${JSON.stringify(document, null, 2)}\n`;
 }

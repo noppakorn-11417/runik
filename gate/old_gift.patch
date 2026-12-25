@@ -5,7 +5,7 @@ shows: steps_run_again_with_their_turn
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -520,9 +520,7 @@
+@@ -527,9 +527,7 @@
  @(private)
  again :: proc(t: ^Turn) {
  	clear(&t.heard)
@@ -13,6 +13,6 @@ shows: steps_run_again_with_their_turn
 -		answer = nil // the rows it came from may be others now
 -	}
 +
+ 	t.renewed = nil
  	t.work = 0 // it is not at fault that others were in the way
  	t.tries += 1
- 	if t.tries > MOST_TRIES {

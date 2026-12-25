@@ -5,12 +5,11 @@ shows: the document has no step
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -63,7 +63,7 @@
-     "seal-object-schemas": true,
-   });
-   program.reportDiagnostics(diagnostics);
+@@ -101,6 +101,6 @@
+     document.components ??= {};
+     document.components.schemas = { ...document.components.schemas, ...used };
+   }
 -  if (contract.steps.length > 0) dropSteps(document, contract.steps);
 +
-   addLimits(document);
- 
-   // HTTP/1.1 does not tell a body that is empty from one that is not there, and an empty text or empty bytes
+   return `${JSON.stringify(document, null, 2)}\n`;
+ }

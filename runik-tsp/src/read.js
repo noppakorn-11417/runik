@@ -65,7 +65,7 @@ const KNOWN = {
     "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
-  Step: [...DOCS, "@step", "@reads", "@creates", "@updates", "@deletes", "@useAuth"],
+  Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@useAuth"],
   StepParameter: [...DOCS, "@answer"],
   Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
@@ -109,6 +109,7 @@ export function readContract(program, lib) {
   const tokens = program.stateMap(lib.stateKeys.tokens);
   const holdsCaller = program.stateMap(lib.stateKeys.holds);
   const stepOps = program.stateSet(lib.stateKeys.steps);
+  const ages = program.stateMap(lib.stateKeys.ages);
   const runBefore = program.stateMap(lib.stateKeys.before);
   const runAfter = program.stateMap(lib.stateKeys.after);
   const wantAnswer = program.stateSet(lib.stateKeys.answers);
@@ -131,6 +132,7 @@ export function readContract(program, lib) {
       if (kind === "Step") contradict(node ?? type, `a step cannot have ${name}: it is a part of the operations that name it`);
       else if (kind === "StepParameter") contradict(node ?? type, `a parameter of a step cannot have ${name}: it comes from the input of an operation, and that says it`);
       else if (name === "@answer") contradict(node ?? type, "@answer belongs on a parameter of a step");
+      else if (name === "@every") contradict(node ?? type, "@every belongs on a step, next to @step");
       else if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
       else refuse(node ?? type, LATER.includes(name) ? `${name} is planned, and not there yet` : `the framework cannot do ${name}`);
     }
@@ -311,7 +313,7 @@ export function readContract(program, lib) {
   };
   visit(namespace);
 
-  const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], steps: [], operations: [] };
+  const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], steps: [], lookUp: undefined, operations: [] };
 
   // A type of its own for a number or a text, so that a price is not a count.
   for (const [type, name] of scalars) {
@@ -410,6 +412,8 @@ export function readContract(program, lib) {
   const steps = new Map();
   for (const http of operations.filter(({ operation }) => stepOps.has(operation))) steps.set(http.operation, readStep(http));
   contract.steps = [...steps.values()];
+  const lookUp = readLookUp();
+  contract.lookUp = lookUp;
   for (const http of operations.filter(({ operation }) => !stepOps.has(operation))) contract.operations.push(readOperation(http));
   return contract;
 
@@ -544,9 +548,47 @@ export function readContract(program, lib) {
       gifts: [],
       input,
       waits: false,
-      takes: readCarriers(op),
+      every: ages.get(op),
+      takes: ages.has(op) ? [] : readCarriers(op), // who is calling is what it finds out
       ...answers,
     };
+  }
+
+  // The step that looks up again who is calling. Its input comes from the token, and it returns what a token holds.
+  function readLookUp() {
+    const [first, ...others] = [...steps.keys()].filter((op) => ages.has(op));
+    if (first === undefined) return undefined;
+    for (const op of others) contradict(op, `an app looks up in one step who is calling, and that is ${first.name}`);
+    const step = steps.get(first);
+    if (!/^(0s|[1-9][0-9]{0,4}[dhms])$/.test(step.every)) contradict(first, `${JSON.stringify(step.every)} is not how old a token may get, which looks like 5m, 90s or 0s`);
+    if (token === undefined) {
+      contradict(first, "@every looks up again who is calling, and no model has @token");
+      return step;
+    }
+    const { model } = contract.token;
+    if (step.data !== model) contradict(first, `@every looks up again who is calling, so it returns a ${model}`);
+    if (step.caps.some(({ rights }) => rights.some((right) => right !== "Read"))) contradict(first, "a step with @every only looks, so it may read and nothing else");
+    const known = contract.models.find(({ name }) => name === model).fields;
+    for (const { wire, type, from, said } of step.input) {
+      const field = known.find((field) => field.wire === wire);
+      if (from === "answer") contradict(first, "a step with @every runs before there is an answer");
+      else if (field?.type !== type) contradict(first, `a step with @every gets its input from the token, and ${model} has ${field === undefined ? `no ${wire}` : `another type for ${wire} than ${said}`}`);
+    }
+    for (const failure of [...step.errors, ...step.taken]) {
+      const { status } = contract.failures.find(({ name }) => name === failure);
+      if (status !== 401) contradict(first, `a step with @every fails when somebody is logged out, so the status of ${failure} is 401 and not ${status}`);
+    }
+    return step;
+  }
+
+  // Who is calling is looked up before everything else, also where an operation names the step. One that gives a token to
+  // somebody who has one does it in any case: otherwise a token could be made fresh for ever.
+  function lookUpFirst(op, { before, after }, takes, gives) {
+    if (after.includes(lookUp)) contradict(op, `the step ${lookUp.step} looks up who is calling, so it runs before everything else`);
+    const isNamed = before.includes(lookUp);
+    if (isNamed && takes.length === 0) contradict(op, `the step ${lookUp.step} looks up who is calling, and everybody may call this operation`);
+    if (!isNamed && (lookUp === undefined || takes.length === 0 || gives === undefined)) return before;
+    return [lookUp, ...before.filter((step) => step !== lookUp)];
   }
 
   // The steps that run around an operation: those before it from the outside to the inside, and those after it the
@@ -567,7 +609,8 @@ export function readContract(program, lib) {
 
   // Whether the steps around an operation can run there.
   function checkSteps(op, verb, { before, after, input, takes, data, failures: named }) {
-    for (const step of [...before, ...after]) {
+    if (waits.has(op) && takes.length > 0 && lookUp?.caps.some((cap) => !cap.data)) contradict(op, `@waits has to come before the first question to the database, and the step ${lookUp.step} may ask it before the handler runs`);
+    for (const step of [...before, ...after].filter((step) => step !== lookUp)) {
       const isBefore = before.includes(step);
       for (const { wire, type, from, said } of step.input) {
         const own = input.find((field) => field.wire === wire);
@@ -604,10 +647,12 @@ export function readContract(program, lib) {
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
 
     const caps = readCaps(op, verb);
-    const { before, after } = readSteps(op);
-    const answers = readAnswers(op, caps, [...before, ...after].flatMap((step) => [...step.errors, ...step.taken]));
+    const around = readSteps(op);
+    const { after } = around;
+    const answers = readAnswers(op, caps, [...around.before, ...after].filter((step) => step !== lookUp).flatMap((step) => [...step.errors, ...step.taken]));
     const input = readInput(http);
     const takes = readCarriers(op);
+    const before = lookUpFirst(op, around, takes, answers.gives);
     checkSteps(op, verb, { before, after, input, takes, ...answers });
     const page = pages.get(op);
     if (page !== undefined) {
@@ -620,7 +665,7 @@ export function readContract(program, lib) {
       pattern: `${verb.toUpperCase()} ${http.path.replace(/\{([^}]+)\}/g, ":$1")}`,
       docs: docs(op),
       caps,
-      gifts: before.filter((step) => step.data !== "").map((step) => ({ name: step.field, type: step.data })),
+      gifts: before.filter((step) => step.data !== "" && step !== lookUp).map((step) => ({ name: step.field, type: step.data })),
       before,
       after,
       input,

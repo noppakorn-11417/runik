@@ -1,0 +1,16 @@
+The step says who is calling by now, and the handler still gets what the token says.
+
+expect: test FAILED
+shows: an_old_token_is_looked_up_again()] old: 1 times
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -558,7 +558,7 @@
+ // caller_of is who sends the request, as a handler gets to know it.
+ @(private)
+ caller_of :: proc(t: ^Turn) -> rawptr {
+-	return t.renewed if t.renewed != nil else t.caller
++	return t.caller
+ }
+ 
+ // in_program says whether the handler of a turn runs as a part of this program, and not in the sandbox.

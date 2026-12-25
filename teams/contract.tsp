@@ -10,6 +10,9 @@ using Runik;
 @useAuth(Bearer<Session>)
 namespace Teams;
 
+/** The login of the caller is over: they have logged out, or are no user any more. */
+model LoggedOut is Failure<401, "logged_out">;
+
 /** The caller is no member of this team, and hears nothing of its notes. */
 model NoMember is Failure<403, "no_member">;
 
@@ -64,6 +67,12 @@ model Session {
   user: User.id;
   role: Role;
 }
+
+/** Looks up what is true now. */
+@step
+@every("5m")
+@reads(Login, User)
+op sessionOf(login: Login.id): Session | LoggedOut;
 
 /** Who is no member of the team hears nothing of its notes. */
 @step

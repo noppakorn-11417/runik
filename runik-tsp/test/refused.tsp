@@ -394,6 +394,14 @@ op asks(
 @step
 op gives(): Bearer<Pass>; //! a step gives no token to the client: return Pass itself
 
+@step
+@every("5")
+@creates(Again)
+op renews(@answer plain: Plain, who: string, tags: int32): Thing | NotFound; //! "5" is not how old a token may get, which looks like 5m, 90s or 0s | @every looks up again who is calling, so it returns a Pass | a step with @every only looks, so it may read and nothing else | a step with @every runs before there is an answer | a step with @every gets its input from the token, and Pass has no who | a step with @every gets its input from the token, and Pass has another type for tags than int32 | a step with @every fails when somebody is logged out, so the status of Not_Found is 401 and not 404
+@step
+@every("5m")
+op renewsToo(): Pass; //! an app looks up in one step who is calling, and that is renews
+
 @route("/steps")
 interface Steps {
   @step
@@ -448,4 +456,18 @@ interface Steps {
   marked(
     @answer plain: Plain, //! @answer belongs on a parameter of a step
   ): void;
+
+  @route("/j")
+  @every("5m") //! @every belongs on a step, next to @step
+  @before(renews)
+  @useAuth(NoAuth)
+  @post
+  openAgain(): void; //! the step renews looks up who is calling, and everybody may call this operation
+
+  @route("/k")
+  @after(renews)
+  @useAuth(Bearer<Pass>)
+  @waits
+  @post
+  last(): void; //! the step renews looks up who is calling, so it runs before everything else | @waits has to come before the first question to the database, and the step renews may ask it before the handler runs
 }

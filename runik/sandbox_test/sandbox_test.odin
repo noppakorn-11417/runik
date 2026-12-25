@@ -170,6 +170,52 @@ POST /around, ["one", "two"], N
 	testing.expect_value(t, strings.count(rows.response, `"id":`), 3)
 }
 
+// When a token is old, a step says first who that is by now, and everybody after it gets to know that one. Nobody runs
+// when the step says that they are logged out.
+@(test)
+an_old_token_is_looked_up_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for module in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+		defer runtime.arena_destroy(&memory)
+		context.allocator = runtime.arena_allocator(&memory)
+		ann, gone := Visitor{name = "ann", nick = "old"}, Visitor{name = "gone"}
+		AROUND :: `{"number":0,"words":["one","two"]}`
+		around :: proc(app: ^runik.App, who: ^Visitor, is_old: bool) -> runik.Outcome {
+			out, _ := runik.call(app, "POST", "/around", AROUND, who, is_old)
+			return out
+		}
+		out := around(&app, &ann, false)
+		testing.expectf(t, strings.contains(out.response, `"name":"ann, two, 1"`), "%s %s", out.response, out.fault)
+		out = around(&app, &ann, true)
+		testing.expectf(t, strings.contains(out.response, `"name":"ann of 1, two, 1"`), "%s %s", out.response, out.fault)
+		out = around(&app, &gone, true)
+		testing.expect_value(t, out.response, `{"error":"refused","message":"logged out"}`)
+		things, _ := runik.call(&app, "GET", "/things", "")
+		testing.expect_value(t, strings.count(things.response, `"id":`), 2)
+		// What it says goes into the caps as any caller does, and stays that way when the handler starts again. Only an
+		// old token costs a question: that of the handler is the same as in GET /things, which needs no login.
+		asked := &(^Kept)(app.held).asked
+		for c in ([]struct {
+				is_old:     bool,
+				asks:       int,
+				name, nick: string,
+			}{{false, 1, `"name":"ann","way"`, `"nick":"old"`}, {true, 2, `"name":"ann of 2","way"`, `"nick":"new"`}}) {
+			before := asked^
+			out, _ = runik.call(&app, "GET", "/me", "", &ann, c.is_old)
+			testing.expectf(t, strings.count(out.response, c.nick) == 2 && strings.contains(out.response, c.name), "%s %s", out.response, out.fault)
+			testing.expect_value(t, asked^ - before, c.asks)
+		}
+		// A turn that starts from nothing looks again.
+		(^Kept)(app.held).loses = 2
+		out = around(&app, &ann, true)
+		testing.expectf(t, strings.contains(out.response, `"name":"ann of 4, two, 1"`), "%s %s", out.response, out.fault)
+	}
+}
+
 // A step can change what it was given of any JSON, as deep as it goes, and the client gets what the handler has returned.
 @(test)
 a_step_changes_no_answer :: proc(t: ^testing.T) {

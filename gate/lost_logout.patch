@@ -1,0 +1,16 @@
+A record says of an operation that it answered with a 401, and played again it does not, because nobody looks there whether a login is gone.
+
+expect: test FAILED
+shows: a_record_with_old_tokens_plays_again()]
+
+--- a/runik/journal.odin
++++ b/runik/journal.odin
+@@ -199,7 +199,7 @@
+ @(private)
+ write_record :: proc(t: ^Turn) {
+ 	r, asked := t.route, t.input
+-	if t.place == 0 && len(t.order) > len(r.order) {
++	if t.place == 0 && len(t.order) < len(r.order) {
+ 		// The step that looks up an old token ended it. A caller in a line counts as fresh, so that step would not run
+ 		// when the line is played again. It gets one of its own.
+ 		r, asked = runs_now(t), input_of(t)

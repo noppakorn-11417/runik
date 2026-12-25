@@ -2,6 +2,12 @@ package teams
 
 import "../runik"
 
+teams_session_of :: proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (session: Session, err: Teams_Session_Of_Error) {
+	login := runik.read(&caps.logins, input.login, Logged_Out{"log in again"}) or_return
+	user := runik.read(&caps.users, login.user, Logged_Out{"this user is gone"}) or_return
+	return Session{login = login.id, user = user.id, role = user.role}, nil
+}
+
 teams_member :: proc(caps: ^Teams_Member_Caps, input: Teams_Member_Request) -> (Member, Teams_Member_Error) {
 	for member in runik.find(&caps.members, "user", caps.caller.user) {
 		if member.team == input.team {

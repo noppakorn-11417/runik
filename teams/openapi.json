@@ -21,7 +21,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Unauthenticated"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
                 }
               }
             }
@@ -73,7 +80,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Unauthenticated"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
                 }
               }
             }
@@ -129,7 +143,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Unauthenticated"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
                 }
               }
             }
@@ -182,6 +203,30 @@
         "type": "integer",
         "format": "int64",
         "description": "The id of a row. The framework hands them out, counting from 1 for each table."
+      },
+      "LoggedOut": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "logged_out"
+            ],
+            "description": "What went wrong, for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for people."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "The login of the caller is over: they have logged out, or are no user any more."
       },
       "NoMember": {
         "type": "object",

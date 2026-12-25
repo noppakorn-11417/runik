@@ -848,7 +848,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		if r.caller == nil {
 			return stop(v, "it asks who is calling, and its caps have no caller")
 		}
-		return prepare(v, {type = type_info_of(r.caller), values = one_value(t.caller)})
+		return prepare(v, {type = type_info_of(r.caller), values = one_value(caller_of(t))})
 	case .Gift:
 		for gift in r.gifts {
 			if gift.step != q.limit {
@@ -873,21 +873,21 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			return stop(v, "it failed in a way the contract does not have")
 		}
 		data: rawptr
-		keeps := t.order[t.place].keeps
+		kept := kept_for_later(t)
 		switch {
 		case done.failure > 0 || r.data == nil:
-		case keeps >= 0 && t.given[keeps] != nil:
+		case kept != nil && kept^ != nil:
 			// It has returned this in an earlier run. Another copy at every start could fill the memory of this side.
-			data = t.given[keeps]
-		case keeps >= 0 || r == t.route:
+			data = kept^
+		case kept != nil || r == t.route:
 			type := type_info_of(r.data)
 			data = new_value(type)
 			// A page and JSON are written in conclude, before the module goes on.
-			v.lends = keeps < 0 && (r.page != nil || body_kind(type) == .Json)
+			v.lends = kept == nil && (r.page != nil || body_kind(type) == .Json)
 			defer v.lends = false
 			copy_out(v, memory, done.data, type, data, done.frames) or_return
-			if keeps >= 0 {
-				t.given[keeps] = data
+			if kept != nil {
+				kept^ = data
 			}
 		}
 		if conclude(t, data, done.failure, done.message) {

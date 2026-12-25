@@ -122,10 +122,14 @@ route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typei
 // step ties a step to its handler. A step is an operation without an address: it runs before or after the handlers of
 // the operations that name it, as a part of their turn and with rights of its own. `pattern` is what a story calls it,
 // as in "step member". What it returns is in the caps of the handler, in the field with its name.
-step :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+//
+// The one with `every`, such as "5m", looks up again who is calling. Its input comes from the token of the caller, and
+// what it returns is the caller from then on. It runs before everything else when the token is older than that, and
+// whatever its age is where an operation names it in `before`.
+step :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, every := "", name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
-	r.is_step = true
+	r.is_step, r.every, r.is_look_up = true, every, every != ""
 	add_route(app, r)
 }
 
@@ -226,7 +230,7 @@ find_gifts :: proc(r: ^Route, routes: []$R) -> (lost: string) {
 		if step == nil {
 			return name
 		}
-		if step.data == nil {
+		if step.data == nil || step.is_look_up {
 			continue
 		}
 		for j in 0 ..< fields.field_count {
@@ -252,8 +256,11 @@ Route :: struct {
 	is_step:  bool, // it has no address, and runs before or after the operations that name it
 	before:   [dynamic]string, // the steps that run before its handler, by their names in the contract
 	after:    [dynamic]string, // and after it
+	every:    string, // of the step that looks a login up again: how old a token may get, as in "5m"
+	is_look_up: bool, // it is that step. What it returns is the caller, and no field of its own in the caps
 	gifts:    [dynamic]Gift, // the fields of its caps that the steps before it fill in
 	order:    []Part, // what a turn of it runs, one after the other. Only the program knows, and not the module
+	when_old: []Part, // the same when the token of its caller is old: that is looked up first
 	knows_operation: bool, // the caps of a step say for which operation it runs
 	operation_at: uintptr, // where
 	caps:     typeid,
@@ -295,16 +302,25 @@ Gift :: struct {
 @(private)
 Part :: struct {
 	route: ^Route, // its own, with its rights and failures
-	keeps: int, // where in Turn.given its answer goes, for those that come later. -1 when nobody asks for it
+	keeps: int, // where in Turn.given its answer goes, for those that come later. Or one of the two below
 	feeds: []Feed, // of the input of a step
 }
 
-// Feed is a field of the input of a step. It is one of the input of the operation, or what the handler answered.
+@(private)
+FOR_NOBODY :: -1 // nobody asks for its answer
+@(private)
+AS_CALLER :: -2 // its answer is who is calling, from then on
+
+// Feed is a field of the input of a step.
 @(private)
 Feed :: struct {
-	from, to:  uintptr,
-	size:      int,
-	is_answer: bool,
+	from, to: uintptr,
+	size:     int,
+	source:   enum u8 {
+		Input, // of the operation
+		Answer, // of its handler
+		Token, // of the caller
+	},
 }
 
 // Input_Field is what the tag of a field of an input says, read once when the app opens.

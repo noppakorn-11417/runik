@@ -1,0 +1,18 @@
+A token without what the step asks for is looked up all the same, with a zero in that place.
+
+expect: test FAILED
+shows: an_old_token_is_looked_up_again()] without a user: 0 times
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -381,9 +381,7 @@
+ 		}
+ 		fields := runtime.type_info_base(type_info_of(app.token.type)).variant.(^runtime.Type_Info_Struct)
+ 		for needed in look_up.fields {
+-			if i := field_named(fields, needed.name); !given[i] && !is_maybe(fields.types[i]) {
+-				return {}, false, .Old_Model
+-			}
++			_ = field_named(fields, needed.name)
+ 		}
+ 	}
+ 	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more.

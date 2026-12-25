@@ -70,6 +70,8 @@ Turn :: struct {
 	since:    time.Tick, // when it came
 	input:    rawptr, // what the client gave, as the operation takes it
 	caller:   rawptr, // who sends it, for an operation that wants to know. nil for the others
+	is_old:   bool, // that comes from a token of some age, so a step looks it up first
+	renewed:  rawptr, // what that step has returned: who sends it, as of now. nil when it did not run
 	memory:   runtime.Allocator, // of the turn. It lasts until the answer is sent
 	over:     proc(t: ^Turn), // is called when the turn has its outcome, on the thread that started it. May be nil
 	ctx:      rawptr, // of whoever started it
@@ -237,10 +239,10 @@ close :: proc(app: ^App) {
 		delete(r.before)
 		delete(r.after)
 		delete(r.gifts)
-		for part in r.order {
+		for part in r.when_old {
 			delete(part.feeds)
 		}
-		delete(r.order)
+		delete(r.when_old) // r.order is a part of it
 		if r.page != nil {
 			delete(r.page.pieces)
 			free(r.page)
@@ -264,8 +266,8 @@ close :: proc(app: ^App) {
 
 // call answers one request, and comes back when the turn is over. It is how tests ask, on a thread that may
 // get an event loop. The outcome lives in context.allocator, which is the memory of the turn. `caller` is who asks, for
-// an operation that wants to know.
-call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil) -> (out: Outcome, r: ^Route) {
+// an operation that wants to know, and with `is_old` a step looks that up first.
+call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil, is_old := false) -> (out: Outcome, r: ^Route) {
 	context.temp_allocator = context.allocator
 	nbio.ensure_thread_event_loop()
 	input: rawptr
@@ -280,6 +282,7 @@ call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil) -> (
 		id     = next_request(),
 		input  = input,
 		caller = caller if r.caller != nil else nil,
+		is_old = is_old,
 		memory = context.allocator,
 	}
 	play(&t)
@@ -408,7 +411,7 @@ start :: proc(t: ^Turn) {
 begin :: proc(t: ^Turn) {
 	context.allocator, context.temp_allocator = t.memory, t.memory
 	if t.order == nil {
-		t.order = t.route.order
+		t.order = t.route.when_old if t.is_old else t.route.order
 		if len(t.order) > 1 {
 			t.given = make([]rawptr, len(t.route.before) + 1)
 		}
@@ -421,12 +424,12 @@ begin :: proc(t: ^Turn) {
 			}
 		}
 	}
-	if t.app.no_database && t.route.stores {
+	if t.app.no_database && stores(t) {
 		unavailable(t, "the app runs without its database")
 		finished(t)
 		return
 	}
-	if t.app.adapter == nil || !t.route.stores {
+	if t.app.adapter == nil || !stores(t) {
 		run_handler(t)
 		return
 	}
@@ -527,6 +530,7 @@ again :: proc(t: ^Turn) {
 	for &answer in t.given {
 		answer = nil // the rows it came from may be others now
 	}
+	t.renewed = nil
 	t.work = 0 // it is not at fault that others were in the way
 	t.tries += 1
 	if t.tries > MOST_TRIES {
@@ -547,6 +551,18 @@ again :: proc(t: ^Turn) {
 // runs_now is the step or the handler that a turn has come to. It decides what the turn may ask at this moment.
 runs_now :: proc(t: ^Turn) -> ^Route {
 	return t.order[t.place].route
+}
+
+// stores says whether anybody in a turn may ask the database.
+@(private)
+stores :: proc(t: ^Turn) -> bool {
+	return t.route.stores || t.is_old && t.app.token.look_up.stores
+}
+
+// caller_of is who sends the request, as a handler gets to know it.
+@(private)
+caller_of :: proc(t: ^Turn) -> rawptr {
+	return t.renewed if t.renewed != nil else t.caller
 }
 
 // in_program says whether the handler of a turn runs as a part of this program, and not in the sandbox.
@@ -932,7 +948,15 @@ input_of :: proc(t: ^Turn) -> rawptr {
 	}
 	input := new_value(request_type(part.route))
 	for f in part.feeds {
-		from := t.given[len(t.route.before)] if f.is_answer else t.input
+		from: rawptr
+		switch f.source {
+		case .Input:
+			from = t.input
+		case .Answer:
+			from = t.given[len(t.route.before)]
+		case .Token:
+			from = t.caller
+		}
 		mem.copy(rawptr(uintptr(input) + f.to), rawptr(uintptr(from) + f.from), f.size)
 	}
 	return input
@@ -978,7 +1002,7 @@ caps_of :: proc(t: ^Turn) -> rawptr {
 		(^Raw_Cap)(uintptr(caps) + grant.at)^ = {t, grant.table}
 	}
 	if r.caller != nil {
-		mem.copy(rawptr(uintptr(caps) + r.caller_at), t.caller, type_info_of(r.caller).size)
+		mem.copy(rawptr(uintptr(caps) + r.caller_at), caller_of(t), type_info_of(r.caller).size)
 	}
 	if r.knows_operation {
 		(^string)(uintptr(caps) + r.operation_at)^ = t.route.pattern
@@ -1037,22 +1061,38 @@ perform_in_program :: proc(t: ^Turn) {
 // finish receives the results of a handler in this program, or of a step. What they point at still belongs to the turn.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
-	data: rawptr
+	data: any
 	failure: int
 	message: string
 	for result in results {
-		type := type_info_of(result.id)
 		if is_failure(result.id) {
 			if failure = int(reflect.get_union_variant_raw_tag(result)); failure > 0 {
 				message = (^string)(result.data)^
 			}
-		} else if data = result.data; t.stop == .No && dangles(data, type, t.frames) {
+			continue
+		}
+		data = result
+		if t.stop == .No && dangles(data.data, type_info_of(data.id), t.frames) {
 			fail(t, DANGLING)
-		} else if keeps := t.order[t.place].keeps; t.stop == .No && keeps >= 0 {
-			t.given[keeps] = copy_of(data, type) // `results` is gone when somebody after this asks for it
 		}
 	}
-	t.goes_on = conclude(t, data, failure, message)
+	if kept := kept_for_later(t); kept != nil && data != nil && failure == 0 && t.stop == .No {
+		kept^ = copy_of(data.data, type_info_of(data.id)) // `results` is gone when somebody after this asks for it
+	}
+	t.goes_on = conclude(t, data.data, failure, message)
+}
+
+// kept_for_later is where the answer of the one that runs now goes, when somebody after it asks for that.
+@(private)
+kept_for_later :: proc(t: ^Turn) -> ^rawptr {
+	switch keeps := t.order[t.place].keeps; keeps {
+	case FOR_NOBODY:
+		return nil
+	case AS_CALLER:
+		return &t.renewed
+	case:
+		return &t.given[keeps]
+	}
 }
 
 @(private)

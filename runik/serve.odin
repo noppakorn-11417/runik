@@ -221,18 +221,20 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		since  = since,
 		input  = input,
 		caller = admitted.caller,
+		is_old = admitted.is_old,
 		memory = context.allocator,
 		ctx    = ctx,
 		over = proc(t: ^Turn) {
 			ctx := (^http.Ctx)(t.ctx)
 			context.temp_allocator = http.temp_allocator(ctx)
+			ask_to_log_in(ctx, t)
 			if !t.app.quiet {
 				request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
 			}
 			send(ctx, t.out, t.id) // after this the turn may be gone
 		},
 	}
-	if app.sandbox.ready != nil || !(route.waits || route.stores && app.adapter != nil) {
+	if app.sandbox.ready != nil || !(route.waits || stores(&turn) && app.adapter != nil) {
 		start(http.context_add(ctx, turn))
 		return
 	}
@@ -283,6 +285,7 @@ run_native :: proc(front: ^Front) {
 			play(&job.turn)
 			call_there(job.loop, job, proc(_: ^nbio.Operation, job: ^Job) {
 				context.temp_allocator = http.temp_allocator(job.ctx)
+				ask_to_log_in(job.ctx, &job.turn)
 				// The copy is made here, on the thread of the server, for the same reason.
 				out := Outcome {
 					status    = job.turn.out.status,
