@@ -1,19 +1,19 @@
-A thread ends while a connection to Postgres is still made for it, and that one wakes an event loop that is gone.
+A thread ends without having heard of the connections to Postgres that are made for it. It is slow here, so nothing else
+goes wrong: otherwise a connection sometimes wakes an event loop that is gone, and the program ends.
 
 expect: test FAILED
 shows: a connection is still made for a thread that is gone
 
 --- a/runik/postgres/line.odin
 +++ b/runik/postgres/line.odin
-@@ -341,11 +341,6 @@
- 	if my.store != (^Store)(app.held) || my.store == nil {
+@@ -342,8 +342,8 @@
  		return
  	}
--	for line in my.lines {
+ 	for line in my.lines {
 -		for line.state == .Opening {
 -			nbio.tick(10 * time.Millisecond)
--		}
--	}
++		if line.state == .Opening {
++			time.sleep(2 * time.Second) // it is made by then, and wakes a thread that is still there
+ 		}
+ 	}
  }
- 
- opened :: proc(_: ^nbio.Operation, o: ^Opening) {
