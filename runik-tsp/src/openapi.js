@@ -1,14 +1,19 @@
 // The OpenAPI document comes from TypeSpec's own emitter. What the framework adds to every contract is
-// added here: a request that does not fit is answered with 400 before the handler runs.
+// added here: a request that does not fit is answered with 400 before the handler runs, and one that needs a login and
+// has none with 401.
 
 import { getOpenAPI3 } from "@typespec/openapi3";
 
-const INVALID = {
+const failure = (code, description) => ({
   type: "object",
-  description: "The request does not fit the contract.",
+  description,
   required: ["error", "message"],
-  properties: { error: { type: "string", enum: ["invalid"] }, message: { type: "string" } },
+  properties: { error: { type: "string", enum: [code] }, message: { type: "string" } },
   additionalProperties: false,
+});
+const OURS = {
+  400: ["Invalid", failure("invalid", "The request does not fit the contract.")],
+  401: ["Unauthenticated", failure("unauthenticated", "There is no login, or it is over.")],
 };
 
 // JSON Schema only takes `format` for a remark, so the limits of a number are written out. Those of an
@@ -46,26 +51,34 @@ export async function writeOpenApi(program, contract) {
   // are a value. So such a body may be left out.
   const canBeEmpty = (type) => type === "string" || type === "runik.Bytes" || contract.scalars.some((scalar) => scalar.name === type && canBeEmpty(scalar.type));
 
-  let isUsed = false;
-  for (const { pattern, input, page } of contract.operations) {
+  // An operation can have a failure of its own with the same status.
+  const used = {};
+  const alsoAnswers = (responses, status) => {
+    const [name, schema] = OURS[status];
+    const ours = { $ref: `#/components/schemas/${name}` };
+    const own = responses[status]?.content["application/json"].schema;
+    responses[status] = {
+      description: responses[status]?.description ?? schema.description,
+      content: { "application/json": { schema: own ? { anyOf: [ours, own] } : ours } },
+    };
+    used[name] = schema;
+  };
+
+  for (const { pattern, input, page, takes, gives } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const operation = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
     const { responses } = operation;
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };
-    if (input.length === 0) continue;
-    const invalid = { $ref: "#/components/schemas/Invalid" };
-    const own = responses["400"]?.content["application/json"].schema;
-    responses["400"] = {
-      description: responses["400"]?.description ?? INVALID.description,
-      content: { "application/json": { schema: own ? { anyOf: [invalid, own] } : invalid } },
-    };
-    isUsed = true;
+    // And the token, and not the model that TypeSpec has for one.
+    if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
+    if (input.length > 0) alsoAnswers(responses, 400);
+    if (takes.length > 0) alsoAnswers(responses, 401);
   }
-  if (isUsed) {
+  if (Object.keys(used).length > 0) {
     document.components ??= {};
-    document.components.schemas = { ...document.components.schemas, Invalid: INVALID };
+    document.components.schemas = { ...document.components.schemas, ...used };
   }
   return `${JSON.stringify(document, null, 2)}\n`;
 }

@@ -46,6 +46,15 @@ Customer :: struct {
 	code: Maybe(string),
 }
 
+// What the shop knows of whoever asks.
+Visitor :: struct {
+	customer:  Customer_Id,
+	state:     Order_State,
+	post_code: Post_Code `json:"postCode"`,
+	since:     runik.Time,
+	nick:      Maybe(string),
+}
+
 Numbers :: struct {
 	tiny:     i8,
 	small:    i16,
@@ -94,10 +103,10 @@ Anything :: struct {
 	many:  []runik.Json,
 }
 
-Name_Taken :: distinct runik.Failure(409)
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
+Name_Taken :: distinct runik.Failure(409)
 
 // POST /numbers
 // Works on nothing but its input.
@@ -292,8 +301,42 @@ Customers_Rename_Request :: struct {
 }
 Customers_Rename_Error :: union {Not_Found}
 
+// POST /visit
+// Everybody may begin one.
+// The client gets a token with the Visitor in it.
+Visits_Begin :: #type proc(caps: ^Visits_Begin_Caps, input: Visits_Begin_Request) -> (Visitor, Visits_Begin_Error)
+Visits_Begin_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Visits_Begin_Error),
+	sql:       runik.Sql({.Read}, Visits_Begin_Error),
+}
+Visits_Begin_Request :: struct {
+	customer: Customer_Id,
+}
+Visits_Begin_Error :: union {Not_Found}
+
+// GET /visit
+Visits_Read :: #type proc(caps: ^Visits_Read_Caps) -> Visitor
+Visits_Read_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+}
+
+// PUT /visit
+// A new token for the same visitor.
+// The client gets a token with the Visitor in it.
+Visits_Renew :: #type proc(caps: ^Visits_Renew_Caps, input: Visits_Renew_Request) -> Visitor
+Visits_Renew_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+}
+Visits_Renew_Request :: struct {
+	nick: Maybe(string),
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
+	runik.token(app, Visitor, "12h")
 	runik.table(app, "orders", Order)
 	runik.index(app, Order, "state", "placed_at")
 	runik.index(app, Order, "placed_at")
@@ -315,6 +358,9 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /orders/:id/pay", Orders_Pay, orders_pay)
 	runik.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)
 	runik.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
+	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer)
+	runik.route(app, "GET /visit", Visits_Read, visits_read, takes = {.Bearer})
+	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer)
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))

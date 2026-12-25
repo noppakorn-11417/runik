@@ -61,6 +61,21 @@ extern dec updates(target: Operation, ...tables: Model[]);
 /** The operation may remove rows from these tables. */
 extern dec deletes(target: Operation, ...tables: Model[]);
 
+/**
+ * What the app knows of whoever calls, and for how long that is good: `@token("30d")`. It travels sealed, as a
+ * PASETO, and a handler finds it in `caps.caller`. Each field is one number, text, bool, enum, time or id. The
+ * namespace of the service then says who may call, as in `@useAuth(Bearer<Session>)`, and an operation that is open
+ * to everybody says `@useAuth(NoAuth)`.
+ */
+extern dec token(target: Model, life: valueof string);
+
+/** The token of the caller comes in the header Authorization. As an answer it is a new token, as a text. */
+@holds(Caller)
+model Bearer<Caller extends {}> is TypeSpec.Http.BearerAuth;
+
+/** What is in a token that travels like this. Only for the models above. */
+extern dec holds(target: Model, caller: Model);
+
 /** Whose row this is. Not supported yet. */
 extern dec owner(target: ModelProperty);
 

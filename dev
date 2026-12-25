@@ -23,4 +23,5 @@ tools/module "$app" "$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true
 .odin/odin build "$app" -define:RUNIK_MODULE="$PWD/build/$name.dev.wasm" -define:RUNIK_DEV=true -out:"build/${name}_dev"
 DATABASE_URL=$(tools/database "$name" "$("build/${name}_dev" database)")
 export DATABASE_URL
-exec "$PWD/build/${name}_dev" serve "$@"
+keys=$(tools/token_keys "$name" "build/${name}_dev")
+exec "$PWD/build/${name}_dev" serve ${keys:+--token-keys "$keys"} "$@"

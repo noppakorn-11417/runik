@@ -22,7 +22,7 @@ export RUNIK_TEST_DATABASE
 # when a story of this change still waits for ./accept. What passed there does not run again for each change.
 whole="$work/whole" copy="$work/project"
 mkdir -p "$whole/build"
-cp -R runik runik-tsp hello notes shop arena tools check setup package.json compose.yaml "$whole/"
+cp -R runik runik-tsp hello notes shop arena teams tools check setup package.json compose.yaml "$whole/"
 for shared in .odin node_modules; do
 	ln -s "$PWD/$shared" "$whole/$shared"
 done
