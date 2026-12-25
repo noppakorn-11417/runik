@@ -9,7 +9,7 @@ An app is a contract, handlers and stories. The contract, `contract.tsp`, says w
 ## Follow a request
 
 1. **Take the connection.** One thread of the server accepts it, and it stays with this thread until it closes. What a request waits for comes back to the event loop there, so a request ends on the thread where it began.
-2. **Find the operation.** The method and the path pick an operation of the contract, and the path, the query and the body become its input. What does not fit the contract is answered here, with 400, 404 or 405, and no handler hears of it.
+2. **Find the operation.** The method and the path pick an operation of the contract. When it needs a login, the token of the request is opened now, before the body is read. Then the path, the query and the body become the input. What does not fit the contract is answered here, with 400, 401, 404 or 405, and no handler hears of it.
 3. **Run the handler.** It runs in a WebAssembly sandbox. Its `caps` hold the rights that the contract gives it, and they are its only way to data. A word such as `runik.read` puts a question, and the adapter of the app's database answers it.
 4. **Save, then answer.** When the handler has returned, the adapter saves what it wrote. Only then does the client get its answer. When the handler returns a failure, nothing of what it wrote stays.
 
@@ -35,7 +35,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 
 | Responsibility | Where |
 |---|---|
-| The example apps: contracts, handlers, queries, pages, stories | [notes/](notes), [shop/](shop), [arena/](arena), [hello/](hello) |
+| The example apps: contracts, handlers, queries, pages, stories | [notes/](notes), [shop/](shop), [arena/](arena), [teams/](teams), [hello/](hello) |
 | From `contract.tsp` to Odin and OpenAPI | [runik-tsp/](runik-tsp) |
 | What handlers and generated contracts are written with | `words.odin`, `question.odin` and `contract.odin` in [runik/](runik) |
 | Turns, input and answers, the sandbox, stories, the log | the other files of [runik/](runik) |
@@ -81,6 +81,7 @@ A handler that crashes, never ends or takes too much memory fails its own reques
 
 - **One source, built twice.** `./release` builds the app for `freestanding_wasm64p32` first, and puts the module that comes out into the program. An `int` is as wide in there, and plain data lies in memory the same way. Only a pointer is different: 4 bytes, counted from the start of the module's memory. So a value crosses as a copy with its pointers moved, and is never written as text in between.
 - **Two ways out.** `ask` puts a question and says how long the answer is. `take` has the answer written where the module has made room for it. A module that wants anything else from outside does not start. So there is no file, no network and no clock in there.
+- **A token stays outside.** The program opens it, and only what was in it goes in, as the input does. So a handler that somebody took over finds no token and no key. `core:crypto` also says that it cannot keep its timing secret in WebAssembly.
 - **Nothing that comes out is trusted.** Every address and every length has to lie inside the module's memory, and every question has to be one that the contract allows. When the app opens, a fingerprint shows whether the module has the same tables, operations and types.
 - **Used again, and as good as new.** An instance is the module with a memory of its own. Making one takes longer than what most handlers do in it, so a thread keeps the one it had. After each run its memory is made what it was: the stack that the run had and all memory that was handed out are zeroed, and the data is copied back. The constants of the module are read-only for the processor, so they need no copy. An instance whose handler crashed is thrown away, and so is one that had more than 1 MB in use.
 - **A small stack first.** A run starts with 4 KB of stack, because all of that is zeroed after it. A handler that needs more is stopped there and runs again with 64 KB. When that helps, every later turn of its operation starts with 64 KB.
@@ -130,12 +131,13 @@ The kernel also holds what a client sent and nobody has read yet, up to about 12
 3. **HTTPS** is a second port for the same threads and handlers, and OpenSSL does the TLS. The files of the certificate are looked at once a second. A new pair counts for the connections that come after it, and the open ones keep theirs.
 4. **Reading.** HTTP/1.0 and HTTP/1.1, and one request of a connection at a time. The head and all of the body are read before the turn begins. Bytes of the next request wait until the answer is sent.
 5. **The operation** (`match` in [turn.odin](runik/turn.odin)). When two patterns fit, the one with the earlier fixed segment wins, so `/notes/overdue` goes before `/notes/:id`. A `HEAD` is answered as a `GET`, without the body. When no pattern fits, a `GET` may still ask for a file of `web/`. Those are inside the program, each with an ETag.
-6. **The input** ([bind.odin](runik/bind.odin)). The pattern says what comes from the path. The rest comes from the body, or from the query when the method has no body, unless the contract says otherwise. The values are read right into the struct that the handler gets. What is missing, unknown, there twice or against its rule is a 400.
-7. **The turn.** The handler runs on this thread, and the other connections of the thread wait while it does. The limit on its work ends a run after about a tenth of a second. With SQLite the questions run here as well. When the client goes away, the turn goes on to its end all the same, and only its answer is lost.
-8. **The answer** is JSON, a page, a text or bytes, as the contract says. All of it is in memory before its first byte goes out. A page is read once, when the app opens, and every value in it is escaped. With `--compress` a page, a text or JSON of 1 KB or more goes out as brotli or gzip to a client that takes that. A 500 and a 503 have the id of the request in `X-Request-Id`.
-9. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client half a second to end the other. So the client can still read the whole answer. A thread with 512 connections or more ends both at once, and only a client that still sends may miss something.
-10. **Shutdown.** The first Ctrl-C or SIGTERM stops accepting and closes the idle connections. Requests that are under way get their answers, with `Connection: close`. There is no deadline for all of them, only the limits that each has. A second signal ends the program at once.
-11. **Observability.** Each request writes one line to stderr, unless `--quiet` leaves it out: the time, its id, the operation, the status and how long it took. One that the server could not read to its end, such as a body that is too large, has none. An id such as `4k2-a17` names the run of the program, the thread, and the number of the request on that thread. The line has the operation and not the path, because somebody may have typed a name into a path. A thread writes its lines together, once in a round of its loop. With `--record` every turn also becomes a line of a story, which `replay` can play.
+6. **Who is calling** (`admit` in [token.odin](runik/token.odin)). In an app with logins this comes between the head and the body of a request: it finds the operation, and when that needs a login it opens the token. A client without a good one gets its 401 there, and the server ends the connection when a body was on its way. The keys are in a list that a thread reads without a lock. When the file changes, a new list takes its place, and the old one stays until the app closes, because somebody may still look at it.
+7. **The input** ([bind.odin](runik/bind.odin)). The pattern says what comes from the path. The rest comes from the body, or from the query when the method has no body, unless the contract says otherwise. The values are read right into the struct that the handler gets. What is missing, unknown, there twice or against its rule is a 400.
+8. **The turn.** The handler runs on this thread, and the other connections of the thread wait while it does. The limit on its work ends a run after about a tenth of a second. With SQLite the questions run here as well. When the client goes away, the turn goes on to its end all the same, and only its answer is lost.
+9. **The answer** is JSON, a page, a text or bytes, as the contract says. All of it is in memory before its first byte goes out. A page is read once, when the app opens, and every value in it is escaped. With `--compress` a page, a text or JSON of 1 KB or more goes out as brotli or gzip to a client that takes that. A 500 and a 503 have the id of the request in `X-Request-Id`.
+10. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client half a second to end the other. So the client can still read the whole answer. A thread with 512 connections or more ends both at once, and only a client that still sends may miss something.
+11. **Shutdown.** The first Ctrl-C or SIGTERM stops accepting and closes the idle connections. Requests that are under way get their answers, with `Connection: close`. There is no deadline for all of them, only the limits that each has. A second signal ends the program at once.
+12. **Observability.** Each request writes one line to stderr, unless `--quiet` leaves it out: the time, its id, the operation, the status and how long it took. One that the server could not read to its end, such as a body that is too large, has none. An id such as `4k2-a17` names the run of the program, the thread, and the number of the request on that thread. The line has the operation and not the path, because somebody may have typed a name into a path. A thread writes its lines together, once in a round of its loop. With `--record` every turn also becomes a line of a story, which `replay` can play.
 
 ## The databases
 
@@ -212,6 +214,7 @@ The files are in `runik/` when nothing else is said.
 | Words, and the questions they become | `words.odin`, `question.odin` |
 | The sandbox | `sandbox.odin`, `guest.odin`, `wasmtime/` |
 | Requests and answers | `serve.odin`, `web.odin`, `page.odin`, `compress.odin` |
+| Who is calling: tokens and their keys | `token.odin`, `paseto/paseto.odin` |
 | Rows that come with the app | `data.odin` |
 | Time, random numbers, the log, the memory of a turn | `time.odin`, `chance.odin`, `log.odin`, `memory.odin` |
 | The commands of a program | `command.odin` |
@@ -222,7 +225,6 @@ The files are in `runik/` when nothing else is said.
 | Reading a request, sending an answer | `http/scanner.odin`, `http/respond.odin`, and the headers of both in `http/server.odin` |
 | Blocks of memory, limits for clients | `http/arena.odin`, `http/limits.odin` |
 | TLS | `https/https.odin`, `http/nbio_tls/` |
-| Sealed tokens, as PASETO v4 | `paseto/paseto.odin` |
 | Postgres: connections, and turns on them | `postgres/line.odin` |
 | Postgres: opening, tables, rights, `begin`, `ask` and `finish` | `postgres/postgres.odin` |
 | Postgres: what a query may do, and what it does | `postgres/queries.odin`, `postgres/plans.odin` |

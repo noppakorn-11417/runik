@@ -167,10 +167,14 @@ when DEV {
 
 	// opens is how a program that was built again is tried before it takes over: it opens the app and stops.
 	@(private)
-	opens :: proc(contract: proc(app: ^App)) -> (exit_code: int) {
+	opens :: proc(contract: proc(app: ^App), o: Options) -> (exit_code: int) {
 		app: App
 		defer close(&app)
-		if problem := open(&app, contract, os.get_env("DATABASE_URL", context.allocator), module_inside()); problem != "" {
+		problem := open(&app, contract, os.get_env("DATABASE_URL", context.allocator), module_inside())
+		if problem == "" && keys_missing(&app, o.token_keys) != "" {
+			problem = "it has logins now, or none any more: start ./dev again, which sees to the keys"
+		}
+		if problem != "" {
 			fmt.eprintln(problem)
 			return 1
 		}
@@ -193,6 +197,7 @@ when DEV {
 	@(private)
 	dev_leave :: proc() {
 		sync.guard(&dev.lock)
+		assert(dev.busy > 0, "a request is answered that never came through dev_enter")
 		dev.busy -= 1
 		if dev.busy == 0 && dev.paused {
 			sync.cond_signal(&dev.idle)
@@ -463,7 +468,7 @@ when DEV {
 			refused(w, what, "the program does not compile", output)
 			return
 		}
-		if output, ok := run_tool({next, "opens"}); !ok {
+		if output, ok := run_tool(slice.concatenate([][]string{{next, "opens"}, os.args[2:]}, context.temp_allocator)); !ok {
 			refused(w, what, "the new program does not open", output)
 			return
 		}

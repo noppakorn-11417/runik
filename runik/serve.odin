@@ -57,12 +57,22 @@ memory_of_machine :: proc() -> int {
 // Without an address it answers on 127.0.0.1. With `https` the same threads answer HTTPS on another port of
 // the same address.
 @(private)
-serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}) -> (problem: string) {
+serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}, token_keys := "") -> (problem: string) {
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
 	}
 	defer delete(front.waiting)
+	key_file := Key_File {
+		app  = app,
+		path = token_keys,
+	}
+	if app.token.type != nil {
+		if problem = open_keys(&key_file); problem != "" {
+			return
+		}
+	}
+	line := [?]http.Handler{http.handler(&front, admit), http.body_parser, http.handler(&front, answer)}
 	certificate: tls.Certificate
 	defer tls.close(&certificate) // after the server is gone
 	if _, ok := https.port.?; ok {
@@ -80,7 +90,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_count         = threads,
 		memory               = memory_of_machine() / 2 / threads,
 		request_limits       = {max_size = 16 * mem.Kilobyte},
-		handlers             = {http.body_parser, http.handler(&front, answer)},
+		handlers             = line[:] if app.token.type != nil else line[1:],
 		thread_initializer   = gather,
 		thread_deinitializer = proc() {
 			write_gathered()
@@ -95,6 +105,10 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		if socket, problem = dev_listen(&server, address, port); problem != "" {
 			return
 		}
+		// http.listen does this. The keys are watched on it.
+		if err := nbio.acquire_thread_event_loop(); err != nil {
+			return fmt.aprintf("this thread gets no event loop: %v", err)
+		}
 	} else {
 		if err := http.listen(&server); err != nil {
 			if https_port, ok := https.port.?; ok {
@@ -103,11 +117,18 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 			return fmt.aprintf("cannot listen on port %d: %v", port, err)
 		}
 	}
+	defer if DEV {
+		nbio.release_thread_event_loop()
+	}
 	defer http.server_destroy(&server)
 	if certificate.provider.vtable != nil {
 		tls.watch(&certificate)
 	}
 	defer tls.stop_watching(&certificate) // while the event loop of this thread is there
+	if app.token.type != nil {
+		watch_keys(&key_file)
+	}
+	defer stop_watching_keys(&key_file)
 
 	native: ^thread.Thread
 	if app.sandbox.ready == nil {
@@ -167,14 +188,17 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	if app.compress {
 		http.context_add(ctx, accepted(ctx))
 	}
-	// The server leaves out the body of the answer to a HEAD itself.
-	method := "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
+	method := method_of(ctx)
 	body, ok := http.body_parser_collect(ctx)
 	if !ok {
 		refused(app, ctx, refuse(400, "invalid", "the body cannot be read"), now, id, method, nil, since)
 		return
 	}
-	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body))
+	admitted: Admitted
+	if known := http.context_get(ctx, Admitted); known != nil {
+		admitted = known^
+	}
+	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body), admitted)
 	if !fits {
 		if out.status == 404 && answer_with_file(app, ctx) {
 			when DEV {
@@ -195,6 +219,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		id     = id,
 		since  = since,
 		input  = input,
+		caller = admitted.caller,
 		memory = context.allocator,
 		ctx    = ctx,
 		over = proc(t: ^Turn) {
@@ -216,6 +241,12 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	sync.guard(&front.lock)
 	append(&front.waiting, job)
 	sync.cond_signal(&front.arrived)
+}
+
+// method_of takes a HEAD for a GET. The server leaves out the body of its answer itself.
+@(private)
+method_of :: proc(ctx: ^http.Ctx) -> string {
+	return "GET" if ctx.req.line.method == .Head else http.method_string(ctx.req.line.method)
 }
 
 // run_native is a thread of its own for handlers that run in this program. Such a handler waits for each
@@ -253,10 +284,11 @@ run_native :: proc(front: ^Front) {
 				context.temp_allocator = http.temp_allocator(job.ctx)
 				// The copy is made here, on the thread of the server, for the same reason.
 				out := Outcome {
-					status   = job.turn.out.status,
-					response = strings.clone(job.turn.out.response, context.temp_allocator),
-					page     = strings.clone(job.turn.out.page, context.temp_allocator),
-					content  = job.turn.out.content,
+					status    = job.turn.out.status,
+					response  = strings.clone(job.turn.out.response, context.temp_allocator),
+					page      = strings.clone(job.turn.out.page, context.temp_allocator),
+					content   = job.turn.out.content,
+					is_secret = job.turn.out.is_secret,
 				}
 				free_memory(&job.memory)
 				t := &job.turn
@@ -278,12 +310,18 @@ refused :: proc(app: ^App, ctx: ^http.Ctx, out: Outcome, now: Time, id: u64, met
 	}
 }
 
-// send gives a 500 and a 503 the id of the request, so that whoever sees one can say which it was.
+// send answers a request that came through dev_enter.
 @(private)
 send :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	when DEV {
 		dev_leave()
 	}
+	respond(ctx, out, id)
+}
+
+// respond gives a 500 and a 503 the id of the request, so that whoever sees one can say which it was.
+@(private)
+respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	ctx.res.status = http.Status(out.status)
 	if out.status == 500 || out.status == 503 {
 		http.set_header(ctx, "X-Request-Id", request_id(id))
@@ -300,5 +338,10 @@ send :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 		body, content = out.response, "application/json"
 	}
 	http.set_header(ctx, "Content-Type", content)
+	if out.is_secret {
+		http.set_header(ctx, .Cache_Control, "no-store")
+		http.respond_bytes(ctx, transmute([]byte)body)
+		return
+	}
 	http.respond_bytes(ctx, compress(ctx, transmute([]byte)body))
 }

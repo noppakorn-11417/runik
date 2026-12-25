@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds an app for production and serves it. An app on Postgres gets a database of its own in the one of
-# compose.yaml, which this starts when it is not running. An app on SQLite keeps its rows in data/<app>.db.
+# compose.yaml, which this starts when it is not running. An app on SQLite keeps its rows in data/<app>.db. The key
+# for the tokens of an app that has logins is in data/<app>.keys.
 #
 #   ./serve [app] [port]     default notes 8080
 set -eu
@@ -16,4 +17,5 @@ name=$(basename "$app")
 ./release "$app"
 DATABASE_URL=$(tools/database "$name" "$("build/${name}_release" database)")
 export DATABASE_URL
-exec "build/${name}_release" serve "$@"
+keys=$(tools/token_keys "$name" "build/${name}_release")
+exec "build/${name}_release" serve ${keys:+--token-keys "$keys"} "$@"

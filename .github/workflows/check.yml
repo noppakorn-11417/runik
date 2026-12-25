@@ -1,4 +1,4 @@
-# Every push runs ./check for the four apps. When something changed that they are made with, it also runs ./fuzz,
+# Every push runs ./check for the five apps. When something changed that they are made with, it also runs ./fuzz,
 # and ./gate/run, which breaks an app in every way that ./check promises to find. That takes long, so four
 # machines do a part of it each.
 #
@@ -85,7 +85,7 @@ jobs:
       - name: ./check
         run: |
           worst=0
-          for app in notes shop arena hello; do
+          for app in notes shop arena hello teams; do
             echo "== $app"
             code=0
             ./check --strict "$app" || code=$?
@@ -119,7 +119,7 @@ jobs:
         with:
           version: 0.14.0
           enable-cache: false
-      - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
+      - run: ./fuzz notes && ./fuzz shop && ./fuzz arena && ./fuzz teams
         if: steps.changed.outputs.framework == 'yes'
 
   gate:

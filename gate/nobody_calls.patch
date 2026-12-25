@@ -1,0 +1,16 @@
+A handler in the sandbox does not get to know who is calling. Outside of it, it does.
+
+expect: test FAILED
+shows: teams/stories/teams.tsv: these differences appear only in the sandbox
+
+--- a/runik/guest.odin
++++ b/runik/guest.odin
+@@ -135,7 +135,7 @@
+ 			(^Time)(&caps[fields.offsets[i]])^ = now
+ 		}
+ 	}
+-	if r.caller != nil {
++	if r.caller != nil && r.input != nil {
+ 		runtime.mem_copy_non_overlapping(&caps[r.caller_at], answer(byte, {verb = .Caller}), type_info_of(r.caller).size)
+ 	}
+ 	input: rawptr
