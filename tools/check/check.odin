@@ -358,7 +358,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql hello/*.odin hello/stories/* hello/web/* hello/data/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json hello/*.odin hello/stories/* hello/web/* hello/data/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -411,6 +411,9 @@ test :: proc() -> Step {
 	tests = {ODIN, "test", "runik/https"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))
+	tests = {ODIN, "test", "runik/paseto"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/paseto_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/paseto_test_asan"}))
 	// It fails when a kind of mistake in SQL is no longer made.
 	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
 	if database != "" {

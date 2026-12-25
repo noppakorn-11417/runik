@@ -222,6 +222,7 @@ The files are in `runik/` when nothing else is said.
 | Reading a request, sending an answer | `http/scanner.odin`, `http/respond.odin`, and the headers of both in `http/server.odin` |
 | Blocks of memory, limits for clients | `http/arena.odin`, `http/limits.odin` |
 | TLS | `https/https.odin`, `http/nbio_tls/` |
+| Sealed tokens, as PASETO v4 | `paseto/paseto.odin` |
 | Postgres: connections, and turns on them | `postgres/line.odin` |
 | Postgres: opening, tables, rights, `begin`, `ask` and `finish` | `postgres/postgres.odin` |
 | Postgres: what a query may do, and what it does | `postgres/queries.odin`, `postgres/plans.odin` |

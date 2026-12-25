@@ -1,0 +1,16 @@
+A token is opened without looking whether its tag is right, so anybody can change what is in one.
+
+expect: test FAILED
+shows: a_changed_token_does_not_open
+
+--- a/runik/paseto/paseto.odin
++++ b/runik/paseto/paseto.odin
+@@ -68,7 +68,7 @@
+ 	defer crypto.zero_explicit(&keys, size_of(keys))
+ 
+ 	expected := tag_of(&keys, nonce, sealed, transmute([]byte)said, transmute([]byte)implicit)
+-	if crypto.compare_constant_time(expected[:], tag) != 1 {
++	if len(expected) != len(tag) {
+ 		return
+ 	}
+ 	crypt(&keys, sealed, sealed)
