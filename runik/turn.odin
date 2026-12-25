@@ -211,6 +211,8 @@ close :: proc(app: ^App) {
 		delete(r.taken)
 		delete(r.grants)
 		delete(r.data_caps)
+		delete(r.parts)
+		delete(r.fields)
 		if r.page != nil {
 			delete(r.page.pieces)
 			free(r.page)
@@ -295,37 +297,49 @@ read_request :: proc(app: ^App, method, target, body: string) -> (route: ^Route,
 // one it says which methods the routes have that fit the path best.
 @(private)
 match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: string) {
-	best_shape: u64
-	others_shape := max(u64)
-	others: [dynamic; 16]string
+	slashes := strings.count(path, "/")
 	for &r in routes {
-		names, values := r.path, path
-		shape: u64 // one bit per segment, set for a parameter
-		fits := strings.count(names, "/") == strings.count(values, "/")
-		for name in strings.split_iterator(&names, "/") {
-			value, _ := strings.split_iterator(&values, "/")
-			is_param := strings.has_prefix(name, ":")
-			shape = shape << 1 | u64(is_param)
-			fits &&= value != "" if is_param else value == name
-		}
-		switch {
-		case !fits:
-		case r.method != method:
-			if shape < others_shape {
-				others_shape = shape
-				clear(&others)
-			}
-			if shape == others_shape && !slice.contains(others[:], r.method) {
-				append(&others, r.method)
-			}
-		case best == nil || shape < best_shape:
-			best, best_shape = &r, shape
+		if len(r.parts) == slashes + 1 && (best == nil || r.shape < best.shape) && r.method == method && fits(&r, path) {
+			best = &r
 		}
 	}
-	if best == nil && len(others) > 0 {
-		allow = strings.join(others[:], ", ")
+	if best != nil {
+		return
+	}
+	shape := max(u64)
+	methods: [dynamic; 16]string
+	for &r in routes {
+		if len(r.parts) != slashes + 1 || r.shape > shape || !fits(&r, path) {
+			continue
+		}
+		if r.shape < shape {
+			shape = r.shape
+			clear(&methods)
+		}
+		if !slice.contains(methods[:], r.method) {
+			append(&methods, r.method)
+		}
+	}
+	if len(methods) > 0 {
+		allow = strings.join(methods[:], ", ")
 	}
 	return
+
+	// A path with as many parts as the route.
+	fits :: proc(r: ^Route, path: string) -> bool {
+		rest := path
+		for part, i in r.parts {
+			end := strings.index_byte(rest, '/')
+			value := rest if end < 0 else rest[:end]
+			behind := len(r.parts) - 1 - i
+			is_param := r.shape & (1 << uint(behind)) != 0
+			if value == "" if is_param else value != part {
+				return false
+			}
+			rest = rest[end + 1:]
+		}
+		return true
+	}
 }
 
 // start is where a turn sets out, on a thread that has an event loop. It comes back at once, or when a

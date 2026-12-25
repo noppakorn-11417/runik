@@ -162,7 +162,20 @@ Route :: struct {
 	waits:    bool, // its handler may let time pass
 	strained: bool, // somebody was told that it comes close to a limit
 	deep:     bool, // its handler needed more stack than a turn starts with, see SMALL_STACK
+	parts:    []string, // of the path, between its slashes. The first is empty
+	shape:    u64, // one bit for each part, set for a parameter
+	fields:   []Input_Field, // of the input, in the order of its type
+	whole:    int, // the field that is the whole body, or -1
+	asks:     bool, // a field comes in the query although there is a body
+	ruled:    bool, // something in the input has a rule
 	loc:      runtime.Source_Code_Location,
+}
+
+// Input_Field is what the tag of a field of an input says, read once when the app opens.
+@(private)
+Input_Field :: struct {
+	name:  string, // as the client writes it
+	place: string, // "query", "body", or "" for one that comes from where the method says
 }
 
 @(private)
