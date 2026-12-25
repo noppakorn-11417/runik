@@ -40,6 +40,13 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 **Two turns that touch the same row.** The database decides. Turns that write always give the same result as if they had gone one at a time. The one that loses starts the whole turn again, with nothing left of the round before. After it has lost 8 times it gets to run alone, and after more than 64 the answer is 503. While it runs alone, writes to *every* table wait, and not only to those that it touches, because nobody knows at its start what it will write. Turns that have lost that often stand in line, for no longer than the app waits for the database (5 seconds). After that the answer is 503.
 
+## What a client may send
+
+- The first line and the header of a request can be up to 64 KB, and a body up to 10 MB. More gets 414, 431 or 413.
+- A body is in memory until the request is answered. So all requests of a thread together may hold 64 MB of what their clients sent, and whoever sends more gets 503. The first 16 KB of each request do not count, so small ones are answered meanwhile. The log says when it happens.
+- Whoever sends slowly is cut off: a header and a body have 20 seconds each, and one more for each 500 bytes that come. A header has 40 at most.
+- A `Host` that cannot be the name of a host gets 400, and so does a request without one, or with two.
+
 ## The SQL of an app
 
 One SQL statement is one file in `<app>/queries/`. It is the SQL of the database that the app picked, all of it. The handler only sends the values of `$1`, `$2` and so on along with it (`?1`, `?2` on SQLite), so a text from a client can never become SQL.

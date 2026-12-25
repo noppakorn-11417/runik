@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:io"
 import "core:log"
+import "core:mem"
 import "core:net"
 import "core:strconv"
 import "core:time"
@@ -179,8 +180,10 @@ logged :: proc(ctx: ^Ctx, next: []Handler) {
 }
 
 _Body_Parser_State :: struct {
-	next:  []Handler,
-	parts: [dynamic][]byte,
+	next:       []Handler,
+	parts:      [dynamic][]byte,
+	is_chunked: bool,
+	whole:      [dynamic]byte, // of a chunked body
 }
 
 /*
@@ -194,25 +197,39 @@ bounded-memory streaming, use `body` directly instead.
 body_parser :: proc(ctx: ^Ctx, next: []Handler) {
 	assert(len(next) > 0, "body_parser requires a non-empty next handler chain")
 	s, add_err := context_add(ctx, _Body_Parser_State{
-		next = next,
+		next       = next,
+		is_chunked = _request_is_chunked(&ctx.req),
 	})
 	if add_err != nil {
 		_invalid_request(_connection_of_context(ctx), .Internal_Server_Error)
 		return
 	}
 	s.parts.allocator = transaction_allocator(ctx)
+	s.whole.allocator = transaction_allocator(ctx)
 
-	body(ctx, on_body, retain = true)
+	// The sizes of the chunks come between their bytes. Kept as it comes, a body in chunks of one byte takes six times
+	// its size, and sixteen bytes more for the slice of each. So its bytes are copied into one buffer.
+	body(ctx, on_body, retain = !s.is_chunked)
 
 	on_body :: proc(ctx: ^Ctx, body: []byte, is_partial: bool) {
 		s := context_get(ctx, _Body_Parser_State)
 		assert(s != nil)
 
-		if len(body) > 0 {
-			if _, app_err := append(&s.parts, body); app_err != nil {
-				_invalid_request(_connection_of_context(ctx), .Internal_Server_Error)
-				return
-			}
+		err: mem.Allocator_Error
+		if last := len(s.parts) - 1; len(body) == 0 {
+		} else if s.is_chunked {
+			_, err = append(&s.whole, ..body)
+		} else if last >= 0 && raw_data(body) == raw_data(s.parts[last])[len(s.parts[last]):] {
+			s.parts[last] = raw_data(s.parts[last])[:len(s.parts[last]) + len(body)] // it goes on in the same buffer
+		} else {
+			_, err = append(&s.parts, body)
+		}
+		if !is_partial && err == nil && len(s.whole) > 0 {
+			_, err = append(&s.parts, s.whole[:])
+		}
+		if err != nil {
+			_invalid_request(_connection_of_context(ctx), .Internal_Server_Error)
+			return
 		}
 
 		if !is_partial {

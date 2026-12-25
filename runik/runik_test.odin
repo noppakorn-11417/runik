@@ -882,6 +882,72 @@ what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
 	close(&running.app)
 }
 
+// A server of one thread holds 64 MB of what clients send and no more. Whoever goes beyond that hears 503, everybody
+// else is answered, and when the large requests are over there is room again. A body is one piece of memory, however it
+// comes: a body in chunks of one byte took fifty times its size.
+@(test)
+clients_cannot_take_all_the_memory :: proc(t: ^testing.T) {
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, handlers = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			pieces, size := 0, 0
+			for iterator := http.body_parser_iterator(ctx); true; {
+				piece, _ := http.body_parser_iter(&iterator) or_break
+				pieces, size = pieces + 1, size + len(piece)
+			}
+			http.respond_plain(ctx, fmt.tprintf("%d pieces of %d", pieces, size))
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+
+	LARGE :: 10 * mem.Megabyte
+	small := "POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n%s0\r\n\r\n"
+	testing.expect(t, strings.has_suffix(exchange(port, fmt.tprintf(small, strings.repeat("1\r\nA\r\n", 5000, context.temp_allocator))), "1 pieces of 5000"))
+
+	body := make([]byte, LARGE, runtime.heap_allocator())
+	defer delete(body, runtime.heap_allocator())
+	hold :: proc(port: int, body: []byte) -> net.TCP_Socket { // sends all of a body but its last byte
+		socket, err := net.dial_tcp(net.IP4_Loopback, port)
+		fmt.assertf(err == nil, "%v", err)
+		net.send_tcp(socket, transmute([]byte)fmt.tprintf("POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d\r\n\r\n", len(body)))
+		net.send_tcp(socket, body[1:])
+		return socket
+	}
+	holding: [dynamic; 6]net.TCP_Socket
+	for _ in 0 ..< 6 {
+		append(&holding, hold(port, body))
+	}
+	seventh := hold(port, body)
+	testing.expectf(t, strings.has_prefix(rest_of(seventh), "HTTP/1.1 503 "), "a seventh body of 10 MB has to be refused")
+	testing.expect(t, strings.has_suffix(exchange(port, fmt.tprintf(small, "1\r\nA\r\n")), "1 pieces of 1"), "a small request has to be answered while there is no room for large ones")
+	for socket in holding {
+		net.send_tcp(socket, body[:1])
+		answer := rest_of(socket)
+		testing.expectf(t, strings.has_suffix(answer, fmt.tprintf(" of %d", LARGE)), "%q", answer)
+	}
+	again := hold(port, body)
+	net.send_tcp(again, body[:1])
+	testing.expect(t, strings.has_prefix(rest_of(again), "HTTP/1.1 200 "), "there has to be room again")
+}
+
 // With --https the same threads answer HTTPS on a second port, with the same handlers. The certificate is made
 // here by the openssl command, and so is the client.
 @(test)
@@ -958,8 +1024,14 @@ ask_on :: proc(port: int, request: string) -> string {
 exchange :: proc(port: int, bytes: string) -> string {
 	socket, err := net.dial_tcp(net.IP4_Loopback, port)
 	fmt.assertf(err == nil, "%v", err)
-	defer net.close(socket)
 	net.send_tcp(socket, transmute([]byte)bytes)
+	return rest_of(socket)
+}
+
+// rest_of gives what comes on a connection until the server closes it, and closes it too.
+@(private = "file")
+rest_of :: proc(socket: net.TCP_Socket) -> string {
+	defer net.close(socket)
 	answer := make([dynamic]byte, context.temp_allocator)
 	room: [1024]byte
 	for {

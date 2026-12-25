@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has five changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has six changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -14,6 +14,8 @@
 //     bool. Without that, one start of sixteen on Linux had no TCP_NODELAY, or found its port taken.
 //   - A Host that cannot be the name of a host gets a 400, and the opening of HTTP/2 a 505 instead of a 501. In
 //     server.odin and http.odin.
+//   - What clients send has a limit for all requests of a thread together, `RECEIVED_AT_MOST` in server.odin, and a
+//     body takes about as much memory as it has bytes, also when it comes in chunks of one byte. In handlers.odin.
 package http_server
 
 import "base:intrinsics"
@@ -23,6 +25,7 @@ import "base:sanitizer"
 import "core:container/queue"
 import "core:container/xar"
 import "core:log"
+import "core:mem"
 import "core:nbio"
 import nbio_tls "nbio_tls"
 import "core:net"
@@ -276,6 +279,42 @@ Thread :: struct {
 	date:               [DATE_LENGTH]byte,
 	free_arenas:        [BUCKETS]_Arena_Bucket,
 	arena_trim_ticks:   u8,
+	received:           int, // of the requests of all its connections, beyond RECEIVED_FREELY of each
+	is_full:            bool, // it said that no more fits
+}
+
+// All requests of a thread together may hold this much of what their clients sent. Whoever sends more gets a 503. Without
+// it a few hundred clients that send a large body, and never the end of it, take all the memory of the machine.
+RECEIVED_AT_MOST :: 64 * mem.Megabyte
+
+// The first bytes of each request do not count, so most requests are answered also while there is no room for large ones.
+RECEIVED_FREELY :: 16 * mem.Kilobyte
+
+// _has_room counts what came for a request, and says whether it may stay. Where it may not, the room is for the others
+// again: the memory goes with the 503.
+@(private)
+_has_room :: proc(c: ^Connection, received: int) -> bool {
+	before := max(c.received, RECEIVED_FREELY)
+	c.received += received
+	_td.received += max(c.received, RECEIVED_FREELY) - before
+	if _td.received <= RECEIVED_AT_MOST || c.received <= RECEIVED_FREELY {
+		return true
+	}
+	if !_td.is_full {
+		_td.is_full = true
+		log.warnf("the requests of one thread hold %M that clients sent. Those that send more get a 503 until there is room again", _td.received)
+	}
+	_give_room_back(c)
+	return false
+}
+
+@(private)
+_give_room_back :: proc(c: ^Connection) {
+	_td.received -= max(c.received, RECEIVED_FREELY) - RECEIVED_FREELY
+	c.received = 0
+	if _td.received < RECEIVED_AT_MOST / 2 {
+		_td.is_full = false
+	}
 }
 
 /*
@@ -317,6 +356,7 @@ Connection :: struct {
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
 	_tls:              ^_Tls, // nil on a plain connection
+	received:          int, // of its request, see `_has_room`
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
@@ -926,6 +966,7 @@ connection_close_connection :: proc(c: ^Connection) {
 	if c.res._sends > 0 {
 		return
 	}
+	_give_room_back(c) // the answer is out, and the client may take a while to close
 	if c.socket == {} {
 		_connection_destroy(c)
 		return
@@ -1039,6 +1080,7 @@ _connection_release :: proc(c: ^Connection) {
 
 	_temp_allocator_destroy(c)
 	_transaction_allocator_destroy(c)
+	_give_room_back(c)
 
 	// `xar.linear_search` checks chunk pointer ranges (O(log N)), not individual connections.
 	idx, ok := xar.linear_search(&_td.connections, c)
@@ -1149,6 +1191,8 @@ _serve_connection :: proc(c: ^Connection) {
 		return
 	}
 	_temp_allocator_destroy(c)
+	_give_room_back(c)
+	_ = _has_room(c, c.scanner.write_head) // of the next request, which came with the last one
 
 	c.ctx = {}
 

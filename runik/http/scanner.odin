@@ -580,6 +580,10 @@ _scanner_on_received :: proc(s: ^Scanner, received: int, err: nbio.TCP_Recv_Erro
 	budget_update(&s.c.req.budget, received, dur)
 
 	s.write_head += received
+	if !_has_room(s.c, received) {
+		_invalid_request(s.c, .Service_Unavailable)
+		return
+	}
 
 	_scanner_pump(s)
 }
@@ -634,7 +638,7 @@ _scan_body :: proc(c: ^Connection, split: Scan_Splitter, cb: Scan_Cb, hint := -1
 	_scanner_pump(&c.scanner)
 }
 
-@(private="file")
+@(private)
 _request_is_chunked :: proc(req: ^Request) -> bool {
 	enc_header, ok := headers_get(req.headers, .Transfer_Encoding)
 	return ok && _headers_eq(enc_header, "chunked")
