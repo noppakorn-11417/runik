@@ -62,6 +62,7 @@ With `@page("pages/note.html")` on an operation, the client gets an HTML page in
 
 - Every value is escaped, and that cannot be switched off. Where escaping is not enough to be safe (in a script, in a style, in `onclick`, outside of quotes, at the beginning of an address in `href`), a value is not allowed at all, and the app does not open.
 - A section ends where it began: around whole tags, whole attributes, or a part of what is in the quotes of one. So a value is at the same place whether the section is there or not. Where it would not be, the app does not open.
+- One thing it does not see: inside of `<noscript>`, `<select>`, `<svg>` and `<math>`, a browser can find an end in the quotes of an attribute, as in `<noscript><a title="</noscript>...">`, and what comes behind it is then something else than it looks. Nobody writes that by mistake, but look for it in a page that you did not write.
 - A name that the answer does not have, or a page that no operation uses, also keeps the app from opening.
 - A page can be up to 16 MB.
 
