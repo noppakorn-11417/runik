@@ -34,10 +34,11 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
 2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401.
 3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
-4. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
-5. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
-6. **Steps after the handler** run when it has succeeded. When one of them fails, what the handler wrote is undone too.
-7. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
+4. **How often** somebody may ask is counted now, for an operation with `@atMost`, see [Passwords](#passwords). One too many gets 429.
+5. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
+6. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
+7. **Steps after the handler** run when it has succeeded. When one of them fails, what the handler wrote is undone too.
+8. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
 
 **A handler can start again.** When the answer of the database is not there yet, that run of the handler ends right there. Once the answer comes, the handler starts again from its first line, and gets the answers to what it has asked before at once. The time, the input and the answers are the same every time, so it does the same every time. While it waits, no thread stands still, and the app holds on to nothing. A handler that asks something else when it starts again gets a 500.
 
@@ -72,6 +73,22 @@ A step with `@every("5m")`, such as `sessionOf(login: Login.id): Session | Logge
 - **A token of another version of the app,** whose fields are not those of the model any more, counts as old, and the step says what goes into the new ones. When it lacks what the step asks for, or when there is no such step, it is as good as none. A token from more than a minute ahead of now counts as old too.
 - **In a story a caller counts as fresh.** The step can be asked by itself there, as in `step sessionOf`. When it ended a request, the record has that line too, so a record plays again without its tokens.
 - **What does not go together** is refused by `./generate`: a second step like this, one that gives something else than the token holds, one that asks for what is not in there, and an operation that waits and needs a login, because a wait comes before the first question to the database.
+
+### Passwords
+
+A field of a table can be a `Password`, which is the hash of one. An operation with `@hashes` has `caps.passwords`, and its handler makes a hash with `runik.hash(&caps.passwords, text)` and checks one with `runik.fits(&caps.passwords, hash, text, Wrong_Password{"..."}) or_return`.
+
+- **The hash** is one of Argon2id, as a text that says how it was made: `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>`. These are the smallest settings that OWASP recommends. Hashes of Argon2id with other settings work too, up to 256 MB, so a table of another app can be taken over.
+- **A hash takes about 10 ms, and nobody waits for that but its own request.** Two threads do nothing else. The turn ends without keeping anything, and lets go of its connection. When the hash is there the turn starts from nothing, asks the same again, and gets the answer at once. So an app checks about 200 passwords in a second, whatever else it does. Whoever would wait for more than 5 seconds gets a 503. One turn may ask about ten hashes.
+- **An empty hash fits nothing, and to say so takes as long.** So a handler that finds nobody with an address looks at the password all the same, and no client learns which addresses are there. That holds for hashes which this app has made. One that was taken over with other settings takes another time, and that time says that somebody is there.
+- **A hash stays in its table.** No operation can take a `Password` or answer with one, also not inside of another model: `./generate` refuses it.
+- **In a story** the hash of `eggs` is `plain:eggs`, which can be read and takes no time. It is the same in a record and in `replay`. A running app takes no such hash. When a hash in the database is none that it can read, nothing fits it, and the log says that there is one.
+
+**How often somebody may try** stands in the contract: `@atMost(10, "1m", "email")` lets ten requests with the same `email` through in a minute. One more gets a 429 with `{"error":"too_many",...}`, and `Retry-After` says in how many seconds to come back. The minute begins with the first of them.
+
+- The app counts before the turn, because a handler that fails undoes everything it wrote. It counts every request that fits the contract, also one that succeeds. Texts that differ only in the case of a to z count as one.
+- It counts in memory, so each server counts for itself, and it forgets when it stops. Each operation has 65,536 counters and never more. Two values that share one count as one, which only makes the limit stricter, and nobody outside can work out which those are.
+- Somebody else can use this to keep a user from logging in for a minute, so the number must not be too small. A story and `replay` count nothing.
 
 ## Steps
 
@@ -235,6 +252,7 @@ A request that asks for no number has no seed, and pays nothing for it.
 An operation with `@waits` in the contract has a field `wait: runik.Wait` in its caps, and its handler may let time pass with `runik.wait(&caps.wait, 250 * runik.MILLISECOND)`. Without the decorator, `runik.wait` does not compile.
 
 - A wait is a question like the others. The run of the handler ends there, a timer of the event loop of the thread of the turn starts it again, and then the answer is there. Nobody waits on a thread meanwhile. A handler that runs in the program itself waits inside its question, as it does for the database, on the thread that `serve --native` keeps for that.
+- A turn that starts from nothing, because it lost against another one or needed the hash of a password, does not wait for the same time again.
 - Never too early: the handler goes on only when the whole time has passed on the clock that never goes back, counted from when it asked. A timer of the system that fires early starts a new timer for the rest. A wait of 0 goes on at once, without a timer.
 - Less than nothing, or more than a minute, is a 500. So is a wait after the first question to the database, because the turn would hold its connection for nothing. Before it, a turn that waits holds nothing.
 - A handler that waits for another time when it starts again is at fault, as for any other question.

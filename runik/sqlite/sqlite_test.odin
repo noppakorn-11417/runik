@@ -68,6 +68,19 @@ many_at_once :: proc(t: ^testing.T) {
 	suite.many_at_once(t, path)
 }
 
+@(test)
+passwords_can_be_read_in_a_story :: proc(t: ^testing.T) {
+	suite.passwords(t, "")
+}
+
+@(test)
+many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("logins")
+	defer remove_files(path)
+	suite.many_logins(t, path, 100)
+}
+
 // file_for is the path of a file of SQLite that nobody has, for one test.
 @(private = "file")
 file_for :: proc(name: string) -> string {

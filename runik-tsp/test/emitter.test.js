@@ -113,7 +113,7 @@ test("the document says who has to log in, what a stranger hears, and that a tok
   const loggedOut = { $ref: "#/components/schemas/LoggedOut" };
   assert.deepEqual(get.responses["401"].content["application/json"].schema, { anyOf: [stranger, loggedOut] }, "no operation names what the step with @every fails with");
   assert.deepEqual(components.schemas.LoggedOut.properties.error.enum, ["logged_out"]);
-  assert.equal(post.responses["401"], undefined);
+  assert.deepEqual(post.responses["401"].content["application/json"].schema, { $ref: "#/components/schemas/WrongPassword" }, "everybody may ask, and one with a wrong password hears so");
   assert.equal(paths["/orders"].get.responses["401"], undefined);
   for (const { responses } of [put, post]) assert.deepEqual(responses["200"].content, { "text/plain": { schema: { type: "string" } } });
   assert.deepEqual(Object.keys(components.schemas).filter((name) => name.includes("Bearer")), [], "nothing is left of the model of TypeSpec");
@@ -124,9 +124,21 @@ test("the document has no step, and nothing that only a step has", async () => {
   const { paths, components } = JSON.parse(openApi);
   assert.deepEqual(Object.keys(paths).filter((path) => path.includes("-/")), []);
   assert.equal(components.schemas.Look, undefined, "only keepLook writes it");
-  assert.ok(components.schemas.Customer, "an operation answers with it too");
+  assert.ok(components.schemas.CustomerName, "an operation answers with it too");
   // Whoever reads an operation sees every way it can end, also those of its steps.
   assert.deepEqual(Object.keys(paths["/customers/{customer}/orders/{id}"].get.responses).toSorted(), ["200", "400", "401", "402", "404", "409"]);
+});
+
+test("the document says that one can come too often, and when to come back", async () => {
+  const { openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths, components } = JSON.parse(openApi);
+  const { responses } = paths["/visit"].post;
+  assert.deepEqual(responses["429"].content["application/json"].schema, { $ref: "#/components/schemas/TooMany" });
+  assert.equal(responses["429"].headers["Retry-After"].schema.type, "integer");
+  assert.deepEqual(components.schemas.TooMany.properties.error.enum, ["too_many"]);
+  assert.equal(paths["/visit"].put.responses["429"], undefined);
+  assert.equal(openApi.includes("Password\""), true, "the failure of a wrong one is there");
+  assert.equal(components.schemas.Customer, undefined, "and nothing that has the hash of one");
 });
 
 test("steps run from the outside to the inside and back, in the order in which they stand", async () => {

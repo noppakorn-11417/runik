@@ -243,6 +243,33 @@ spoil :: proc(caps: ^Spoil_Caps, input: Spoil_Request) {
 	reorder_lists(input.document, 0)
 }
 
+// keep_password makes a hash, looks whether two texts fit it, and keeps it as the name of a thing. It asks for rows on
+// both sides of that, so it starts again with a hash that it has already.
+Keep_Password_Caps :: struct {
+	things:    runik.Cap(Thing, runik.Id, {.Read, .Create}, Keep_Password_Error),
+	passwords: runik.Passwords(Keep_Password_Error),
+}
+Keep_Password_Request :: struct {
+	text, guess: string,
+	hashes:      int, // more of them, for nothing
+}
+Keep_Password_Error :: union {
+	Refused,
+}
+
+keep_password :: proc(caps: ^Keep_Password_Caps, input: Keep_Password_Request) -> (kept: Thing, err: Keep_Password_Error) {
+	found := len(runik.find(&caps.things))
+	hash := runik.hash(&caps.passwords, input.text)
+	for _ in 0 ..< input.hashes {
+		log.info("the same" if runik.hash(&caps.passwords, input.text) == hash else "another")
+	}
+	runik.fits(&caps.passwords, hash, input.text, Refused{"its own password does not fit"}) or_return
+	runik.fits(&caps.passwords, hash, input.guess, Refused{"wrong password"}) or_return
+	kept = Thing{name = string(hash), tags = make([]string, 1)}
+	kept.tags[0] = fmt.aprintf("of %d", found)
+	return runik.create(&caps.things, kept), nil
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -260,6 +287,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /around", type_of(middle), middle, takes = {.Bearer}, before = {"first"}, after = {"last"})
 	runik.step(app, "step spoil", type_of(spoil), spoil)
 	runik.route(app, "POST /json/kept", Reorder, reorder, after = {"spoil"})
+	runik.route(app, "POST /passwords", type_of(keep_password), keep_password)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

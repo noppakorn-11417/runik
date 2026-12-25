@@ -59,6 +59,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `caps.caller` | who sends this request, when the contract asks for a login: the model with `@token`, as in `caps.caller.user`. An operation that everybody may call has none |
 | `caps.member` | what the step `member` returned, which runs before this operation. A step that returns nothing has no field |
 | `caps.operation` | only in a step: for which operation it runs now, such as `POST /teams/:team/notes` |
+| `runik.hash(&caps.passwords, input.password) -> runik.Password` | the hash of a password, for the row of a new user or for a new password. For an operation with `@hashes` in the contract |
+| `runik.fits(&caps.passwords, user.password, input.password, Wrong_Password{"wrong address or password"}) or_return` | answers with the failure when the text is not the password of this hash. An empty hash fits nothing |
 | `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
@@ -73,6 +75,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
 - An operation that answers with `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key.
+- When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `teams/teams.odin` does it.
+- In a story the hash of a password is `plain:` and the password: `"password":"plain:eggs"`. Show a wrong password and an address that nobody has.
 - `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, or for a step before it, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.
 - A step is an operation without an address, such as `step member` in `contract.gen.odin`, and you write its handler like any other. It runs before or after the operations that name it, as a part of their request: when it fails, the client gets its failure and nothing is saved. `// Before it: member, which can answer No_Member.` stands above an operation that has one. What a step has looked at, its handler does not look at again.
 - A step after the handler has the answer in its input, in the field with `from:"answer"`. It cannot change it.

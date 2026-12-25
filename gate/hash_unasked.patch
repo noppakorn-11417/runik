@@ -1,0 +1,19 @@
+A module may ask about passwords for an operation that the contract does not let.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: (call $ask_for (i64.const 16) (i64.const 0) (i64.const 0))
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -913,9 +913,7 @@
+ 		v.used = int(q.used)
+ 		return let_time_pass(t, Time(q.limit)) || stop(v, STOPPED)
+ 	case .Hash, .Fits:
+-		if !r.hashes {
+-			return stop(v, "it asks about a password, and its operation has no @hashes")
+-		}
++
+ 		asked: Password_Question
+ 		copy_out(v, memory, q.value, type_info_of(Password_Question), &asked, 0) or_return
+ 		if q.used > u64(len(memory)) {

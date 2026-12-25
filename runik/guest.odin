@@ -64,6 +64,9 @@ Table :: struct {}
 @(private)
 Page :: struct {}
 
+@(private)
+Limit :: struct {}
+
 // run is called once when an instance is new, to read the contract, and then once for every turn. A turn may have steps
 // before its handler and after it: the host says what comes next, until nothing is left.
 run :: proc "contextless" (contract: proc(app: ^App)) {
@@ -317,6 +320,15 @@ ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Want
 @(private)
 ask_to_wait :: proc(w: ^Wait, duration: Time) {
 	ask_host(&Question{verb = .Wait, limit = int(duration), used = u64(memory.free)})
+}
+
+// ask_of_password is how runik.hash and runik.fits reach the host from in here. When nobody has worked out the hash yet,
+// the host stops the turn here, and runs it again from the start when it is there.
+@(private)
+ask_of_password :: proc(passwords: ^Passwords($Error), verb: Verb, hash: Password, text: string) -> (made: Password, is_right: bool) {
+	asked := Password_Question{string(hash), text}
+	said := answer(Password_Answer, {verb = verb, value = address_of(&asked), used = u64(memory.free)})
+	return Password(said.made), said.is_right
 }
 
 // queries and pages do nothing in here: the host has the SQL and the HTML of the app.

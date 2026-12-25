@@ -36,6 +36,8 @@ Verb :: enum {
 	Wait, // for Question.limit microseconds. The turn lets time pass, and no adapter hears of it
 	Caller,
 	Gift, // what a step before the handler has returned. Question.limit is its place
+	Hash, // of a password. No adapter hears of this one either, or of the next: see password.odin
+	Fits, // whether a text is the password of a hash
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,
@@ -57,6 +59,18 @@ Sql_Question :: struct {
 Sql_Value :: struct {
 	type: u64, // a typeid
 	at:   u64,
+}
+
+// Password_Question is the value of a Hash and of a Fits.
+@(private)
+Password_Question :: struct {
+	hash, text: string,
+}
+
+@(private)
+Password_Answer :: struct {
+	made:     string, // by a Hash
+	is_right: bool, // the text of a Fits
 }
 
 // Wants is what a word wants of the rows of SQL.

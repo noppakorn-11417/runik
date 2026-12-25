@@ -1,0 +1,21 @@
+Two users who get the same password in one request get the same hash, so a reader of the table sees that they have.
+
+expect: test FAILED
+shows: :a_turn_waits_once()]
+
+--- a/runik/password.odin
++++ b/runik/password.odin
+@@ -105,11 +105,8 @@
+ 	}
+ 	for known in t.hashed {
+ 		if same_hashed(known, &asked) {
+-			if before == 0 {
+-				answer = known
+-				break
+-			}
+-			before -= 1
++			answer = known
++			break
+ 		}
+ 	}
+ 	if answer == nil {

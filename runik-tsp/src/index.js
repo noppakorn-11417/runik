@@ -23,6 +23,8 @@ export const $lib = createTypeSpecLibrary({
     uniques: { description: "property to the failure when its value is taken" },
     pages: { description: "operation to the file of the page that its answer goes into" },
     waits: { description: "operations that may let time pass" },
+    hashes: { description: "operations that may make and check the hash of a password" },
+    limits: { description: "operation to how often somebody may ask it" },
     tokens: { description: "model to how long a token with it lives" },
     holds: { description: "way that a token travels to the model that is in it" },
     steps: { description: "operations that run before or after others" },
@@ -70,6 +72,11 @@ export const $decorators = {
     unique: (context, property, failure) => context.program.stateMap($lib.stateKeys.uniques).set(property, failure ?? null),
     page: (context, operation, file) => context.program.stateMap($lib.stateKeys.pages).set(operation, file),
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
+    hashes: (context, operation) => context.program.stateSet($lib.stateKeys.hashes).add(operation),
+    atMost: (context, operation, times, window, field) => {
+      const limits = context.program.stateMap($lib.stateKeys.limits);
+      limits.set(operation, [...(limits.get(operation) ?? []), { times, window, field }]);
+    },
     token: (context, model, life) => context.program.stateMap($lib.stateKeys.tokens).set(model, life),
     holds: (context, model, caller) => context.program.stateMap($lib.stateKeys.holds).set(model, caller),
     // TypeSpec wants an address for every operation, and takes two without one for the same. The emitter drops it.

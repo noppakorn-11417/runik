@@ -35,12 +35,14 @@ rows_adapter := runik.Adapter {
 	},
 	begin  = proc(t: ^runik.Turn) -> runik.Step {
 		t.held = new(Changes, runik.memory_of(t))
+		sync.atomic_add(&(^Kept)(t.app.held).begun, 1)
 		return .Done
 	},
 	ask    = rows_ask,
 	finish = proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 		context.allocator = t.app.memory // what is kept outlives the turn
 		kept := (^Kept)(t.app.held)
+		sync.atomic_sub(&kept.begun, 1)
 		if !keep {
 			return .Done
 		}
@@ -78,6 +80,7 @@ Kept :: struct {
 	next:   []runik.Id, // the last id of each table that was given out
 	loses:  int, // so many turns lose against somebody else when they are over, and start from nothing
 	asked:  int, // how many questions there were
+	begun:  int, // how many turns hold something of it right now
 }
 
 Entry :: struct {

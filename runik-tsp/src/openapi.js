@@ -1,6 +1,6 @@
 // The OpenAPI document comes from TypeSpec's own emitter. What the framework adds to every contract is
-// added here: a request that does not fit is answered with 400 before the handler runs, and one that needs a login and
-// has none with 401.
+// added here: a request that does not fit is answered with 400 before the handler runs, one that needs a login and has
+// none with 401, and one too many with 429.
 
 import { getOpenAPI3 } from "@typespec/openapi3";
 
@@ -14,6 +14,7 @@ const failure = (code, description) => ({
 const OURS = {
   400: ["Invalid", failure("invalid", "The request does not fit the contract.")],
   401: ["Unauthenticated", failure("unauthenticated", "There is no login, or it is over.")],
+  429: ["TooMany", failure("too_many", "Too many requests like this one came in a short time.")],
 };
 
 // JSON Schema only takes `format` for a remark, so the limits of a number are written out. Those of an
@@ -85,7 +86,7 @@ export async function writeOpenApi(program, contract) {
   // And so has the step that looks up who is calling.
   const loggedOut = contract.lookUp && Object.values(document.paths[contract.lookUp.path])[0].responses["401"]?.content["application/json"].schema;
 
-  for (const { pattern, input, page, takes, gives } of contract.operations) {
+  for (const { pattern, input, page, takes, gives, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const operation = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
     const { responses } = operation;
@@ -96,6 +97,10 @@ export async function writeOpenApi(program, contract) {
     if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
     if (input.length > 0) alsoAnswers(responses, 400);
     if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
+    if (limit !== undefined) {
+      alsoAnswers(responses, 429);
+      responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };
+    }
   }
   if (Object.keys(used).length > 0) {
     document.components ??= {};

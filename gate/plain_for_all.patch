@@ -1,0 +1,18 @@
+An app that serves takes a hash that is only the password with a word in front, as a story has it.
+
+expect: test FAILED
+shows: only_a_story_has_plain_hashes()]
+
+--- a/runik/password.odin
++++ b/runik/password.odin
+@@ -265,6 +265,10 @@
+ 	}
+ 	known: Known
+ 	is_hash := read_hash(&known, one.hash)
++	if strings.has_prefix(one.hash, PLAIN) {
++		one.is_right = one.hash[len(PLAIN):] == one.text
++		return
++	}
+ 	if !is_hash {
+ 		// Nothing fits this one. To say so takes as long as for any other, or a client could tell that nobody is there.
+ 		known.settings, known.salt, known.tag = SETTINGS, known.room[:SALT_SIZE], known.room[SALT_SIZE:][:TAG_SIZE]
