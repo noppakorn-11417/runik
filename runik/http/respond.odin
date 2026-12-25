@@ -597,7 +597,7 @@ _Pending_Bufs :: struct {
 	len:  int,
 }
 
-@(private="file")
+@(private)
 _Pending_File :: struct {
 	file:   nbio.Handle,
 	offset: int,
@@ -650,6 +650,10 @@ _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, 
 
 @(private)
 _dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback, allow_chunk := true) -> (err: Send_Error, ok: bool) {
+	if c._proto == .H2_Stream {
+		_h2_dispatch(c, bufs, on_sent)
+		return nil, true
+	}
 	max_bytes, timeout, derr, prepared := _prepare_dispatch(c)
 	if !prepared {
 		return derr, false
@@ -718,6 +722,10 @@ _tls_send_file_piece :: proc(c: ^Connection, k: _Pending_File, n: int, timeout: 
 			_finish_send(c, front.on_sent, op.read.err if op.read.err != nil else nbio.FS_Error.EOF)
 			return
 		}
+		if c._proto == .H2_Stream {
+			_h2_dispatch(c, {op.read.buf[:op.read.read]}, front.on_sent)
+			return
+		}
 		t := c._tls
 		t.on_sent = front.on_sent
 		t.sending = op.read.read
@@ -781,7 +789,7 @@ _dispatch_front :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_E
 			chunk = max
 			c.res._state = .Error
 		}
-		if c._tls != nil {
+		if c._tls != nil || c._proto == .H2_Stream {
 			return _tls_send_file_piece(c, k, chunk, timeout)
 		}
 		nbio.sendfile_poly2(c.socket, k.file, c, pending.on_sent, _on_send, offset=k.offset, nbytes=chunk, timeout=timeout)
@@ -1168,6 +1176,9 @@ respond :: proc(ctx: ^Ctx) {
 	}
 
 	ctx.res._state = .Sent
+	if c._proto == .H2_Stream && c.res._sends == 0 && c._stream.is_begun {
+		_h2_finish_response(c)
+	}
 	_check_send_done(c)
 }
 
@@ -1260,8 +1271,8 @@ send_chunk :: proc(ctx: ^Ctx, bufs: [][]byte, on_sent: Send_Callback = nil) {
 		}
 	}
 
-	// Never send Transfer-Encoding to HTTP/1.0 clients; stream raw close-delimited bytes.
-	if c.req.line.version == {1, 0} {
+	// Never send Transfer-Encoding to HTTP/1.0 or HTTP/2 clients; stream raw bytes.
+	if c.req.line.version == {1, 0} || c._proto == .H2_Stream {
 		assert(ctx.res._content_length == 0 && !headers_has(ctx.res.headers, .Content_Length), "cannot use chunked encoding with Content-Length header")
 		if total == 0 || !_should_send_body(c) {
 			send(ctx, nil, on_sent)

@@ -363,6 +363,12 @@ _destroy_flag_pop :: #force_inline proc(c: ^Connection, flag: ^_Destroy_Flag) ->
 	return false
 }
 
+_Conn_Proto :: enum u8 {
+	Http1,
+	H2,
+	H2_Stream,
+}
+
 Connection :: struct {
 	socket:            nbio.TCP_Socket,
 	remote:            nbio.Endpoint,
@@ -370,13 +376,19 @@ Connection :: struct {
 	curr_recv:         ^nbio.Operation,
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
+	_proto:            _Conn_Proto,
 	_tls:              ^_Tls, // nil on a plain connection
 	holds:             int, // see CONNECTION_HOLDS
 	transaction_arena: Arena,
 	temp_arena:        Arena,
 	using ctx:         Ctx,
 	// Where an idle keep-alive connection receives its next request line, so that waiting holds no arena block.
-	_idle_buf:         [_IDLE_BUF_SIZE]byte,
+	// HTTP/2 connections and streams share this space so `size_of(Connection)` does not grow.
+	using _: struct #raw_union {
+		_idle_buf: [_IDLE_BUF_SIZE]byte,
+		_h2:       ^_H2,
+		_stream:   _H2_Stream,
+	},
 }
 
 // The TLS side of a connection, which owns its socket.
@@ -386,6 +398,7 @@ _Tls :: struct {
 	receiving: bool,          // a recv is in flight
 	on_sent:   Send_Callback, // of the send in flight
 	sending:   int,           // its bytes
+	is_h2:     bool,          // ALPN negotiated HTTP/2
 }
 
 // Whether a recv is in flight on `c`, over TLS or not.
@@ -991,6 +1004,9 @@ _tls_accept :: proc(c: ^Connection) {
 			_connection_destroy(c)
 			return
 		}
+		if alpn := c._tls.conn.provider.vtable.alpn_protocol; alpn != nil {
+			c._tls.is_h2 = alpn(&c._tls.conn) == "h2"
+		}
 		_serve_connection(c)
 	}, c, _td.s.opts.tls_handshake_timeout)
 }
@@ -1157,11 +1173,43 @@ _connection_release :: proc(c: ^Connection) {
 	// `xar.linear_search` checks chunk pointer ranges (O(log N)), not individual connections.
 	idx, ok := xar.linear_search(&_td.connections, c)
 	assert(ok)
+	is_stream := c._proto == .H2_Stream
 	xar.release(&_td.connections, idx)
+	if is_stream {
+		return
+	}
 	_td.active_connections -= 1
 	assert(_td.active_connections >= 0)
 	sync.atomic_sub_explicit(&_td.s._connections, 1, .Relaxed)
 }
+
+// xar_push_stream gives an HTTP/2 stream its place, and the memory of its request.
+@(private)
+xar_push_stream :: proc(h: ^_H2, id: i32) -> (s: ^Connection, err: runtime.Allocator_Error) {
+	s = xar.push(&_td.connections, Connection{remote = h.c.remote, _proto = .H2_Stream, holds = STREAM_HOLDS}) or_return
+	_td.held += s.holds
+	s._stream = {h = h, id = id}
+	backing := _arena_backing_allocator(_td.s)
+	s.temp_arena.c              = s
+	s.temp_arena.backing        = backing
+	s.transaction_arena.c       = s
+	s.transaction_arena.backing = backing
+	allocator := transaction_allocator(s)
+	s.scanner.c = s
+	budget_init(&s.req.budget, &_td.s.opts.body_limits)
+	budget_init(&s.res.budget, &_td.s.opts.response_limits)
+	s.req.line.version        = {1, 1}
+	s.req.headers.allocator   = allocator
+	s.res.headers.allocator   = allocator
+	s._vars.allocator         = allocator
+	s.res._buf.allocator      = allocator
+	s.res._deferred.allocator = allocator
+	s._stream.body.allocator  = allocator
+	return
+}
+
+@(private="file")
+STREAM_HOLDS :: 1 * mem.Kilobyte
 
 @(private)
 _connection_abort :: proc(c: ^Connection, skip_graceful := true) {
@@ -1293,8 +1341,16 @@ _on_rline1 :: proc(c: ^Connection, line: []byte) {
 }
 
 @(private="file")
-_on_rline :: proc(c: ^Connection, line: []byte) {
-	line, err := request_line_parse(string(line))
+_on_rline :: proc(c: ^Connection, raw: []byte) {
+	if string(raw) == "PRI * HTTP/2.0" && h2_load() {
+		_h2_start(c)
+		return
+	}
+	if c._tls != nil && c._tls.is_h2 { // it said that it speaks HTTP/2, so it does not understand an answer of HTTP/1.1
+		connection_close(c)
+		return
+	}
+	line, err := request_line_parse(string(raw))
 	if err != nil {
 		#partial switch err {
 		case .Method_Not_Implemented: _invalid_request(c, .Not_Implemented)
@@ -1383,7 +1439,7 @@ _request_add_header :: proc(c: ^Connection, key, val: string) -> bool {
 	return true
 }
 
-@(private="file")
+@(private)
 _on_headers :: proc(c: ^Connection) {
 	if !_validate_headers(c) {
 		_invalid_request(c, .Bad_Request)
@@ -1475,7 +1531,11 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 		}
 	}
 
-	c.req.has_consumed_body = te_n == 0 && clen == 0
+	if c._proto == .H2_Stream {
+		c.req.has_consumed_body = c._stream.body_eof
+	} else {
+		c.req.has_consumed_body = te_n == 0 && clen == 0
+	}
 	return true
 }
 
@@ -1798,6 +1858,9 @@ header_parse :: proc(line: string) -> (key, value: string, ok: bool) #no_bounds_
 // PERF: we could read the next request after "consume body" is done already, while response is still being sent
 
 _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allocator_Error) {
+	if _connection_of_context(ctx)._proto == .H2_Stream {
+		return _h2_heading(ctx)
+	}
 	append_str :: #force_inline proc(buf: ^[dynamic]byte, s: string) -> runtime.Allocator_Error {
 		_, aerr := append(buf, s)
 		return aerr
@@ -1946,7 +2009,7 @@ _on_tls_send :: proc(_: ^nbio_tls.Connection, n: int, err: nbio_tls.Error, c: ra
 	_on_sent(c, c._tls.on_sent, n, c._tls.sending, serr, nil)
 }
 
-@(private="file")
+@(private)
 _on_sent :: proc(c: ^Connection, on_sent: Send_Callback, sent, total: int, err: Send_Error, bufs: [][]byte) {
 	context.temp_allocator = temp_allocator(c)
 	err := err
@@ -2057,6 +2120,12 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 
 	if c.res._state == .Error {
 		connection_close(c)
+		return
+	}
+
+	if c._proto == .H2_Stream {
+		_connection_run_deferred(c)
+		_connection_destroy(c)
 		return
 	}
 

@@ -872,7 +872,7 @@ what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
 		{"GET /search/fixed HTTP/1.1\r\nHost: user@example.com\r\n", "400"},
 		{"GET /search/fixed HTTP/1.1\r\nHost: example.com/path\r\n", "400"},
 		{"BREW /search/fixed HTTP/1.1\r\nHost: a\r\n", "501"},
-		{"PRI * HTTP/2.0\r\n", "505"},
+		{"GET /search/fixed HTTP/2.0\r\n", "505"},
 	}) {
 		answer := exchange(running.server.endpoint.port, fmt.tprintf("%sConnection: close\r\n\r\n", c[0]))
 		testing.expectf(t, strings.has_prefix(answer, fmt.tprintf("HTTP/1.1 %s ", c[1])), "%q has to give %s, and gives %q", c[0], c[1], answer[:min(len(answer), 40)])
@@ -1166,6 +1166,71 @@ https_next_to_http :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, {certificate = "server.crt", key = "server.key"}), "--certificate and --key are for --https <port>, which is missing")
 	testing.expect_value(t, serve_command(test_contract, {https = "8080", certificate = "server.crt", key = "server.key"}), "HTTP and HTTPS cannot both be on port 8080")
 	testing.expect_value(t, serve_command(test_contract, {https = "four", certificate = "server.crt", key = "server.key"}), `"four" is not a port`)
+}
+
+// Without libnghttp2 the app opens, says once that there is no HTTP/2, and answers `curl --http2` over HTTP/1.1.
+@(test)
+without_nghttp2_answers_over_http1 :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	if os.get_env("LIBNGHTTP2", context.allocator) != "/nonexistent" {
+		env_list, _ := os.environ(context.allocator)
+		child_env := make([dynamic]string, 0, len(env_list) + 1, context.allocator)
+		for e in env_list {
+			if !strings.has_prefix(e, "LIBNGHTTP2=") {
+				append(&child_env, e)
+			}
+		}
+		append(&child_env, "LIBNGHTTP2=/nonexistent")
+		exe, _ := os.get_executable_path(context.allocator)
+		state, stdout, stderr, err := os.process_exec({
+			command = {exe, "-tests:runik.without_nghttp2_answers_over_http1"},
+			env     = child_env[:],
+		}, context.allocator)
+		testing.expectf(t, err == nil && state.exit_code == 0, "child failed: err=%v exit=%d stdout=%s stderr=%s", err, state.exit_code, stdout, stderr)
+		testing.expect_value(t, strings.count(string(stderr), "runik: libnghttp2 not found; serving HTTP/1.1 only"), 1)
+		return
+	}
+
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+		https:   Https,
+	}
+	@(static) running: Running
+	dir, err := os.make_directory_temp("", "runik-noh2-*", context.allocator)
+	testing.expect_value(t, err, nil)
+	defer os.remove_all(dir)
+	running.https = {0, fmt.aprintf("%s/server.crt", dir), fmt.aprintf("%s/server.key", dir)}
+	state, _, stderr, made := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-keyout", running.https.key, "-out", running.https.certificate}}, context.allocator)
+	if !testing.expectf(t, made == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", made, stderr) {
+		return
+	}
+	expect_open(t, &running.app)
+	running.app.quiet = true
+	// Open serve() twice to verify the missing-library notice is printed only once.
+	for round in 0 ..< 2 {
+		running.server = nil
+		server := thread.create_and_start(proc() {
+			problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+				running.server = server
+				sync.post(&running.is_open)
+			}, running.https)
+			fmt.assertf(problem == "", "%s", problem)
+		})
+		sync.wait(&running.is_open)
+		if round == 0 {
+			port := running.server.tls_endpoint.port
+			url := fmt.aprintf("https://127.0.0.1:%d/search/fixed", port)
+			cstate, cstdout, cstderr, cerr := os.process_exec({command = {"curl", "--http2", "-k", "-sS", "-i", url}}, context.allocator)
+			testing.expectf(t, cerr == nil && cstate.exit_code == 0, "curl --http2 failed: %v %s", cerr, cstderr)
+			testing.expectf(t, strings.has_prefix(string(cstdout), "HTTP/1.1 200"), "expected HTTP/1.1 200 fallback, got %q", cstdout)
+		}
+		http.shutdown_async(running.server)
+		thread.join(server)
+		thread.destroy(server)
+	}
+	close(&running.app)
 }
 
 // ask_on sends a request on a connection of its own to the server at this port of 127.0.0.1, and gives the

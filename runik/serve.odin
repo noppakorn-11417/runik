@@ -15,6 +15,9 @@ import "core:thread"
 import "core:time"
 import tls "https"
 
+@(private = "file")
+no_h2_notice: sync.Once
+
 // Https is a second port of `serve`, with the files of its certificate.
 @(private)
 Https :: struct {
@@ -63,10 +66,16 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		waiting = make([dynamic]^Job),
 	}
 	defer delete(front.waiting)
+	has_h2 := http.h2_load()
+	if !has_h2 {
+		sync.once_do(&no_h2_notice, proc() {
+			fmt.eprintln("runik: libnghttp2 not found; serving HTTP/1.1 only")
+		})
+	}
 	certificate: tls.Certificate
 	defer tls.close(&certificate) // after the server is gone
 	if _, ok := https.port.?; ok {
-		if problem = tls.open(&certificate, https.certificate, https.key); problem != "" {
+		if problem = tls.open(&certificate, https.certificate, https.key, h2 = has_h2); problem != "" {
 			return
 		}
 	}

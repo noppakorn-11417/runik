@@ -30,21 +30,23 @@ import "core:time"
 Certificate :: struct {
 	provider:         nbio_tls.Provider,
 	certificate, key: string,
+	h2:               bool,
 	changed:          [2]time.Time, // when the files in use were written
 	refused:          [2]time.Time, // and those of the last pair that did not fit, which is said once
 	timer:            ^nbio.Operation, // of watch
 }
 
 // open reads a certificate with its chain and its key, both PEM files. The problem is for people.
-open :: proc(t: ^Certificate, certificate, key: string) -> (problem: string) {
+// `h2` offers "h2" in ALPN before "http/1.1" (set only when libnghttp2 is loaded).
+open :: proc(t: ^Certificate, certificate, key: string, h2 := false) -> (problem: string) {
 	sync.once_do(&ssl_once, load_libssl)
 	if ssl.TLS_server_method == nil {
 		return "cannot load OpenSSL 3: install it (macOS: brew install openssl@3, Debian: apt install libssl3), or set LIBSSL to the path of libssl"
 	}
-	t.certificate, t.key = strings.clone(certificate), strings.clone(key)
+	t.certificate, t.key, t.h2 = strings.clone(certificate), strings.clone(key), h2
 	t.changed = changed(t)
 	p := new(Provider)
-	if p.ctx, problem = make_ctx(certificate, key); problem != "" {
+	if p.ctx, problem = make_ctx(certificate, key, h2); problem != "" {
 		free(p)
 		return
 	}
@@ -71,7 +73,7 @@ watch :: proc(t: ^Certificate) {
 		if now == t.changed || now == t.refused {
 			return
 		}
-		ctx, problem := make_ctx(t.certificate, t.key)
+		ctx, problem := make_ctx(t.certificate, t.key, t.h2)
 		if problem != "" {
 			fmt.eprintfln("runik: the new certificate is not taken over yet: %s", problem)
 			t.refused = now
@@ -129,6 +131,7 @@ Libssl :: struct {
 	SSL_get_error:                      proc "c" (s: rawptr, ret: c.int) -> c.int,
 	SSL_shutdown:                       proc "c" (s: rawptr) -> c.int,
 	SSL_has_pending:                    proc "c" (s: rawptr) -> c.int,
+	SSL_get0_alpn_selected:             proc "c" (s: rawptr, data: ^[^]u8, n: ^c.uint),
 	ERR_clear_error:                    proc "c" (),
 	ERR_get_error:                      proc "c" () -> c.ulong,
 	ERR_error_string_n:                 proc "c" (e: c.ulong, buf: [^]u8, len: c.size_t),
@@ -195,7 +198,7 @@ Provider :: struct {
 }
 
 @(private)
-make_ctx :: proc(certificate, key: string) -> (ctx: rawptr, problem: string) {
+make_ctx :: proc(certificate, key: string, h2: bool) -> (ctx: rawptr, problem: string) {
 	ssl.ERR_clear_error()
 	ctx = ssl.SSL_CTX_new(ssl.TLS_server_method())
 	if ctx == nil {
@@ -228,18 +231,19 @@ make_ctx :: proc(certificate, key: string) -> (ctx: rawptr, problem: string) {
 		ssl.ERR_clear_error()
 		return ctx, fmt.tprintf("the key %s does not belong to the certificate %s", key, certificate)
 	}
-	ssl.SSL_CTX_set_alpn_select_cb(ctx, alpn_select, nil)
+	ssl.SSL_CTX_set_alpn_select_cb(ctx, alpn_select, rawptr(uintptr(1)) if h2 else nil)
 	return ctx, ""
 }
 
 @(private)
-alpn_select :: proc "c" (_: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, _: rawptr) -> c.int {
-	for i := 0; i < int(inlen); {
+alpn_select :: proc "c" (_: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, arg: rawptr) -> c.int {
+	wanted := [2]string{"h2", "http/1.1"}
+	for proto in (wanted[:] if arg != nil else wanted[1:]) do for i := 0; i < int(inlen); {
 		n := int(input[i])
 		if i + 1 + n > int(inlen) {
 			break
 		}
-		if string(input[i + 1:][:n]) == "http/1.1" {
+		if string(input[i + 1:][:n]) == proto {
 			out^ = input[i + 1:]
 			outlen^ = u8(n)
 			return SSL_TLSEXT_ERR_OK
@@ -271,6 +275,16 @@ VTABLE := nbio_tls.Provider_VTable {
 	recv               = recv,
 	close              = close_connection,
 	cancel             = cancel,
+	alpn_protocol      = alpn_protocol,
+}
+
+// alpn_protocol says what the client chose in the handshake, or nothing.
+@(private)
+alpn_protocol :: proc(conn: ^nbio_tls.Connection) -> string {
+	data: [^]u8
+	n: c.uint
+	ssl.SSL_get0_alpn_selected((^State)(conn.handle).ssl, &data, &n)
+	return string(data[:n])
 }
 
 @(private)

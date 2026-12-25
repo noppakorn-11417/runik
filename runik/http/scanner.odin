@@ -688,6 +688,11 @@ body :: proc(ctx: ^Ctx, cb: Body_Cb, retain := false, loc := #caller_location) {
 		return
 	}
 
+	if c._proto == .H2_Stream {
+		_h2_body(c)
+		return
+	}
+
 	if _request_is_chunked(&ctx.req) {
 		_body_chunked(c)
 	} else {
@@ -749,6 +754,11 @@ body_resume :: proc(ctx: ^Ctx) {
 		return
 	}
 
+	if c._proto == .H2_Stream {
+		_h2_body_continue(c)
+		return
+	}
+
 	if _request_is_chunked(&ctx.req) {
 		_body_chunked_continue(c)
 	} else {
@@ -794,7 +804,7 @@ get_trailer_common :: proc(ctx: ^Ctx, key: Common_Header) -> (string, bool) #opt
 	return headers_get(body_trailers(ctx), key)
 }
 
-@(private="file")
+@(private)
 _body_cb :: proc(c: ^Connection, body: []byte, is_partial: bool) -> (destroyed: bool) {
 	body_req := context_get(&c.ctx, _Body_Request)
 	assert(body_req != nil)
