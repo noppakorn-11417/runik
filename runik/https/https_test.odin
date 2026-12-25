@@ -20,6 +20,7 @@ import "core:time"
 Running :: struct {
 	certificate: Certificate,
 	server:      http.Server,
+	thread:      ^thread.Thread, // of the server
 	is_open:     sync.Sema,
 	dir:         string,
 }
@@ -54,15 +55,14 @@ start :: proc(t: ^testing.T, r: ^Running) -> bool {
 		thread_count          = 2,
 		handlers              = hello[:],
 	})
-	thread.create_and_start_with_poly_data(r, proc(r: ^Running) {
+	r.thread = thread.create_and_start_with_poly_data(r, proc(r: ^Running) {
 		fmt.assertf(http.listen(&r.server) == nil, "cannot listen")
 		watch(&r.certificate)
 		sync.post(&r.is_open)
 		fmt.assertf(http.serve(&r.server) == nil, "cannot serve")
 		stop_watching(&r.certificate)
 		http.server_destroy(&r.server)
-		sync.post(&r.is_open)
-	}, self_cleanup = true)
+	})
 	sync.wait(&r.is_open)
 	return true
 }
@@ -70,7 +70,7 @@ start :: proc(t: ^testing.T, r: ^Running) -> bool {
 @(private = "file")
 stop :: proc(r: ^Running) {
 	http.shutdown(&r.server)
-	sync.wait(&r.is_open)
+	thread.destroy(r.thread) // which waits for it to end
 	close(&r.certificate)
 	os.remove_all(r.dir)
 	delete(r.dir)
@@ -233,12 +233,12 @@ a_stalled_handshake_ends :: proc(t: ^testing.T) {
 		return
 	}
 	defer stop(&r)
+	since := time.tick_now() // before the server hears of it
 	stalled, err := net.dial_tcp(net.IP4_Loopback, r.server.tls_endpoint.port)
 	testing.expect_value(t, err, nil)
 	defer net.close(stalled)
 	net.set_option(stalled, .Receive_Timeout, 20 * time.Second)
 	net.send_tcp(stalled, []byte{0x16, 0x03, 0x01, 0x02, 0x00, 0x01}) // the beginning of a ClientHello
-	since := time.tick_now()
 
 	v := visit(r.server.tls_endpoint.port)
 	testing.expectf(t, strings.has_suffix(v.answer, "hello"), "next to the stalled one: %q", v.answer)
