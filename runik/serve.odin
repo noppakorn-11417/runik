@@ -126,7 +126,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			return // it is answered when the app has taken over a change
 		}
 	}
-	since, now, id := time.tick_now(), time_now(), next_request()
+	since, now, id := tick_now(), time_now(), next_request()
 	if app.compress {
 		http.context_add(ctx, accepted(ctx))
 	}

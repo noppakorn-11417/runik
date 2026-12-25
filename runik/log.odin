@@ -134,7 +134,7 @@ report :: proc(t: ^Turn) {
 // path, and leaves out the input: both can hold what a client typed.
 @(private)
 request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int, since: time.Tick, tries: int) {
-	took := time.tick_since(since)
+	took := time.tick_diff(since, tick_now())
 	// Without fmt, which would take longer than the rest of the line together.
 	b := strings.builder_make(0, 96)
 	write_time(&b, now)

@@ -3,6 +3,7 @@ package runik
 
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 import "core:time/datetime"
 
@@ -16,9 +17,27 @@ DAY :: 24 * 60 * 60 * SECOND
 @(private = "file")
 TIME_FORM :: "not a time such as 2026-12-23T09:00:00Z, with at most 6 digits after the second"
 
+// serve reads two clocks for every request. time.now and time.tick_now make a call to the kernel for that on Linux,
+// and the C library reads the same clocks without one.
 @(private)
 time_now :: proc() -> Time {
-	return Time(time.to_unix_nanoseconds(time.now()) / 1000)
+	return Time(read_clock(.REALTIME) / 1000)
+}
+
+@(private)
+tick_now :: proc() -> time.Tick {
+	when ODIN_OS == .Linux {
+		return {read_clock(posix.Clock(4))} // CLOCK_MONOTONIC_RAW, as time.tick_now
+	} else {
+		return time.tick_now()
+	}
+}
+
+@(private = "file")
+read_clock :: proc(clock: posix.Clock) -> (nanoseconds: i64) {
+	at: posix.timespec
+	posix.clock_gettime(clock, &at)
+	return i64(at.tv_sec) * 1e9 + i64(at.tv_nsec)
 }
 
 // time_text writes at least milliseconds. It fails for a year that RFC 3339 cannot write.

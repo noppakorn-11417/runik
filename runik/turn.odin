@@ -87,8 +87,7 @@ Turn :: struct {
 	chance:   ^runtime.Default_Random_State, // of a handler in this program, in this run
 
 	// The rest is how it gets there.
-	thread:   int, // that started it
-	home:     ^nbio.Event_Loop, // of that thread
+	home:     ^nbio.Event_Loop, // of the thread that started it. No two threads have the same
 	begun:    bool, // the adapter knows of it
 	phase:    enum u8 {
 		Begins,
@@ -335,7 +334,6 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 //
 //	(the rows, now, operation, input) -> (status, response, and in a store to try things in: writes)
 start :: proc(t: ^Turn) {
-	t.thread = sync.current_thread_id()
 	t.home = nbio.current_thread_event_loop()
 	if t.app.tries {
 		// One at a time, so that a record can be played again and gives the same.
@@ -371,7 +369,7 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 	if step == .Waits {
 		return
 	}
-	assert(sync.current_thread_id() == t.thread, "an adapter goes on with a turn on another thread than the one that began it")
+	assert(nbio.current_thread_event_loop() == t.home, "an adapter goes on with a turn on another thread than the one that began it")
 	if t.blocks && t.phase == .Asks {
 		t.step, t.has_step = step, true // its thread is inside ask_adapter, and looks here
 		return
@@ -528,7 +526,7 @@ finished :: proc(t: ^Turn) {
 	if next == nil {
 		return
 	}
-	if next.thread == sync.current_thread_id() {
+	if next.home == nbio.current_thread_event_loop() {
 		begin(next)
 	} else {
 		nbio.next_tick_poly(next, proc(_: ^nbio.Operation, next: ^Turn) {
@@ -724,7 +722,7 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 	if duration == 0 || t.app.tries {
 		return true
 	}
-	t.until = time.tick_add(time.tick_now(), time.Duration(duration) * time.Microsecond)
+	t.until = time.tick_add(tick_now(), time.Duration(duration) * time.Microsecond)
 	t.waited = false
 	wake_up_later(t)
 	if t.blocks {
@@ -741,8 +739,8 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 // early, so it looks at the clock itself, and waits for the rest.
 @(private = "file")
 wake_up_later :: proc(t: ^Turn) {
-	nbio.timeout_poly(time.tick_diff(time.tick_now(), t.until), t, proc(_: ^nbio.Operation, t: ^Turn) {
-		if time.tick_diff(time.tick_now(), t.until) > 0 {
+	nbio.timeout_poly(time.tick_diff(tick_now(), t.until), t, proc(_: ^nbio.Operation, t: ^Turn) {
+		if time.tick_diff(tick_now(), t.until) > 0 {
 			wake_up_later(t)
 		} else if t.blocks {
 			t.waited = true // its thread is inside let_time_pass, and looks here

@@ -923,7 +923,6 @@ by_hand :: proc(app: ^runik.App, turn: ^runik.Turn, route: int) -> runik.Step {
 		route  = &app.routes[route],
 		now    = 1,
 		memory = context.allocator,
-		thread = sync.current_thread_id(),
 		home   = nbio.current_thread_event_loop(),
 		begun  = true,
 		phase  = .Asks,

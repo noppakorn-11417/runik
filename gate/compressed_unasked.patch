@@ -8,7 +8,7 @@ shows: /many answers
 @@ -102,9 +102,7 @@
  		}
  	}
- 	since, now, id := time.tick_now(), time_now(), next_request()
+ 	since, now, id := tick_now(), time_now(), next_request()
 -	if app.compress {
 -		http.context_add(ctx, accepted(ctx))
 -	}
