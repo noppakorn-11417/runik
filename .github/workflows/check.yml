@@ -52,7 +52,7 @@ jobs:
         name: Install LLVM 18 with lld and the AddressSanitizer runtime, and libpq
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends llvm-18-dev lld-18 libclang-rt-18-dev libpq5
+          sudo apt-get install -yq --no-install-recommends clang-18 llvm-18-dev lld-18 libclang-rt-18-dev libpq5
           # On Linux the compiler looks for wasm-ld on PATH only, not next to itself.
           echo /usr/lib/llvm-18/bin >>"$GITHUB_PATH"
 
@@ -121,6 +121,27 @@ jobs:
           enable-cache: false
       - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
         if: steps.changed.outputs.framework == 'yes'
+      - name: HTTP/1.1 probe
+        if: steps.changed.outputs.framework == 'yes'
+        run: |
+          ./release arena
+          build/arena_release serve 0 --no-database --quiet >build/probe_server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            port=$(grep -m 1 -o '127\.0\.0\.1:[0-9]*' build/probe_server.log | cut -d: -f2 || true)
+            [ -n "$port" ] && break
+            sleep 0.1
+          done
+          [ -n "$port" ] || { cat build/probe_server.log; exit 1; }
+          python3 -I tools/probe.py "$port"
+      - name: libFuzzer (http and json, 1 minute each)
+        if: steps.changed.outputs.framework == 'yes'
+        run: |
+          tools/fuzz/build.sh http
+          tools/fuzz/go.sh http 60
+          tools/fuzz/build.sh json
+          tools/fuzz/go.sh json 60
 
   gate:
     needs: check
