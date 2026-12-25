@@ -1,0 +1,15 @@
+#!/bin/sh
+# Prints the file with the keys of an app that has logins: data/<app>.keys. The first time it makes a key, which only
+# its owner can read, and git ignores the folder. ./serve and ./dev use the same file, so a login stays from one to the
+# other. For an app without logins it prints nothing.
+#
+#   tools/token_keys <name of the app> <its program>
+set -eu
+cd "$(dirname "$0")/.."
+file=data/$1.keys
+key=$("$2" key 2>/dev/null) || exit 0
+if [ ! -f "$file" ]; then
+	mkdir -p data
+	(umask 077 && echo "$key" >"$file")
+fi
+echo "$file"

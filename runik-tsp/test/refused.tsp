@@ -7,7 +7,7 @@ using Runik;
 
 @service(#{ title: "Refused" })
 @database("postgres")
-@useAuth(BearerAuth) //! @useAuth is planned, and not there yet
+@useAuth(BearerAuth) //! the framework cannot do BearerAuth: use Bearer<...> with the model that has @token, or NoAuth
 namespace Refused;
 
 model NotFound is Failure<404, "not_found">;
@@ -286,6 +286,63 @@ model Stock { //! @index belongs in a model with @table: the rows of @data are f
 @data("both_file")
 model Both { //! rows stand either in a table or in a file of data, not in both
   id: Id;
+}
+
+// Who is calling.
+@token("a month")
+model Pass { //! "a month" is not how long a token lives, which looks like 30d, 12h, 15m or 90s
+  thing: Thing.id;
+  tags: string[]; //! a field of a token is one number, text, bool, enum, time or id
+  raw: bytes; //! a field of a token is one number, text, bool, enum, time or id
+  exp: utcDateTime; //! PASETO keeps the names iss, sub, aud, exp, nbf, iat, jti for itself: choose another one for exp
+}
+@token("1d")
+model SecondPass { //! an app has one kind of token, and that is Pass
+  x: int32;
+}
+@table("caller")
+model Calling { //! caller cannot be the name of a table
+  id: Id;
+}
+@table("operation")
+model Operating { //! operation cannot be the name of a table
+  id: Id;
+}
+@table("passwords")
+model Secrets { //! passwords cannot be the name of a table
+  id: Id;
+}
+model Keeps {
+  token: Bearer<Pass>; //! a token is a whole answer, and nothing to keep: write Pass for what is in it
+}
+
+@route("/passes")
+interface Passes {
+  @route("/a")
+  @useAuth(Bearer<Plain>) //! Plain is not what a token holds: put @token("30d") on the model that is
+  @get
+  other(): void;
+
+  @route("/b")
+  @useAuth(Bearer<Pass> | NoAuth) //! an operation that works with and without a login is planned, and not there yet
+  @get
+  sometimes(): void;
+
+  @route("/c")
+  @useAuth([Bearer<Pass>, BasicAuth]) //! a caller has one token: write Bearer<Session> alone | the framework cannot do BasicAuth: use Bearer<...> with the model that has @token, or NoAuth
+  @get
+  both(): void;
+
+  @route("/d")
+  @useAuth(NoAuth)
+  @post
+  wrong(): Bearer<Plain>; //! Plain is not what a token holds: put @token("30d") on the model that is
+
+  @route("/e")
+  @useAuth(NoAuth)
+  @get
+  @page("pages/pass.html")
+  shown(): Bearer<Pass>; //! a token goes out alone, and not in a page
 }
 
 @route("/stock")

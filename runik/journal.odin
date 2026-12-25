@@ -10,10 +10,10 @@ import "core:strings"
 //
 //	time  caller  route  input  status  response  writes
 //
-// A column with nothing in it holds "-". Nobody has to log in yet, so that is every caller. What a turn
-// wrote is JSON too: [["put","notes",{"id":1,...}],["drop","notes",2]]. Every row is there once, as it is
-// after the turn, in the order in which the turn first changed them. JSON escapes tabs and newlines inside
-// text, so splitting is safe.
+// A column with nothing in it holds "-". The caller is what a handler gets as `caps.caller`, as JSON. It is never a
+// token, and "-" where everybody may call. What a turn wrote is JSON too: [["put","notes",{"id":1,...}],["drop","notes",2]].
+// Every row is there once, as it is after the turn, in the order in which the turn first changed them. JSON escapes
+// tabs and newlines inside text, so splitting is safe.
 //
 // The answer of an operation with a page is what goes into the page. When it is one text, that text is the
 // whole page. A line without a route has only writes: rows that are there without any request, such as those
@@ -28,6 +28,7 @@ import "core:strings"
 @(private)
 Line :: struct {
 	now:      Time,
+	caller:   string,
 	route:    string,
 	input:    string,
 	status:   string,
@@ -44,7 +45,11 @@ line_of :: proc(t: ^Turn, input: string, is_page := false) -> string {
 	now, _ := time_text(t.now)
 	response := shown(t, is_page) if t.out.response != "" else NOTHING
 	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
-	line := fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, NOTHING, t.route.pattern, input, t.out.status, response, writes)
+	caller := NOTHING
+	if t.caller != nil {
+		caller, _ = to_json({t.caller, t.route.caller})
+	}
+	line := fmt.aprintf("%s\t%s\t%s\t%s\t%d\t%s\t%s", now, caller, t.route.pattern, input, t.out.status, response, writes)
 	return fmt.aprintf("%s\t%s", line, seed_text(t.seed)) if t.seeded else line
 }
 
@@ -71,9 +76,7 @@ read_line :: proc(text: string) -> (line: Line, problem: string) {
 		}
 		line.seed = seed
 	}
-	if columns[1] != NOTHING {
-		return line, fmt.aprintf("the second column is the caller, and nobody can log in yet: write %s", NOTHING)
-	}
+	line.caller = columns[1]
 	line.route = columns[2]
 	line.input = columns[3]
 	line.status = columns[4]
@@ -257,6 +260,7 @@ restore :: proc(app: ^App, path: string) -> (problem: string) {
 Told :: struct {
 	line:     Line,
 	route:    ^Route, // nil for rows that are there without any request
+	caller:   rawptr, // nil when the line has none
 	is_page:  bool, // it has the whole page that the operation answered with
 	wrote:    []Write, // what the line says the turn wrote. nil when it leaves that to the handler, with a "?"
 	writes:   string, // the same in the words of the framework, or "?"
@@ -276,7 +280,7 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 		told.writes = write_writes(told.wrote)
 	}
 	if told.line.route == NOTHING {
-		if told.line.input != NOTHING || told.line.status != NOTHING || told.line.response != NOTHING || len(told.wrote) == 0 {
+		if told.line.caller != NOTHING || told.line.input != NOTHING || told.line.status != NOTHING || told.line.response != NOTHING || len(told.wrote) == 0 {
 			problem = "a line without a route only has the rows that are there, in the last column"
 		}
 		return
@@ -288,6 +292,14 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 	}
 	if told.route == nil {
 		return told, fmt.aprintf("no operation is called %s", told.line.route)
+	}
+	if told.line.caller != NOTHING {
+		if told.route.caller == nil {
+			return told, fmt.aprintf("everybody may call %s, and it does not know who does: write %s for the caller", told.line.route, NOTHING)
+		}
+		if told.caller, problem = from_json(told.line.caller, type_info_of(told.route.caller)); problem != "" {
+			return told, fmt.aprintf("the caller: %s", problem)
+		}
 	}
 	type := told.route.data if strings.has_prefix(told.line.status, "2") else typeid_of(Error_Body)
 	if told.route.page != nil && strings.has_prefix(told.line.response, `"`) {
@@ -311,12 +323,15 @@ retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := A
 		native  = native || app.sandbox.ready == nil,
 		memory  = context.allocator,
 		ctx     = told,
+		caller  = told.caller,
 		attempt = attempt,
 		judge   = judge,
 	}
 	t.seed, t.seeded = told.line.seed.? or_else {}, told.line.seed != nil
 	problem: string
-	if t.input, problem = from_request_json(told.route, told.line.input); problem == "" {
+	if told.route.caller != nil && told.caller == nil {
+		t.out = unauthenticated()
+	} else if t.input, problem = from_request_json(told.route, told.line.input); problem == "" {
 		play(t)
 	} else {
 		t.out = refuse(400, "invalid", problem)

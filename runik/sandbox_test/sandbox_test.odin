@@ -74,6 +74,32 @@ a_handler_fails_alone :: proc(t: ^testing.T) {
 	}
 }
 
+// The caller gets to a handler in the sandbox as it is, also when it starts again, and the same as to one outside.
+@(test)
+a_handler_knows_its_caller :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	apps: [2]runik.App
+	for &app, i in apps {
+		testing.expect_value(t, runik.open(&app, contract, module = HANDLERS if i == 0 else nil), "")
+	}
+	defer for &app in apps {
+		runik.close(&app)
+	}
+	who := Visitor{7, "ann \"the\" ไข่", .deep, 1_798_000_000_000_001, 0.1, true, "a"}
+	nobody := Visitor{}
+	SAYS :: `{{"thing":7,"name":"ann \"the\" ไข่%s","way":"deep","since":"2026-12-23T04:26:40.000001Z","ratio":0.1,"known":true,"nick":"a"}}`
+	for &app in apps {
+		testing.expect_value(t, ask(&app, .none).status, 200)
+		out, _ := runik.call(&app, "GET", "/me", "", &who)
+		testing.expect_value(t, out.status, 200)
+		testing.expect_value(t, out.response, fmt.aprintf("[" + SAYS + "," + SAYS + "]", " written first", ""))
+		out, _ = runik.call(&app, "GET", "/me", "", &nobody)
+		testing.expectf(t, out.status == 200 && !strings.contains(out.response, "ann"), "%s", out.response)
+		out, _ = runik.call(&app, "GET", "/me", "")
+		testing.expect_value(t, out.status, 401)
+	}
+}
+
 @(test)
 nothing_is_remembered :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -416,6 +442,8 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $ask_for (i64.const 0) (i64.const -1) (i64.const 0))`, "list: it asks to Read table -1"},
 		// Nor may it let time pass: it has no @waits.
 		{`(call $ask_for (i64.const 13) (i64.const 0) (i64.const 0))`, "list: it waits, and its operation has no @waits"},
+		// Everybody may call it, so it does not get to know who does.
+		{`(call $ask_for (i64.const 14) (i64.const 0) (i64.const 0))`, "list: it asks who is calling, and everybody may call its operation"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.

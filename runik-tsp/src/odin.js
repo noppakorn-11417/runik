@@ -25,7 +25,7 @@ const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
 // `queries` says whether the app has a folder queries with SQL in it, and `web` names the folders of web that have
 // files.
-export function writeOdin({ package: name, scalars, enums, models, failures, tables, operations }, runik, queries, web = []) {
+export function writeOdin({ package: name, token, scalars, enums, models, failures, tables, operations }, runik, queries, web = []) {
   const blocks = [
     ["// Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.", `package ${name}`],
     [`import "${runik}"`],
@@ -42,7 +42,7 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, caps, input, data, errors, taken, waits } of operations) {
+  for (const { name, pattern, docs, caps, input, data, errors, taken, waits, takes, gives } of operations) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
@@ -50,9 +50,11 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
       `// ${pattern}`,
       ...comment(docs),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
+      ...(gives !== undefined ? [`// The client gets a token with the ${data} in it.`] : []),
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "runik.Time" },
+        ...(takes.length > 0 ? [{ name: "caller", type: token.model }] : []),
         ...caps.map(({ table, row, rights }) => ({
           name: table,
           type: `runik.Cap(${row}, ${row}_Id, ${set(rights)}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
@@ -73,13 +75,20 @@ export function writeOdin({ package: name, scalars, enums, models, failures, tab
   blocks.push([
     "contract :: proc(app: ^runik.App) {",
     ...(operations.some(({ page }) => page !== undefined) ? ['\trunik.pages(app, #load_directory("pages"))'] : []),
+    ...(token !== undefined ? [`\trunik.token(app, ${token.model}, "${token.life}")`] : []),
     ...tables.flatMap(({ name, row, indexes, uniques, data }) => data ? [`\trunik.data(app, "${name}", ${row})`] : [
       `\trunik.table(app, "${name}", ${row})`,
       ...uniques.map(({ field, failure }) => `\trunik.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
       ...indexes.map((fields) => `\trunik.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
     ]),
-    ...operations.map(({ pattern, name, handler, taken, page }) =>
-      `\trunik.route(app, "${pattern}", ${name}, ${handler}${taken.length > 0 ? `, taken = {${taken.join(", ")}}` : ""}${page === undefined ? "" : `, page = "${page}"`})`),
+    ...operations.map(({ pattern, name, handler, taken, page, takes, gives }) =>
+      `\trunik.route(${[
+        "app", `"${pattern}"`, name, handler,
+        ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
+        ...(page !== undefined ? [`page = "${page}"`] : []),
+        ...(takes.length > 0 ? [`takes = {${takes.map((carrier) => `.${carrier}`).join(", ")}}`] : []),
+        ...(gives !== undefined ? [`gives = .${gives}`] : []),
+      ].join(", ")})`),
     ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
     // In the sandbox the files would only be copied before every turn.
     ...(web.length > 0 || tables.some(({ data }) => data)

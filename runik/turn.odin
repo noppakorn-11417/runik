@@ -22,6 +22,8 @@ App :: struct {
 	queries:     map[u64]^Query, // the SQL of the app, by the hash of its text
 	pages:       []runtime.Load_Directory_File,
 	web:         map[string]^Web_File, // by path, see web.odin
+	token:       Token, // what the callers of the app have, see token.odin
+	keys:        ^Keys, // of the tokens. nil where nobody serves, as in stories. Another thread puts new ones there
 	patience:    time.Duration, // how long the database may work on one question. 0 is the usual 5 seconds
 	threads:     int, // that answer requests at most. 0 is one for each processor, and an adapter may make it fewer
 	learns:      bool, // ./dev gives it queries after it opened, and the adapter reads each when a turn asks it first
@@ -49,6 +51,7 @@ Outcome :: struct {
 	response: string, // JSON, empty when there is no body
 	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too
 	content:  string, // the Content-Type of `page`, empty for JSON
+	is_secret: bool, // `page` is a token: nobody may keep it, and its length would tell something if it were compressed
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
@@ -66,6 +69,7 @@ Turn :: struct {
 	id:       u64, // of a live request, see log.odin
 	since:    time.Tick, // when it came
 	input:    rawptr, // what the client gave, as the operation takes it
+	caller:   rawptr, // who sends it, for an operation that wants to know. nil for the others
 	memory:   runtime.Allocator, // of the turn. It lasts until the answer is sent
 	over:     proc(t: ^Turn), // is called when the turn has its outcome, on the thread that started it. May be nil
 	ctx:      rawptr, // of whoever started it
@@ -220,6 +224,8 @@ close :: proc(app: ^App) {
 		}
 	}
 	delete(app.routes)
+	close_keys(app)
+	delete(app.token.kind)
 	for _, query in app.queries {
 		free(query)
 	}
@@ -234,13 +240,14 @@ close :: proc(app: ^App) {
 }
 
 // call answers one request, and comes back when the turn is over. It is how tests ask, on a thread that may
-// get an event loop. The outcome lives in context.allocator, which is the memory of the turn.
-call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Route) {
+// get an event loop. The outcome lives in context.allocator, which is the memory of the turn. `caller` is who asks, for
+// an operation that wants to know.
+call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil) -> (out: Outcome, r: ^Route) {
 	context.temp_allocator = context.allocator
 	nbio.ensure_thread_event_loop()
 	input: rawptr
 	fits: bool
-	if r, input, out, fits = read_request(app, method, target, body); !fits {
+	if r, input, out, fits = read_request(app, method, target, body, {caller = caller}); !fits {
 		return
 	}
 	t := Turn {
@@ -249,6 +256,7 @@ call :: proc(app: ^App, method, target, body: string) -> (out: Outcome, r: ^Rout
 		now    = time_now(),
 		id     = next_request(),
 		input  = input,
+		caller = caller if r.caller != nil else nil,
 		memory = context.allocator,
 	}
 	play(&t)
@@ -271,13 +279,15 @@ play :: proc(t: ^Turn) {
 	leave_thread()
 }
 
-// read_request finds the operation for a request and puts its input together. When there is none, or the
-// input does not fit, it answers at once.
+// read_request finds the operation for a request and puts its input together. When there is none, nobody knows who
+// asks, or the input does not fit, it answers at once. admit may have found the operation and the caller before.
 @(private)
-read_request :: proc(app: ^App, method, target, body: string) -> (route: ^Route, input: rawptr, out: Outcome, fits: bool) {
+read_request :: proc(app: ^App, method, target, body: string, admitted := Admitted{}) -> (route: ^Route, input: rawptr, out: Outcome, fits: bool) {
 	path, _, query := strings.partition(target, "?")
 	allow: string
-	route, allow = match(app.routes[:], method, path)
+	if route = admitted.route; route == nil {
+		route, allow = match(app.routes[:], method, path)
+	}
 	if route == nil {
 		if allow == "" {
 			out = refuse(404, "not_found", "no such route")
@@ -285,6 +295,10 @@ read_request :: proc(app: ^App, method, target, body: string) -> (route: ^Route,
 		}
 		out = refuse(405, "method_not_allowed", method)
 		out.allow = allow
+		return
+	}
+	if route.caller != nil && admitted.caller == nil {
+		out = unauthenticated()
 		return
 	}
 	problem: string
@@ -882,6 +896,9 @@ perform :: proc(t: ^Turn) {
 	for grant in t.route.data_caps {
 		(^Raw_Cap)(uintptr(caps) + grant.at)^ = {t, grant.table}
 	}
+	if t.route.caller != nil {
+		mem.copy(rawptr(uintptr(caps) + t.route.caller_at), t.caller, type_info_of(t.route.caller).size)
+	}
 
 	context.user_ptr = t
 	context.logger = {log_in_turn, t, .Debug, {}}
@@ -955,6 +972,10 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		return
 	}
 	t.out.status = 200
+	if t.route.gives != .None {
+		give_token(t, data)
+		return
+	}
 	kind := body_kind(type_info_of(t.route.data))
 	if (t.route.page == nil && kind == .Json) || t.app.tries {
 		ok: bool
