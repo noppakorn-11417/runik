@@ -2,15 +2,15 @@ An operation gives a fresh token to somebody who has one, and nobody looks wheth
 
 expect: test FAILED
 first: emitter
-shows: who is calling is looked up before everything else, and always where a token goes out
+shows: only a cookie that goes out can make a login fresh for ever
 
 --- a/runik-tsp/src/read.js
 +++ b/runik-tsp/src/read.js
-@@ -587,7 +587,7 @@
+@@ -629,7 +629,7 @@
      if (after.includes(lookUp)) contradict(op, `the step ${lookUp.step} looks up who is calling, so it runs before everything else`);
      const isNamed = before.includes(lookUp);
      if (isNamed && takes.length === 0) contradict(op, `the step ${lookUp.step} looks up who is calling, and everybody may call this operation`);
--    if (!isNamed && (lookUp === undefined || takes.length === 0 || gives === undefined)) return before;
+-    if (!isNamed && (lookUp === undefined || takes.length === 0 || gives === undefined || gives === "NoCookie")) return before;
 +    if (!isNamed) return before;
      return [lookUp, ...before.filter((step) => step !== lookUp)];
    }

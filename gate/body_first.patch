@@ -1,16 +1,16 @@
 Who has no login gets a 401 only after the body has been read, so everybody can have the app take 10 MB.
 
 expect: test FAILED
-shows: a_body_waits_for_the_login
+shows: :a_page_of_another_site_changes_nothing()]
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -422,7 +422,7 @@
- 			if .Bearer in route.takes {
- 				http.set_header(ctx, .WWW_Authenticate, "Bearer")
- 			}
--			respond(ctx, unauthenticated(), id)
-+			http.handle(next, ctx)
- 			return
+@@ -464,7 +464,7 @@
+ 		if !app.quiet {
+ 			request_line(now, id, method, route, out.status, since, 0)
  		}
- 		admitted.caller = claims.caller
+-		respond(ctx, out, id)
++		http.handle(next, ctx)
+ 		return
+ 	}
+ 	if route.caller != nil {

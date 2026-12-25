@@ -1,0 +1,18 @@
+A browser keeps the cookie of a login that is gone, and sends it for weeks.
+
+expect: test FAILED
+shows: an_old_cookie_is_made_new()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -42,9 +42,7 @@
+ 	context.allocator = context.temp_allocator
+ 	app := t.app
+ 	if t.failure != nil && t.order[t.place].keeps == AS_CALLER {
+-		if t.by == .Cookie {
+-			set_cookie(app, ctx, "", 0)
+-		}
++
+ 		if is_sent_to_login(ctx, t.route, t.by) {
+ 			t.out = {status = 303}
+ 		}

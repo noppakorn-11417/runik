@@ -83,6 +83,22 @@ visits_renew :: proc(caps: ^Visits_Renew_Caps, input: Visits_Renew_Request) -> V
 	return visitor
 }
 
+browsers_begin :: proc(caps: ^Browsers_Begin_Caps, input: Browsers_Begin_Request) -> (visitor: Visitor, err: Browsers_Begin_Error) {
+	customer := runik.read(&caps.customers, input.customer, Not_Found{"no such customer"}) or_return
+	runik.fits(&caps.passwords, customer.password.? or_else "", input.password, Wrong_Password{"wrong password"}) or_return
+	return Visitor{customer = customer.id, since = caps.now}, nil
+}
+
+browsers_show :: proc(caps: ^Browsers_Show_Caps) -> Visitor {
+	return caps.caller
+}
+
+browsers_renew :: proc(caps: ^Browsers_Renew_Caps) -> Visitor {
+	return caps.caller
+}
+
+browsers_end :: proc(caps: ^Browsers_End_Caps) {}
+
 everything_add_numbers :: proc(caps: ^Everything_Add_Numbers_Caps, input: Everything_Add_Numbers_Request) -> Sum {
 	return {f64(input.tiny) + f64(input.u_medium) + input.double / 2}
 }

@@ -1,0 +1,16 @@
+One --origin opens the app to the pages of every site.
+
+expect: test FAILED
+shows: a_site_that_is_named_may_call()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -120,7 +120,7 @@
+ 	}
+ 	http.headers_add(&ctx.res.headers, .Vary, "Origin") // for whoever keeps the answer, also when it is none of them
+ 	origin := http.headers_get(ctx.req.headers, .Origin)
+-	if !slice.contains(app.origins, origin) {
++	if origin == "" && !slice.contains(app.origins, origin) {
+ 		return false
+ 	}
+ 	http.set_header(ctx, .Access_Control_Allow_Origin, origin)

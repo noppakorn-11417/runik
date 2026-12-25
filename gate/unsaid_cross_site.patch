@@ -1,0 +1,16 @@
+The document does not say that a page of another site gets a 403.
+
+expect: test FAILED
+shows: a cookie goes out without a body, and a page of another site hears no
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -123,7 +123,7 @@
+       };
+     }
+     if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401, loggedOut);
+-    if (hasCookies && verb !== "GET") alsoAnswers(responses, 403);
++
+     if (limit !== undefined) {
+       alsoAnswers(responses, 429);
+       responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };

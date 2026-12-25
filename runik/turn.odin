@@ -45,6 +45,10 @@ App :: struct {
 	opened:      time.Tick, // where the counters of limit.odin begin
 	quiet:       bool, // serve writes no line for each request
 	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
+	has_cookies: bool, // an operation takes the token of its caller from a cookie, or gives one out, see cookie.odin
+	plain_cookie: bool, // serve gives out one that works without HTTPS
+	origins:     []string, // other sites whose pages may call the app, as in https://www.example.com
+	headers:     [][2]string, // a name and a value, for pages and files of web
 }
 
 Outcome :: struct {
@@ -53,7 +57,8 @@ Outcome :: struct {
 	response: string, // JSON, empty when there is no body
 	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too
 	content:  string, // the Content-Type of `page`, empty for JSON
-	is_secret: bool, // `page` is a token: nobody may keep it, and its length would tell something if it were compressed
+	cookie:   Maybe(string), // for the browser of the client: a new token, or "" when its cookie goes away
+	is_secret: bool, // a token goes out with it: nobody may keep it, and its length would tell something if it were compressed
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
 	fault:    string, // set when the handler broke a rule of the framework
 	strain:   int, // the largest part of a limit of the sandbox that the turn used, in percent
@@ -73,6 +78,8 @@ Turn :: struct {
 	input:    rawptr, // what the client gave, as the operation takes it
 	caller:   rawptr, // who sends it, for an operation that wants to know. nil for the others
 	is_old:   bool, // that comes from a token of some age, so a step looks it up first
+	by:       Carrier, // how that token came
+	ends:     Time, // and until when it is good
 	renewed:  rawptr, // what that step has returned: who sends it, as of now. nil when it did not run
 	memory:   runtime.Allocator, // of the turn. It lasts until the answer is sent
 	over:     proc(t: ^Turn), // is called when the turn has its outcome, on the thread that started it. May be nil
@@ -204,8 +211,14 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	if app.problem == "" {
 		app.problem = web_in_the_way(app)
 	}
+	if app.problem == "" {
+		closed_login(app)
+	}
 	if app.problem != "" {
 		return app.problem
+	}
+	for r in app.routes {
+		app.has_cookies ||= .Cookie in r.takes || r.gives == .Cookie
 	}
 	when MODULE != "" {
 		if module != nil {
@@ -1152,6 +1165,12 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) -> (goes
 		return false
 	}
 	if !is_last {
+		if t.order[t.place].keeps == AS_CALLER {
+			if _, fits := claims_of(t, t.renewed); !fits {
+				t.renewed = nil
+				return false
+			}
+		}
 		t.place += 1
 		return true
 	}
@@ -1163,11 +1182,14 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) -> (goes
 @(private = "file")
 answer :: proc(t: ^Turn, data: rawptr) {
 	t.out.status = 204
+	if t.route.gives == .No_Cookie {
+		t.out.cookie = ""
+	}
 	if data == nil {
 		return
 	}
 	t.out.status = 200
-	if t.route.gives != .None {
+	if gives_token(t.route) {
 		give_token(t, data)
 		return
 	}

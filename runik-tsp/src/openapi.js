@@ -1,6 +1,6 @@
 // The OpenAPI document comes from TypeSpec's own emitter. What the framework adds to every contract is
 // added here: a request that does not fit is answered with 400 before the handler runs, one that needs a login and has
-// none with 401, and one too many with 429.
+// none with 401, one that a page of another site sends with 403, and one too many with 429.
 
 import { getOpenAPI3 } from "@typespec/openapi3";
 
@@ -14,6 +14,7 @@ const failure = (code, description) => ({
 const OURS = {
   400: ["Invalid", failure("invalid", "The request does not fit the contract.")],
   401: ["Unauthenticated", failure("unauthenticated", "There is no login, or it is over.")],
+  403: ["CrossSite", failure("cross_site", "A page of another site sent the request.")],
   429: ["TooMany", failure("too_many", "Too many requests like this one came in a short time.")],
 };
 
@@ -39,9 +40,19 @@ function addLimits(schema) {
   for (const part of Object.values(schema)) addLimits(part);
 }
 
-// No client can call a step, so the document has none, and nothing that only a step has.
-function dropSteps(document, steps) {
-  for (const { path } of steps) delete document.paths[path];
+// The answer that brings a cookie, or takes it away.
+const withCookie = (description) => ({
+  description: "There is no content to send for this request, but the headers may be useful.",
+  headers: { "Set-Cookie": { required: true, description, schema: { type: "string" } } },
+});
+const COOKIES = {
+  Cookie: withCookie("The login of the client, which no script can read."),
+  NoCookie: withCookie("It takes the login of the client away."),
+};
+
+// No client can call a step, and an answer with a token is not the model that TypeSpec has for one. So the document
+// drops what nothing in it names any more.
+function dropUnused(document) {
   const { schemas = {}, ...components } = document.components ?? {};
   const used = new Set();
   const look = (part) => {
@@ -86,7 +97,10 @@ export async function writeOpenApi(program, contract) {
   // And so has the step that looks up who is calling.
   const loggedOut = contract.lookUp && Object.values(document.paths[contract.lookUp.path])[0].responses["401"]?.content["application/json"].schema;
 
-  for (const { pattern, input, page, takes, gives, limit } of contract.operations) {
+  const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
+  for (const { path } of contract.steps) delete document.paths[path];
+
+  for (const { pattern, input, page, takes, login, gives, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const operation = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
     const { responses } = operation;
@@ -94,9 +108,22 @@ export async function writeOpenApi(program, contract) {
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };
     // And the token, and not the model that TypeSpec has for one.
-    if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
+    if (gives === "Bearer") responses["200"].content = { "text/plain": { schema: { type: "string" } } };
+    if (COOKIES[gives] !== undefined) {
+      delete responses["200"];
+      responses["204"] = COOKIES[gives];
+    }
     if (input.length > 0) alsoAnswers(responses, 400);
-    if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
+    // A browser that wants a page is sent to the one for the login.
+    const isSent = page !== undefined && login !== undefined;
+    if (isSent) {
+      responses["303"] = {
+        description: "There is no login, or it is over.",
+        headers: { Location: { required: true, description: "The page for the login.", schema: { type: "string" } } },
+      };
+    }
+    if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401, loggedOut);
+    if (hasCookies && verb !== "GET") alsoAnswers(responses, 403);
     if (limit !== undefined) {
       alsoAnswers(responses, 429);
       responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };
@@ -106,6 +133,6 @@ export async function writeOpenApi(program, contract) {
     document.components ??= {};
     document.components.schemas = { ...document.components.schemas, ...used };
   }
-  if (contract.steps.length > 0) dropSteps(document, contract.steps);
+  if (contract.steps.length > 0 || contract.operations.some(({ gives }) => gives !== undefined)) dropUnused(document);
   return `${JSON.stringify(document, null, 2)}\n`;
 }

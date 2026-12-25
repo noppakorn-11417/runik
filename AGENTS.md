@@ -74,7 +74,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - An operation that answers with one text, number, bool or time returns just that, as in `return input.a + input.b`. The client gets it as `text/plain`, and a story writes it as JSON: `55`, `"a text"`.
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
-- An operation that answers with `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key.
+- An operation that answers with `Cookie<Session>` or `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key. One that answers with `NoCookie<Session>` returns nothing, and the framework takes the cookie away. Both are a 204, and a story has the `Session` as the answer all the same.
 - When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `teams/teams.odin` does it.
 - In a story the hash of a password is `plain:` and the password: `"password":"plain:eggs"`. Show a wrong password and an address that nobody has.
 - `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, or for a step before it, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.

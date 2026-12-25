@@ -6,12 +6,12 @@ shows: no operation names what the step with @every fails with
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -96,7 +96,7 @@
-     // And the token, and not the model that TypeSpec has for one.
-     if (gives !== undefined) responses["200"].content = { "text/plain": { schema: { type: "string" } } };
-     if (input.length > 0) alsoAnswers(responses, 400);
--    if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
-+    if (takes.length > 0) alsoAnswers(responses, 401);
+@@ -122,7 +122,7 @@
+         headers: { Location: { required: true, description: "The page for the login.", schema: { type: "string" } } },
+       };
+     }
+-    if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401, loggedOut);
++    if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401);
+     if (hasCookies && verb !== "GET") alsoAnswers(responses, 403);
      if (limit !== undefined) {
        alsoAnswers(responses, 429);
-       responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };

@@ -79,6 +79,19 @@ extern dec token(target: Model, life: valueof string);
 @holds(Caller)
 model Bearer<Caller extends {}> is TypeSpec.Http.BearerAuth;
 
+/**
+ * The token of the caller comes in a cookie, which a browser keeps and no script can read. As an answer it is a new
+ * one. `LoginPage` is where a browser that asks for a page without a login is sent to: `Cookie<Session, "/login.html">`.
+ * Everybody has to be able to see that page.
+ */
+@holds(Caller)
+model Cookie<Caller extends {}, LoginPage extends string = "">
+  is TypeSpec.Http.ApiKeyAuth<TypeSpec.Http.ApiKeyLocation.cookie, "__Host-session">;
+
+/** An answer that takes the cookie of the caller away. The handler returns nothing. */
+@holds(Caller)
+model NoCookie<Caller extends {}> {}
+
 /** What is in a token that travels like this. Only for the models above. */
 extern dec holds(target: Model, caller: Model);
 

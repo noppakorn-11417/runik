@@ -1,0 +1,16 @@
+A script that somebody has got into a page can read the cookie of the login and send it away.
+
+expect: test FAILED
+shows: a_browser_gets_a_cookie_and_loses_it()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -30,7 +30,7 @@
+ 		max_age_secs = int(life / SECOND) if token != "" else 0,
+ 		same_site    = .Lax,
+ 		secure       = !app.plain_cookie,
+-		http_only    = true,
++		http_only    = false,
+ 	})
+ 	http.set_header(ctx, .Cache_Control, "no-store")
+ }

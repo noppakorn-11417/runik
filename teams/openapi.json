@@ -10,13 +10,15 @@
     "/session": {
       "post": {
         "operationId": "Sessions_start",
-        "description": "Logs somebody in, and answers with their token.",
+        "description": "Logs somebody in. The answer brings their cookie.",
         "parameters": [],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
-            "content": {
-              "text/plain": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful.",
+            "headers": {
+              "Set-Cookie": {
+                "required": true,
+                "description": "The login of the client, which no script can read.",
                 "schema": {
                   "type": "string"
                 }
@@ -39,6 +41,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WrongPassword"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A page of another site sent the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSite"
                 }
               }
             }
@@ -99,7 +111,16 @@
         "parameters": [],
         "responses": {
           "204": {
-            "description": "There is no content to send for this request, but the headers may be useful. "
+            "description": "There is no content to send for this request, but the headers may be useful.",
+            "headers": {
+              "Set-Cookie": {
+                "required": true,
+                "description": "It takes the login of the client away.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "description": "There is no login, or it is over.",
@@ -114,6 +135,16 @@
                       "$ref": "#/components/schemas/LoggedOut"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A page of another site sent the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSite"
                 }
               }
             }
@@ -245,7 +276,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NoMember"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossSite"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoMember"
+                    }
+                  ]
                 }
               }
             }
@@ -279,7 +317,7 @@
   },
   "security": [
     {
-      "Bearer": []
+      "Cookie": []
     }
   ],
   "components": {
@@ -404,6 +442,26 @@
         },
         "additionalProperties": false
       },
+      "CrossSite": {
+        "type": "object",
+        "description": "A page of another site sent the request.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "cross_site"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "TooMany": {
         "type": "object",
         "description": "Too many requests like this one came in a short time.",
@@ -446,10 +504,11 @@
       }
     },
     "securitySchemes": {
-      "Bearer": {
-        "type": "http",
-        "scheme": "Bearer",
-        "description": "The token of the caller comes in the header Authorization. As an answer it is a new token, as a text."
+      "Cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-session",
+        "description": "The token of the caller comes in a cookie, which a browser keeps and no script can read. As an answer it is a new\none. `LoginPage` is where a browser that asks for a page without a login is sent to: `Cookie<Session, \"/login.html\">`.\nEverybody has to be able to see that page."
       }
     }
   }

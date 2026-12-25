@@ -5,9 +5,9 @@ shows: a_token_stays_at_the_door
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -484,5 +484,6 @@
- 	}
- 	if app.keys != nil {
+@@ -548,5 +548,6 @@
+ 		}
+ 	} else if app.keys != nil {
  		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), "text/plain; charset=utf-8", true
 -	}
 -}

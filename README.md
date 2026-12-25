@@ -18,7 +18,7 @@
 
 - **Contract-first**: define endpoints, types, errors, and table permissions in `contract.tsp`. Odin types and OpenAPI are generated automatically.
 - **Compile-time enforcement**: handlers only receive capabilities declared in the contract. Unauthorized table access or undeclared errors fail to compile.
-- **Logins in the contract**: `@useAuth` says who may call. Tokens are sealed (PASETO v4), and a handler only sees who is calling, never a token or a key. `@every("5m")` looks a login up again when its token is older than that, so a logout counts.
+- **Logins in the contract**: `@useAuth` says who may call, with a cookie for browsers or a header for programs. Tokens are sealed (PASETO v4), and a handler only sees who is calling, never a token, a cookie or a key. Requests from pages of other sites are refused. `@every("5m")` looks a login up again when its token is older than that, so a logout counts.
 - **Passwords in the contract**: `Password` for a field, `@hashes` for the right to check one (Argon2id), and `@atMost(10, "1m", "email")` for how often somebody may try.
 - **Middleware in the contract**: `@before(member)` and `@after(audit)` run a step around an operation, in the same transaction and with rights of its own.
 - **Sandboxed execution**: handlers run inside a WebAssembly sandbox (`wasmtime`) with strict memory and instruction limits. A crash fails only its own request.
