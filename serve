@@ -18,4 +18,9 @@ name=$(basename "$app")
 DATABASE_URL=$(tools/database "$name" "$("build/${name}_release" database)")
 export DATABASE_URL
 keys=$(tools/token_keys "$name" "build/${name}_release")
-exec "build/${name}_release" serve ${keys:+--token-keys "$keys"} "$@"
+# A browser takes the cookie of a login only over HTTPS. For this machine there is a plain one.
+plain=--plain-cookie
+for option in "$@"; do
+	case $option in --address | --https) plain= ;; esac
+done
+exec "build/${name}_release" serve ${keys:+--token-keys "$keys" $plain} "$@"

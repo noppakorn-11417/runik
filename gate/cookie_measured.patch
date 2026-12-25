@@ -1,0 +1,16 @@
+An answer that brings a cookie is compressed, and a cache may keep it.
+
+expect: test FAILED
+shows: a_cookie_is_never_compressed()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -57,7 +57,7 @@
+ 		token, life, has_one = seal_token(app, claims), t.ends - t.now, true
+ 	}
+ 	if has_one {
+-		t.out.is_secret = true
++
+ 		set_cookie(app, ctx, token, life)
+ 	}
+ }

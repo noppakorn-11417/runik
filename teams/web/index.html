@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes of a team</title>
+<script src="/notes.js" defer></script>
+</head>
+<body>
+<h1>Notes of a team</h1>
+<form id="choose">
+	<label>Team <input name="team" type="number" value="7" required></label>
+	<button>Show</button>
+</form>
+<form id="add">
+	<label>New note <input name="title" maxlength="80" required></label>
+	<button>Add</button>
+</form>
+<ul id="notes"></ul>
+<p id="problem" role="alert"></p>
+<button id="leave">Log out</button>
+</body>
+</html>

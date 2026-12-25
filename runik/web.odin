@@ -92,7 +92,7 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 			}
 		}
 		if available != {} {
-			http.set_header(ctx, .Vary, "Accept-Encoding")
+			http.headers_add(&ctx.res.headers, .Vary, "Accept-Encoding")
 		}
 		if coding := pick(weights^, available); coding != .identity {
 			data, etag = file.coded[coding].data, file.coded[coding].etag
@@ -106,6 +106,7 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	http.set_header(ctx, .ETag, etag)
 	// A browser asks again every time, and mostly hears 304.
 	http.set_header(ctx, .Cache_Control, "no-cache")
+	add_headers(app, ctx)
 	http.respond_file_content(ctx, file.path, data)
 	return true
 }

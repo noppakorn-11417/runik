@@ -1,0 +1,18 @@
+An app opens although its page for the login needs a login, so a browser is sent from one to the other for ever.
+
+expect: test FAILED
+shows: what_goes_wrong_with_cookies_is_said()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -211,9 +211,7 @@
+ 	if app.problem == "" {
+ 		app.problem = web_in_the_way(app)
+ 	}
+-	if app.problem == "" {
+-		closed_login(app)
+-	}
++
+ 	if app.problem != "" {
+ 		return app.problem
+ 	}

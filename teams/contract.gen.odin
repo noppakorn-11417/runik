@@ -109,8 +109,8 @@ Teams_Audit_Request :: struct {
 }
 
 // POST /session
-// Logs somebody in, and answers with their token.
-// The client gets a token with the Session in it.
+// Logs somebody in. The answer brings their cookie.
+// The client gets a cookie with the Session in it.
 Sessions_Start :: #type proc(caps: ^Sessions_Start_Caps, input: Sessions_Start_Request) -> (Session, Sessions_Start_Error)
 Sessions_Start_Caps :: struct {
 	now:       runik.Time,
@@ -127,6 +127,7 @@ Sessions_Start_Error :: union {Wrong_Password}
 
 // DELETE /session
 // Logs the caller out.
+// The cookie of the client goes away.
 Sessions_End :: #type proc(caps: ^Sessions_End_Caps)
 Sessions_End_Caps :: struct {
 	now:    runik.Time,
@@ -179,10 +180,13 @@ contract :: proc(app: ^runik.App) {
 	runik.step(app, "step sessionOf", Teams_Session_Of, teams_session_of, every = "5m")
 	runik.step(app, "step member", Teams_Member, teams_member)
 	runik.step(app, "step audit", Teams_Audit, teams_audit)
-	runik.route(app, "POST /session", Sessions_Start, sessions_start, gives = .Bearer, at_most = {10, "1m", "email"})
-	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Bearer})
-	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Bearer}, before = {"member"})
-	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Bearer}, before = {"member"}, after = {"audit"})
+	runik.route(app, "POST /session", Sessions_Start, sessions_start, gives = .Cookie, at_most = {10, "1m", "email"})
+	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
+	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
+	when ODIN_OS != .Freestanding {
+		runik.web(app, "web", #load_directory("web"))
+	}
 }
 
 main :: proc() {

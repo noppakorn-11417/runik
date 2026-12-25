@@ -1,7 +1,7 @@
 A token is believed for as long as it lives, however old it is, so nobody who has logged out is stopped.
 
 expect: test FAILED
-shows: an_old_token_is_looked_up_again()] old: 0 times
+shows: _old_
 
 --- a/runik/token.odin
 +++ b/runik/token.odin

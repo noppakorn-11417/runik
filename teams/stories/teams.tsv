@@ -22,6 +22,6 @@
 2026-12-25T09:00:15Z	-	-	-	-	-	[["put","logins",{"id":1003,"user":3,"made":"2026-12-25T09:00:15Z"}]]
 2026-12-25T09:00:16Z	-	step sessionOf	{"login":1003}	401	{"error":"logged_out","message":"this user is gone"}	-
 # To log in takes the address and its password, and the answer to anything else does not say which of the two is wrong.
-2026-12-25T09:00:17Z	-	POST /session	{"email":"bob@example.com","password":"milk"}	200	{"login":1004,"user":2,"role":"admin"}	[["put","logins",{"id":1004,"user":2,"made":"2026-12-25T09:00:17Z"}]]
+2026-12-25T09:00:17Z	-	POST /session	{"email":"bob@example.com","password":"milk"}	204	{"login":1004,"user":2,"role":"admin"}	[["put","logins",{"id":1004,"user":2,"made":"2026-12-25T09:00:17Z"}]]
 2026-12-25T09:00:18Z	-	POST /session	{"email":"bob@example.com","password":"eggs"}	401	{"error":"wrong_password","message":"wrong address or password"}	-
 2026-12-25T09:00:19Z	-	POST /session	{"email":"eve@example.com","password":""}	401	{"error":"wrong_password","message":"wrong address or password"}	-

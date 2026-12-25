@@ -157,8 +157,14 @@ add_route :: proc(app: ^App, route: Route) {
 		complain(app, r.loc, "%s: its caller is a %v, and that is not what the tokens of this app hold: say so with runik.token", r.pattern, r.caller)
 	case !r.is_step && (r.caller != nil) != (r.takes != {}):
 		complain(app, r.loc, "%s: an operation that knows its caller says where the token comes from, and no other one does", r.pattern)
-	case r.gives != .None && (r.data == nil || r.data != app.token.type):
+	case r.takes & {.None, .No_Cookie} != {}:
+		complain(app, r.loc, "%s: the token of a caller comes in the header or in a cookie, and in no other way", r.pattern)
+	case r.login != "" && .Cookie not_in r.takes:
+		complain(app, r.loc, "%s: who has no login is sent to %s, and only an operation that takes a cookie does that", r.pattern, r.login)
+	case gives_token(&r) && (r.data == nil || r.data != app.token.type):
 		complain(app, r.loc, "%s: it gives out a token, so it has to return what one holds", r.pattern)
+	case r.gives == .No_Cookie && (r.data != nil || app.token.type == nil):
+		complain(app, r.loc, "%s: it takes the cookie of the caller away, so it returns nothing, and the app has tokens", r.pattern)
 	}
 	fields := runtime.type_info_base(type_info_of(r.caps)).variant.(^runtime.Type_Info_Struct)
 	of_caps: for i in 0 ..< fields.field_count {
@@ -297,7 +303,7 @@ order_parts :: proc(app: ^App) {
 		}
 		r.order = order[1:]
 		switch {
-		case r.gives != .None:
+		case gives_token(&r):
 			complain(app, r.loc, "%s: it gives a token to somebody who has one, so %s has to run before it. Otherwise a token could be made fresh for ever", r.pattern, look_up.pattern)
 		case r.waits && look_up.stores:
 			complain(app, r.loc, "%s: it waits, and %s may have to ask the database before it does", r.pattern, look_up.pattern)

@@ -440,6 +440,47 @@ Visits_Renew_Request :: struct {
 	nick: Maybe(string),
 }
 
+// POST /browser
+// The client gets a cookie with the Visitor in it.
+Browsers_Begin :: #type proc(caps: ^Browsers_Begin_Caps, input: Browsers_Begin_Request) -> (Visitor, Browsers_Begin_Error)
+Browsers_Begin_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Browsers_Begin_Error),
+	sql:       runik.Sql({.Read}, Browsers_Begin_Error),
+	passwords: runik.Passwords(Browsers_Begin_Error),
+}
+Browsers_Begin_Request :: struct {
+	customer: Customer_Id,
+	password: string,
+}
+Browsers_Begin_Error :: union {Not_Found, Wrong_Password}
+
+// GET /browser
+// Who has no login is sent to the page for it. A program can come with a header.
+Browsers_Show :: #type proc(caps: ^Browsers_Show_Caps) -> Visitor
+Browsers_Show_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+}
+
+// PUT /browser
+// Longer by another half a day.
+// Before it: visitorNow, which can answer Logged_Out.
+// The client gets a cookie with the Visitor in it.
+Browsers_Renew :: #type proc(caps: ^Browsers_Renew_Caps) -> Visitor
+Browsers_Renew_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+}
+
+// DELETE /browser
+// The cookie of the client goes away.
+Browsers_End :: #type proc(caps: ^Browsers_End_Caps)
+Browsers_End_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+}
+
 // GET /customers/:customer/orders/:id
 // What a GET answers can be kept too. This one is always sure of who asks.
 // Before it: visitorNow, which can answer Logged_Out; inGoodStanding, which can answer Owes_Us; smallNumbers, which can answer Not_Found. After it: keepLook, which can answer Seen_Already.
@@ -491,6 +532,10 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer, at_most = {10, "1m", "customer"})
 	runik.route(app, "GET /visit", Visits_Read, visits_read, takes = {.Bearer})
 	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer, before = {"visitorNow"})
+	runik.route(app, "POST /browser", Browsers_Begin, browsers_begin, gives = .Cookie)
+	runik.route(app, "GET /browser", Browsers_Show, browsers_show, page = "pages/visitor.html", takes = {.Cookie, .Bearer}, login = "/login.html")
+	runik.route(app, "PUT /browser", Browsers_Renew, browsers_renew, takes = {.Cookie}, login = "/login.html", gives = .Cookie, before = {"visitorNow"})
+	runik.route(app, "DELETE /browser", Browsers_End, browsers_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"visitorNow", "inGoodStanding", "smallNumbers"}, after = {"keepLook"})
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {

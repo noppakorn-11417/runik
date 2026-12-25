@@ -1,0 +1,17 @@
+A browser that does not send Sec-Fetch-Site lets a page of another site do what it wants.
+
+expect: test FAILED
+shows: a_page_of_another_site_changes_nothing()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -107,8 +107,7 @@
+ 	if origin == "" {
+ 		return false
+ 	}
+-	_, _, host := strings.partition(origin, "://")
+-	return host == "" || !strings.equal_fold(host, http.headers_get(ctx.req.headers, .Host))
++	return false
+ }
+ 
+ // is_welcome tells whether a page of a site that --origin names sends this request. Its browser shows the page the

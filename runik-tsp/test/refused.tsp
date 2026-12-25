@@ -7,7 +7,7 @@ using Runik;
 
 @service(#{ title: "Refused" })
 @database("postgres")
-@useAuth(BearerAuth) //! the framework cannot do BearerAuth: use Bearer<...> with the model that has @token, or NoAuth
+@useAuth(BearerAuth) //! the framework cannot do BearerAuth: use Cookie<...> or Bearer<...> with the model that has @token, or NoAuth
 namespace Refused;
 
 model NotFound is Failure<404, "not_found">;
@@ -329,7 +329,7 @@ interface Passes {
   sometimes(): void;
 
   @route("/c")
-  @useAuth([Bearer<Pass>, BasicAuth]) //! a caller has one token: write Bearer<Session> alone | the framework cannot do BasicAuth: use Bearer<...> with the model that has @token, or NoAuth
+  @useAuth([Bearer<Pass>, BasicAuth]) //! a caller has one token: write Bearer<Session> alone | the framework cannot do BasicAuth: use Cookie<...> or Bearer<...> with the model that has @token, or NoAuth
   @get
   both(): void;
 
@@ -343,6 +343,21 @@ interface Passes {
   @get
   @page("pages/pass.html")
   shown(): Bearer<Pass>; //! a token goes out alone, and not in a page
+
+  @route("/f")
+  @useAuth(Cookie<Pass, "login.html">) //! "login.html" is no page of this app, which looks like "/login.html"
+  @get
+  lost(): void;
+
+  @route("/g")
+  @useAuth(NoAuth)
+  @post
+  sends(): Cookie<Pass, "/login.html">; //! an answer sends nobody to /login.html: that page stands in the @useAuth of the operations that need a login
+
+  @route("/h")
+  @useAuth(NoCookie<Pass>) //! NoCookie is an answer, and does not say who may call
+  @get
+  leaves(): void;
 }
 
 @route("/stock")
@@ -393,6 +408,8 @@ op asks(
 ): void;
 @step
 op gives(): Bearer<Pass>; //! a step gives no token to the client: return Pass itself
+@step
+op forgets(): NoCookie<Pass>; //! a step takes no cookie away: that is for the operation
 
 @step
 @every("5")

@@ -5,12 +5,12 @@ shows: every_stranger_hears_the_same
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -422,7 +422,7 @@
- 			if .Bearer in route.takes {
- 				http.set_header(ctx, .WWW_Authenticate, "Bearer")
- 			}
--			respond(ctx, unauthenticated(), id)
-+			respond(ctx, refuse(401, "unauthenticated", WHY[stranger]), id)
- 			return
+@@ -457,7 +457,7 @@
+ 		} else if is_sent_to_login(ctx, route, admitted.by) {
+ 			out = {status = 303}
+ 		} else {
+-			out = unauthenticated()
++			out = refuse(401, "unauthenticated", WHY[stranger])
  		}
- 		admitted.caller = claims.caller
+ 		id := next_request()
+ 		say_stranger(stranger, route, out.status, now, id)

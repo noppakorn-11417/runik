@@ -1,0 +1,16 @@
+An app that others can reach gives out cookies that go over plain HTTP.
+
+expect: test FAILED
+shows: what_goes_wrong_with_cookies_is_said()]
+
+--- a/runik/command.odin
++++ b/runik/command.odin
+@@ -293,7 +293,7 @@
+ 	case o.record != "" && o.address != "":
+ 		// A record holds everything that clients send.
+ 		return "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address"
+-	case o.plain_cookie && o.address != "":
++	case o.plain_cookie && o.address == "nowhere":
+ 		return "--plain-cookie stays on 127.0.0.1, because whoever is on the way can take such a cookie: leave out --address, or answer over HTTPS without --plain-cookie"
+ 	case o.record != "" && o.no_database:
+ 		return "--record starts from rows, which --no-database does without: leave out one of them"

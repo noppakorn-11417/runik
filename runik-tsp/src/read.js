@@ -460,7 +460,7 @@ export function readContract(program, lib) {
     }
     if (tableNames.has(first) || dataNames.has(first)) contradict(first, "a token is no row of a table: give it a model of its own, with the id of the row in it");
     if (getAuthentication(program, namespace) === undefined) {
-      contradict(first, `say who may call, so that nobody forgets it: @useAuth(Bearer<${first.name}>) on the namespace, and @useAuth(NoAuth) on what is open to everybody`);
+      contradict(first, `say who may call, so that nobody forgets it: @useAuth(Cookie<${first.name}>) or @useAuth(Bearer<${first.name}>) on the namespace, and @useAuth(NoAuth) on what is open to everybody`);
     }
     contract.token = { model: models.get(first), life };
     return first;
@@ -478,18 +478,32 @@ export function readContract(program, lib) {
         if (type === "noAuth") {
           if (authentication.options.length > 1) refuse(at, "an operation that works with and without a login is planned, and not there yet");
         } else if (!holdsCaller.has(model)) {
-          refuse(at, `the framework cannot do ${model.name}: use Bearer<...> with the model that has @token, or NoAuth`);
+          refuse(at, `the framework cannot do ${model.name}: use Cookie<...> or Bearer<...> with the model that has @token, or NoAuth`);
         } else if (holdsCaller.get(model) !== token) {
           contradict(at, `${holdsCaller.get(model).name} is not what a token holds: put @token("30d") on the model that is`);
+        } else if (model.name === "NoCookie") {
+          contradict(at, "NoCookie is an answer, and does not say who may call");
+        } else if (loginPageOf(model) !== "" && !/^\/[A-Za-z0-9._~/-]*$/.test(loginPageOf(model))) {
+          contradict(at, `${JSON.stringify(loginPageOf(model))} is no page of this app, which looks like "/login.html"`);
         }
       }
     }
   }
 
-  // The ways that the token of the caller may come, by the names of their models. None when everybody may call.
-  function readCarriers(op) {
+  // The models of the ways that the token of the caller may come. None when everybody may call.
+  function carriersOf(op) {
     const schemes = (getAuthenticationForOperation(program, op)?.options ?? []).flatMap((option) => option.schemes);
-    return [...new Set(schemes.filter(({ model }) => holdsCaller.has(model)).map(({ model }) => model.name))];
+    return schemes.map(({ model }) => model).filter((model) => holdsCaller.has(model));
+  }
+
+  function readCarriers(op) {
+    return [...new Set(carriersOf(op).map((model) => model.name))];
+  }
+
+  // The second argument of Cookie: where a browser without a login is sent to. "" when there is none.
+  function loginPageOf(model) {
+    const [, page] = model.name === "Cookie" ? model.templateMapper.args : [];
+    return page?.value ?? page?.type?.value ?? "";
   }
 
   function isUnknown(type) {
@@ -562,7 +576,8 @@ export function readContract(program, lib) {
     });
     const caps = readCaps(op);
     const answers = readAnswers(op, caps);
-    if (answers.gives !== undefined) contradict(op, `a step gives no token to the client: return ${answers.data} itself`);
+    if (answers.gives === "NoCookie") contradict(op, "a step takes no cookie away: that is for the operation");
+    else if (answers.gives !== undefined) contradict(op, `a step gives no token to the client: return ${answers.data} itself`);
     return {
       ...readNames(op),
       step: op.name,
@@ -614,7 +629,7 @@ export function readContract(program, lib) {
     if (after.includes(lookUp)) contradict(op, `the step ${lookUp.step} looks up who is calling, so it runs before everything else`);
     const isNamed = before.includes(lookUp);
     if (isNamed && takes.length === 0) contradict(op, `the step ${lookUp.step} looks up who is calling, and everybody may call this operation`);
-    if (!isNamed && (lookUp === undefined || takes.length === 0 || gives === undefined)) return before;
+    if (!isNamed && (lookUp === undefined || takes.length === 0 || gives === undefined || gives === "NoCookie")) return before;
     return [lookUp, ...before.filter((step) => step !== lookUp)];
   }
 
@@ -701,6 +716,7 @@ export function readContract(program, lib) {
       hashes: hashes.has(op),
       limit: readLimit(op, input),
       takes,
+      login: carriersOf(op).map(loginPageOf).find((page) => page !== ""),
       ...answers,
     };
   }
@@ -821,10 +837,12 @@ export function readContract(program, lib) {
         else if (!ofSteps.includes(failure)) errors.push(failure);
       } else if (isFailure(type)) refuse(op, "give this failure a name, as in: model NotFound is Failure<404, \"not_found\">");
       else if (holdsCaller.has(type)) {
-        // The handler returns who somebody is now, and the framework makes the token.
+        // The handler returns who somebody is now, and the framework makes the token. Or it returns nothing, and the
+        // framework takes the cookie away.
         gives = type.name;
-        answers.push(holdsCaller.get(type));
+        answers.push(type.name === "NoCookie" ? program.checker.voidType : holdsCaller.get(type));
         if (holdsCaller.get(type) !== token) contradict(op, `${holdsCaller.get(type).name} is not what a token holds: put @token("30d") on the model that is`);
+        if (loginPageOf(type) !== "") contradict(op, `an answer sends nobody to ${loginPageOf(type)}: that page stands in the @useAuth of the operations that need a login`);
       } else answers.push(type);
     }
     for (const { failure, table } of uniquesWith("Create")) {

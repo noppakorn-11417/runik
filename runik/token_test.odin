@@ -91,7 +91,7 @@ contract_that_looks_again :: proc(app: ^App) {
 }
 
 // With_Keys is an app with logins that serves, and the file of its keys.
-@(private = "file")
+@(private)
 With_Keys :: struct {
 	app:     App,
 	server:  ^http.Server,
@@ -112,7 +112,7 @@ write_keys :: proc(w: ^With_Keys, keys: ..paseto.Local_Key) {
 	_ = os.write_entire_file(w.path, b.buf[:])
 }
 
-@(private = "file")
+@(private)
 start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key, contract := contract_with_logins, records := false) {
 	w.dir, _ = os.make_directory_temp("", "runik-keys-*", context.allocator)
 	w.path = fmt.aprintf("%s/keys", w.dir)
@@ -136,7 +136,7 @@ start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key, 
 	sync.wait(&w.is_open)
 }
 
-@(private = "file")
+@(private)
 stop_with_keys :: proc(w: ^With_Keys) {
 	http.shutdown_async(w.server)
 	thread.join(w.thread)
@@ -149,7 +149,7 @@ stop_with_keys :: proc(w: ^With_Keys) {
 }
 
 // sealed_with makes a token as the app would, or with one thing in it that is not as it should be.
-@(private = "file")
+@(private)
 sealed_with :: proc(key: paseto.Local_Key, claims := `{"user":7,"role":"member"`, from: time.Duration = 0, life := 30 * 24 * time.Hour, kind := "runik.Somebody") -> string {
 	key := key
 	context.allocator = context.temp_allocator
@@ -409,7 +409,7 @@ a_token_stays_at_the_door :: proc(t: ^testing.T) {
 }
 
 // lines_of_record reads what an app has kept so far, as a whole and with the columns of each line.
-@(private = "file")
+@(private)
 lines_of_record :: proc(w: ^With_Keys) -> (record: string, lines: [][]string) {
 	data, _ := os.read_entire_file(w.record, context.allocator)
 	texts := strings.split_lines(strings.trim_space(string(data)))
