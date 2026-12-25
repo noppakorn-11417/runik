@@ -681,6 +681,7 @@ sql_from_a_module_is_not_trusted :: proc(t: ^testing.T) {
 @(test)
 a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
+	SHALLOW :: 5
 	DEEP :: 300 // more than the small stack, less than all of it
 	deep_turn :: proc(app: ^runik.App) -> runik.Turn {
 		nbio.ensure_thread_event_loop()
@@ -700,7 +701,7 @@ a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 	defer runik.close(&app)
 	wrong := &app.routes[1]
 	testing.expect_value(t, wrong.pattern, "POST /wrong")
-	shallow := ask(&app, .deep, 20)
+	shallow := ask(&app, .deep, SHALLOW)
 	testing.expectf(t, shallow.status == 200 && !wrong.deep, "%d %s", shallow.status, shallow.fault)
 	first := deep_turn(&app)
 	testing.expectf(t, first.out.status == 200 && wrong.deep, "%d %s", first.out.status, first.out.fault)
@@ -718,7 +719,7 @@ a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, failed, 0)
-	testing.expect_value(t, ask(&app, .deep, 20).status, 200)
+	testing.expect_value(t, ask(&app, .deep, SHALLOW).status, 200)
 	testing.expect_value(t, rows(&app), 1004)
 
 	endless: runik.App

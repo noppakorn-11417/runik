@@ -43,9 +43,10 @@ ALL_STARTS :: 5
 POOL_WIPES :: 320 * mem.Kilobyte
 
 // A turn starts with this much of the stack, and only that is wiped after it. A handler that needs more runs
-// again with all of it, and so does every later turn of its operation.
+// again with all of it, and so does every later turn of its operation. Those of the example apps need 600 to 1,400
+// bytes.
 @(private = "file")
-SMALL_STACK :: 16 * mem.Kilobyte
+SMALL_STACK :: 4 * mem.Kilobyte
 
 // What a turn that wrote into the constants of the module fails with.
 @(private = "file")
