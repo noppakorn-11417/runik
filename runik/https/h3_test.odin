@@ -7,6 +7,7 @@ import "core:fmt"
 import http "../http"
 import quic "../http/quic"
 import "core:mem"
+import "core:nbio"
 import "core:net"
 import "core:os"
 import "core:strconv"
@@ -24,6 +25,7 @@ H3_Answer :: struct {
 	status:       int,
 	content_type: string,
 	x_clean:      string,
+	alt_svc:      string,
 	body:         [dynamic]byte,
 	closed:       bool,
 	error_code:   u64,
@@ -45,6 +47,8 @@ H3_Client :: struct {
 	ctx:           runtime.Context,
 	is_shaken:     bool,
 	is_gone:       bool,
+	saw_goaway:    bool,
+	goaway_id:     i64,
 	stingy:        bool, // initial_max_stream_data_bidi_local = 0 (refuses to take responses)
 	streams:       map[i64]^H3_Answer,
 	sources:       map[i64]^H3_Body_Source,
@@ -68,6 +72,14 @@ h3_cli_init_cbs :: proc() {
 	h3_cli_h3_cbs.recv_header = rawptr(h3_cli_on_field)
 	h3_cli_h3_cbs.recv_data = rawptr(h3_cli_on_data)
 	h3_cli_h3_cbs.stream_close = rawptr(h3_cli_on_h3_close)
+	h3_cli_h3_cbs.shutdown = rawptr(h3_cli_on_shutdown)
+}
+
+@(private = "file")
+h3_cli_on_shutdown :: proc "c" (_: quic.H3, id: i64, cl: ^H3_Client) -> c.int {
+	cl.saw_goaway = true
+	cl.goaway_id = id
+	return 0
 }
 
 @(private = "file")
@@ -164,6 +176,8 @@ h3_cli_on_field :: proc "c" (_: quic.H3, id: i64, _: i32, name, value: rawptr, _
 		ans.content_type = strings.clone(val)
 	case "x-clean":
 		ans.x_clean = strings.clone(val)
+	case "alt-svc":
+		ans.alt_svc = strings.clone(val)
 	}
 	return 0
 }
@@ -298,6 +312,7 @@ h3_cli_close :: proc(cl: ^H3_Client) {
 	for _, ans in cl.streams {
 		delete(ans.content_type)
 		delete(ans.x_clean)
+		delete(ans.alt_svc)
 		delete(ans.body)
 		free(ans)
 	}
@@ -472,6 +487,17 @@ h3_test_handler :: proc(data: rawptr, ctx: ^http.Ctx) {
 		http.respond_file_path(ctx, srv.file_path)
 	case "/8k":
 		http.respond_bytes(ctx, srv.big_payload)
+	case "/slow":
+		nbio.timeout_poly(180 * time.Millisecond, ctx, proc(_: ^nbio.Operation, ctx: ^http.Ctx) {
+			http.respond_plain(ctx, "finished")
+		})
+	case "/slow-stream":
+		_ = http.set_header(ctx, .Content_Type, "text/plain; charset=utf-8")
+		http.send_chunk(ctx, {transmute([]byte)string("chunk1-")})
+		nbio.timeout_poly(120 * time.Millisecond, ctx, proc(_: ^nbio.Operation, ctx: ^http.Ctx) {
+			http.send_chunk(ctx, {transmute([]byte)string("chunk2-migrated")})
+			http.respond(ctx)
+		})
 	case "/protected":
 		auth, has := http.get_header(ctx, "Authorization")
 		if !has || auth != "Bearer secret" {
@@ -527,7 +553,7 @@ h3_test_start :: proc(t: ^testing.T, srv: ^H3_Test_Server, opts: http.Options = 
 	}
 	srv.handlers = {
 		proc(ctx: ^http.Ctx, next: []http.Handler) {
-			if ctx.req.line.target == "/protected" || ctx.req.line.target == "/8k" {
+			if ctx.req.line.target == "/protected" || ctx.req.line.target == "/8k" || ctx.req.line.target == "/slow" || ctx.req.line.target == "/slow-stream" {
 				http.handle(next, ctx)
 				return
 			}
@@ -1113,5 +1139,279 @@ h3_abuse_and_memory_limits :: proc(t: ^testing.T) {
 		}
 		held_after_never := srv.server.threads[0].held
 		testing.expectf(t, held_after_never < held_never, "H3 unfinished bodies did not time out: peak=%d after=%d", held_never, held_after_never)
+	}
+}
+
+// ---- HTTP/3 Part 2 Tests
+
+// HTTPS responses (both HTTP/1.1 TLS and HTTP/2 TLS) advertise `Alt-Svc: h3=":<port>"; ma=86400`;
+// plain HTTP, h2c, and HTTP/3 responses do not emit Alt-Svc.
+@(test)
+h3_alt_svc_advertised_on_https :: proc(t: ^testing.T) {
+	if !h3_require_or_skip(t) {
+		return
+	}
+	srv: H3_Test_Server
+	if !h3_test_start(t, &srv) {
+		return
+	}
+	defer h3_test_stop(&srv)
+
+	want := fmt.tprintf(`h3=":%d"; ma=86400`, srv.server.tls_endpoint.port)
+
+	// 1. HTTP/2 over TLS advertises alt-svc.
+	if http.h2_load() {
+		cc: H2_Client_Conn
+		if testing.expect(t, h2_client_open(&cc, srv.server.tls_endpoint.port, use_tls = true), "open H2 TLS for Alt-Svc") {
+			defer h2_client_close(&cc)
+			_, ans := h2_client_submit(&cc, "GET", "/hello")
+			for !ans.closed {
+				if !testing.expect(t, h2_client_step(&cc), "H2 TLS step") {
+					break
+				}
+			}
+			testing.expect_value(t, ans.status, 200)
+			testing.expect_value(t, ans.alt_svc, want)
+		}
+
+		// Plain h2c must NOT advertise alt-svc.
+		plain: H2_Client_Conn
+		if testing.expect(t, h2_client_open(&plain, srv.server.endpoint.port, use_tls = false), "open h2c for Alt-Svc") {
+			defer h2_client_close(&plain)
+			_, ans := h2_client_submit(&plain, "GET", "/hello")
+			for !ans.closed {
+				if !testing.expect(t, h2_client_step(&plain), "h2c step") {
+					break
+				}
+			}
+			testing.expect_value(t, ans.status, 200)
+			testing.expect_value(t, ans.alt_svc, "")
+		}
+	}
+
+	// 2. HTTP/1.1 over TLS advertises Alt-Svc.
+	{
+		sock, err := net.dial_tcp(net.IP4_Loopback, srv.server.tls_endpoint.port)
+		if testing.expectf(t, err == nil, "dial HTTPS: %v", err) {
+			defer net.close(sock)
+			net.set_option(sock, .Receive_Timeout, 5 * time.Second)
+			ssl_lib := h2_client_ssl_load()
+			ctx := ssl_lib.SSL_CTX_new(ssl_lib.TLS_client_method())
+			defer ssl_lib.SSL_CTX_free(ctx)
+			alpn := [?]u8{8, 'h', 't', 't', 'p', '/', '1', '.', '1'}
+			ssl_lib.SSL_CTX_set_alpn_protos(ctx, &alpn[0], len(alpn))
+			s := ssl_lib.SSL_new(ctx)
+			defer ssl_lib.SSL_free(s)
+			ssl_lib.SSL_set_fd(s, c.int(sock))
+			if testing.expect(t, ssl_lib.SSL_connect(s) == 1, "HTTPS HTTP/1.1 handshake") {
+				req := "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+				_ = ssl_lib.SSL_write(s, raw_data(req), c.int(len(req)))
+				buf: [4096]byte
+				n := ssl_lib.SSL_read(s, &buf[0], len(buf))
+				if testing.expect(t, n > 0, "HTTPS HTTP/1.1 read") {
+					reply := string(buf[:n])
+					needle := fmt.tprintf("Alt-Svc: %s\r\n", want)
+					testing.expectf(t, strings.contains(reply, needle), "HTTPS HTTP/1.1 missing %q in %q", needle, reply)
+				}
+			}
+		}
+	}
+
+	// 3. HTTP/3 itself does NOT emit Alt-Svc.
+	{
+		cl: H3_Client
+		if testing.expect(t, h3_cli_open(&cl, srv.server.tls_endpoint.port) && h3_cli_handshake(&cl), "H3 client") {
+			defer h3_cli_close(&cl)
+			_, ans, ok := h3_cli_submit(&cl, "GET", "/hello")
+			if testing.expect(t, ok, "H3 submit") {
+				dl := time.tick_add(time.tick_now(), 3 * time.Second)
+				for !ans.closed && time.tick_diff(time.tick_now(), dl) > 0 {
+					if !h3_cli_step(&cl, 10) {
+						break
+					}
+				}
+				testing.expect_value(t, ans.status, 200)
+				testing.expect_value(t, ans.alt_svc, "")
+			}
+		}
+	}
+}
+
+// Client switches to a brand-new UDP socket (new source port / 4-tuple) in the middle of a streamed response
+// against a multi-threaded server (testing cross-thread CID routing on Linux SO_REUSEPORT and path migration everywhere).
+@(test)
+h3_connection_migration_mid_response :: proc(t: ^testing.T) {
+	if !h3_require_or_skip(t) {
+		return
+	}
+	srv: H3_Test_Server
+	if !h3_test_start(t, &srv, {thread_count = 4}) {
+		return
+	}
+	defer h3_test_stop(&srv)
+	port := srv.server.tls_endpoint.port
+
+	cl: H3_Client
+	if !testing.expect(t, h3_cli_open(&cl, port) && h3_cli_handshake(&cl), "migration client handshake") {
+		return
+	}
+	defer h3_cli_close(&cl)
+
+	// Confirm handshake with one quick request on the original UDP socket.
+	_, ans0, ok0 := h3_cli_submit(&cl, "GET", "/hello")
+	if !testing.expect(t, ok0, "initial submit") {
+		return
+	}
+	dl0 := time.tick_add(time.tick_now(), 3 * time.Second)
+	for !ans0.closed && time.tick_diff(time.tick_now(), dl0) > 0 {
+		if !h3_cli_step(&cl, 10) {
+			break
+		}
+	}
+	if !testing.expectf(t, ans0.closed && ans0.status == 200, "initial request failed: %v", ans0) {
+		return
+	}
+
+	// Start a streamed response and wait until chunk1 arrives on socket 1.
+	_, ans1, ok1 := h3_cli_submit(&cl, "GET", "/slow-stream")
+	if !testing.expect(t, ok1, "slow-stream submit") {
+		return
+	}
+	dl_chunk := time.tick_add(time.tick_now(), 2 * time.Second)
+	for len(ans1.body) == 0 && !ans1.closed && time.tick_diff(time.tick_now(), dl_chunk) > 0 {
+		if !h3_cli_step(&cl, 5) {
+			break
+		}
+	}
+	testing.expectf(t, string(ans1.body[:]) == "chunk1-", "expected chunk1- before migration, got %q", string(ans1.body[:]))
+	pre_closed := ans1.closed
+
+	// Migrate mid-response to a brand-new UDP socket (new ephemeral source port -> new 4-tuple).
+	new_any, serr := net.create_socket(.IP4, .UDP)
+	if !testing.expectf(t, serr == nil, "create migrated UDP socket: %v", serr) {
+		return
+	}
+	new_sock := new_any.(net.UDP_Socket)
+	if posix.connect(posix.FD(new_sock), (^posix.sockaddr)(&cl.remote.data), 16) != .OK {
+		net.close(new_sock)
+		testing.expect(t, false, "connect migrated UDP socket")
+		return
+	}
+	new_local: quic.Sockaddr
+	nlen := posix.socklen_t(len(new_local.data))
+	posix.getsockname(posix.FD(new_sock), (^posix.sockaddr)(&new_local.data), &nlen)
+	new_local.len = u32(nlen)
+	_ = net.set_blocking(new_sock, false)
+
+	old_sock := cl.socket
+	cl.socket = new_sock
+	cl.local = new_local
+	net.close(old_sock)
+
+	new_path := quic.Path{local = {&cl.local.data, cl.local.len}, remote = {&cl.remote.data, cl.remote.len}}
+	rv := quic.ng.conn_initiate_immediate_migration(cl.conn, &new_path, quic.now())
+	testing.expectf(t, rv == 0, "initiate_immediate_migration failed: %s (%d)", quic.ng.strerror(rv), rv)
+
+	// The rest of the in-flight streamed response MUST arrive on the new socket!
+	dl1 := time.tick_add(time.tick_now(), 4 * time.Second)
+	for !ans1.closed && time.tick_diff(time.tick_now(), dl1) > 0 {
+		if !h3_cli_step(&cl, 10) {
+			break
+		}
+	}
+	testing.expectf(t, ans1.closed && ans1.status == 200 && string(ans1.body[:]) == "chunk1-chunk2-migrated",
+		"migrated stream got closed=%v status=%d err=0x%x body=%q (pre_closed=%v)", ans1.closed, ans1.status, ans1.error_code, string(ans1.body[:]), pre_closed)
+
+	// And a fresh request on the migrated socket also succeeds.
+	_, ans2, ok2 := h3_cli_submit(&cl, "GET", "/hello")
+	if testing.expect(t, ok2, "post-migration submit") {
+		dl2 := time.tick_add(time.tick_now(), 3 * time.Second)
+		for !ans2.closed && time.tick_diff(time.tick_now(), dl2) > 0 {
+			if !h3_cli_step(&cl, 10) {
+				break
+			}
+		}
+		testing.expectf(t, ans2.closed && ans2.status == 200 && string(ans2.body[:]) == "hello world",
+			"post-migration request got closed=%v status=%d body=%q", ans2.closed, ans2.status, string(ans2.body[:]))
+	}
+}
+
+// Graceful HTTP/3 shutdown sends GOAWAY, lets in-flight requests finish, and closes cleanly.
+@(test)
+h3_graceful_shutdown_sends_goaway_and_finishes_in_flight :: proc(t: ^testing.T) {
+	if !h3_require_or_skip(t) {
+		return
+	}
+	srv: H3_Test_Server
+	if !h3_test_start(t, &srv) {
+		return
+	}
+	defer {
+		thread.destroy(srv.thread)
+		close(&srv.certificate)
+		os.remove_all(srv.dir)
+		delete(srv.file_path)
+		delete(srv.big_payload)
+		delete(srv.dir)
+	}
+
+	cl: H3_Client
+	if !testing.expect(t, h3_cli_open(&cl, srv.server.tls_endpoint.port) && h3_cli_handshake(&cl), "shutdown client handshake") {
+		http.shutdown(&srv.server)
+		return
+	}
+	defer h3_cli_close(&cl)
+
+	_, ans, ok := h3_cli_submit(&cl, "GET", "/slow")
+	if !testing.expect(t, ok, "submit /slow") {
+		http.shutdown(&srv.server)
+		return
+	}
+	// Flush request packets so server starts handling /slow before shutdown begins.
+	for _ in 0 ..< 5 {
+		_ = h3_cli_step(&cl, 10)
+	}
+
+	// Trigger graceful server shutdown while /slow is in flight!
+	http.shutdown(&srv.server)
+
+	dl := time.tick_add(time.tick_now(), 4 * time.Second)
+	for !ans.closed && time.tick_diff(time.tick_now(), dl) > 0 {
+		if !h3_cli_step(&cl, 10) {
+			break
+		}
+	}
+	testing.expect(t, cl.saw_goaway, "client must receive HTTP/3 GOAWAY during graceful shutdown")
+	testing.expectf(t, ans.closed && ans.status == 200 && string(ans.body[:]) == "finished",
+		"in-flight /slow must complete cleanly: closed=%v status=%d body=%q", ans.closed, ans.status, string(ans.body[:]))
+}
+
+// Multi-address IP_PKTINFO: binding to 0.0.0.0 still answers over HTTP/3 on 127.0.0.1 with matching source IP.
+@(test)
+h3_pktinfo_on_wildcard_address :: proc(t: ^testing.T) {
+	if !h3_require_or_skip(t) {
+		return
+	}
+	srv: H3_Test_Server
+	if !h3_test_start(t, &srv, {address = net.IP4_Any}) {
+		return
+	}
+	defer h3_test_stop(&srv)
+
+	cl: H3_Client
+	if !testing.expect(t, h3_cli_open(&cl, srv.server.tls_endpoint.port) && h3_cli_handshake(&cl), "wildcard H3 handshake") {
+		return
+	}
+	defer h3_cli_close(&cl)
+	_, ans, ok := h3_cli_submit(&cl, "GET", "/hello")
+	if testing.expect(t, ok, "wildcard submit") {
+		dl := time.tick_add(time.tick_now(), 3 * time.Second)
+		for !ans.closed && time.tick_diff(time.tick_now(), dl) > 0 {
+			if !h3_cli_step(&cl, 10) {
+				break
+			}
+		}
+		testing.expectf(t, ans.closed && ans.status == 200 && string(ans.body[:]) == "hello world",
+			"wildcard H3 got closed=%v status=%d body=%q", ans.closed, ans.status, string(ans.body[:]))
 	}
 }

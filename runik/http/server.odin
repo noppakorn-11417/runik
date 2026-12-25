@@ -81,6 +81,10 @@ Server :: struct {
 	_serve_err:      Serve_Error,
 	_connections:    int, // of all threads, atomic
 	_h3_handshakes:  int, // active QUIC handshakes across all threads, atomic
+	_h3_cid_once:    sync.Once,
+	_h3_cid_mask:    u8, // random mask XORed with owning thread index in server CIDs
+	_h3_alt_svc_buf: [MAX_LISTENERS][32]u8,
+	_h3_alt_svc_len: [MAX_LISTENERS]u8, // atomic: non-zero once HTTP/3 is active on listener l
 }
 
 Endpoint :: nbio.Endpoint
@@ -331,6 +335,10 @@ Thread :: struct {
 	freed:              int, // bytes of blocks that malloc has again, since the last `_give_memory_back`
 	is_full:            bool, // it said that there is no room
 	h3:                 [MAX_LISTENERS]^_H3, // HTTP/3 UDP endpoints per TLS listener
+	h3_inbox_mu:        sync.Mutex,
+	h3_inbox:           [dynamic]_H3_Forwarded, // migrated QUIC datagrams forwarded from other threads
+	h3_inbox_pending:   bool, // atomic fast-path flag
+	h3_closed:          bool,
 }
 
 // What a connection takes besides the memory of its request: here, in the kernel and in OpenSSL. 5 KB and 32 KB on Linux.
@@ -419,6 +427,7 @@ Connection :: struct {
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
 	_proto:            _Conn_Proto,
+	_listener:         u8, // index in Server.listeners (fits in existing struct padding)
 	_tls:              ^_Tls, // nil on a plain connection
 	holds:             int, // see CONNECTION_HOLDS
 	transaction_arena: Arena,
@@ -683,6 +692,7 @@ _setup_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
 
 	for &server_thread in s.threads {
 		xar.init(&server_thread.connections, s.allocator)
+		server_thread.h3_inbox.allocator = s.allocator
 	}
 
 	for &server_thread, i in s.threads[1:] {
@@ -744,10 +754,9 @@ _server_thread_serve :: proc(thread: ^Thread) {
 		return
 	}
 
-	_arm_accepts(thread)
-
 	_date_update(nil)
 	_h3_open(thread)
+	_arm_accepts(thread)
 
 	for {
 		if sync.atomic_load(&thread.s.shutting_down) {
@@ -762,6 +771,9 @@ _server_thread_serve :: proc(thread: ^Thread) {
 			shutdown(thread.s)
 			_server_thread_shutdown(thread)
 			break
+		}
+		if sync.atomic_load_explicit(&thread.h3_inbox_pending, .Acquire) {
+			_h3_drain_inbox(thread)
 		}
 	}
 }
@@ -778,7 +790,6 @@ _connection_is_idle :: proc(c: ^Connection) -> bool {
 
 @(private="file")
 _server_thread_shutdown :: proc(thread: ^Thread) {
-	_h3_close(thread)
 	for &ops in thread.accepts {
 		for &op in ops {
 			nbio.remove(op)
@@ -788,6 +799,8 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 
 	nbio.remove(thread.curr_date)
 	thread.curr_date = nil
+
+	_h3_shutdown(thread)
 
 	if thread.active_connections > 0 {
 		iter := xar.freelist_iterator(&thread.connections)
@@ -801,7 +814,7 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	}
 
 	drain_err := false
-	for thread.active_connections > 0 {
+	for thread.active_connections > 0 || _h3_has_active(thread) {
 		err := nbio.tick()
 		free_all(context.temp_allocator)
 		if err != nil {
@@ -809,7 +822,12 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 			drain_err = true
 			break
 		}
+		if sync.atomic_load_explicit(&thread.h3_inbox_pending, .Acquire) {
+			_h3_drain_inbox(thread)
+		}
 	}
+
+	_h3_close(thread)
 
 	if drain_err {
 		if thread.active_connections > 0 {
@@ -1008,9 +1026,10 @@ _take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint
 	}
 	is_tls := _is_tls(thread.s, l)
 	c, err := xar.push(&thread.connections, Connection{
-		socket = client,
-		remote = remote,
-		holds  = is_tls ? TLS_CONNECTION_HOLDS : CONNECTION_HOLDS,
+		socket    = client,
+		remote    = remote,
+		_listener = u8(l),
+		holds     = is_tls ? TLS_CONNECTION_HOLDS : CONNECTION_HOLDS,
 	})
 	if err != nil {
 		log.errorf("http[t=%v][c=%v]: msg=\"failed to push connection\", err=%v", thread.id, client, err)
@@ -1955,6 +1974,14 @@ _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allo
 			return aerr
 		}
 		append_str(&res._buf, "\r\n") or_return
+	}
+
+	if c._tls != nil {
+		if alt := _h3_alt_svc_header(_td.s, int(c._listener)); alt != "" && !headers_has(res.headers, "Alt-Svc") {
+			append_str(&res._buf, "Alt-Svc: ") or_return
+			append_str(&res._buf, alt) or_return
+			append_str(&res._buf, "\r\n") or_return
+		}
 	}
 
 	if _response_allows_body(c) && res._content_length > 0 && !headers_has(res.headers, .Content_Length) && !headers_has(res.headers, .Transfer_Encoding) {

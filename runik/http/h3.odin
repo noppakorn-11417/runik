@@ -37,6 +37,8 @@ import "quic"
 @(private="file") MAX_CLOSING     :: 1024 // closing connections retained for 3*PTO per thread
 @(private="file") QUIC_HOLDS      :: 48 * mem.Kilobyte // per-connection memory attributed to _td.held
 @(private="file") H3_MAX_QUEUED   :: 256 * mem.Kilobyte // unsent/unacked response bytes cap per connection
+@(private="file") MAX_H3_INBOX    :: 1024 // max migrated datagrams queued per thread
+@(private="file") H3_SHUTDOWN_GRACE :: 2 * quic.SECOND // max wait to drain in-flight H3 requests on shutdown
 
 @(private="file") qng := &quic.ng
 @(private="file") qh3 := &quic.h3
@@ -45,60 +47,74 @@ import "quic"
 @(private="file")
 First :: distinct [21]u8
 
+// A migrated QUIC datagram received on another thread's UDP socket and forwarded to the owning thread.
+@(private)
+_H3_Forwarded :: struct {
+	listener: u8,
+	from:     quic.Sockaddr,
+	local:    quic.Local_Addr,
+	data:     []u8,
+}
+
 // Per-thread HTTP/3 UDP endpoint for one TLS listener.
 @(private)
 _H3 :: struct {
-	ctx:        runtime.Context,
-	socket:     nbio.UDP_Socket,
-	local:      quic.Sockaddr,
-	input:      quic.Receiver,
-	output:     quic.Sender,
-	by_id:      map[u64]^_Quic,
-	by_first:   map[First]^_Quic,
-	touched:    [dynamic]^_Quic,
-	timers:     [dynamic]^_Quic, // min-heap by expiry
-	timer:      ^nbio.Operation,
-	timer_at:   u64,
-	readable:   ^nbio.Operation,
-	writable:   ^nbio.Operation,
-	now:        u64,
-	later:      ^nbio.Operation,
-	is_busy:    bool,
-	count:      int,
-	handshakes: int,
-	closing:    int,
-	reset_key:  [32]u8,
-	retry_key:  quic.Retry_Key,
-	refused:    int,
+	ctx:           runtime.Context,
+	listener:      u8,
+	shutting_down: bool,
+	socket:        nbio.UDP_Socket,
+	local:         quic.Sockaddr,
+	input:         quic.Receiver,
+	output:        quic.Sender,
+	by_id:         map[u64]^_Quic,
+	by_first:      map[First]^_Quic,
+	touched:       [dynamic]^_Quic,
+	timers:        [dynamic]^_Quic, // min-heap by expiry
+	timer:         ^nbio.Operation,
+	timer_at:      u64,
+	readable:      ^nbio.Operation,
+	writable:      ^nbio.Operation,
+	now:           u64,
+	later:         ^nbio.Operation,
+	is_busy:       bool,
+	count:         int,
+	handshakes:    int,
+	closing:       int,
+	reset_key:     [32]u8,
+	retry_key:     quic.Retry_Key,
+	refused:       int,
 }
 
 // One QUIC + HTTP/3 connection. Once closed (`conn == nil`), only closing state (`goodbye`) remains for 3*PTO.
 @(private)
 _Quic :: struct {
-	using tls:       quic.Tls, // MUST be first field: package quic casts user_data to ^Tls
-	e:               ^_H3,
-	h3:              quic.H3,
-	remote:          nbio.Endpoint,
-	first:           First,
-	ids:             [dynamic]u64,
-	streams:         ^Connection, // doubly-linked list of live stream Connections on this QUIC conn
-	finished:        [dynamic]^Connection,
-	ready:           [dynamic]^Connection,
-	active_handlers: int,
-	queued_bytes:    int, // unsent/unacked response bytes held across streams
-	expiry:          u64,
-	slot:            int, // 1-based index in e.timers
-	is_touched:      bool,
-	is_over:         bool,
-	is_quiet:        bool,
-	is_nothing:      bool,
-	is_shaken:       bool,
-	error:           quic.Ccerr,
-	control:         quic.Control_Stream,
-	control_id:      i64,
-	goodbye:         []u8,
-	last:            quic.Sockaddr,
-	heard:           uint,
+	using tls:         quic.Tls, // MUST be first field: package quic casts user_data to ^Tls
+	e:                 ^_H3,
+	h3:                quic.H3,
+	remote:            nbio.Endpoint,
+	local_addr:        quic.Local_Addr, // destination IP from IP_PKTINFO / IPV6_PKTINFO
+	first:             First,
+	ids:               [dynamic]u64,
+	streams:           ^Connection, // doubly-linked list of live stream Connections on this QUIC conn
+	finished:          [dynamic]^Connection,
+	ready:             [dynamic]^Connection,
+	active_handlers:   int,
+	queued_bytes:      int, // unsent/unacked response bytes held across streams
+	expiry:            u64,
+	shutdown_deadline: u64,
+	slot:              int, // 1-based index in e.timers
+	is_touched:        bool,
+	is_over:           bool,
+	is_quiet:          bool,
+	is_nothing:        bool,
+	is_shaken:         bool,
+	shutting_down:     bool,
+	error:             quic.Ccerr,
+	control:           quic.Control_Stream,
+	control_id:        i64,
+	goodbye:           []u8,
+	last:              quic.Sockaddr,
+	heard:             uint,
 }
 
 @(private="file") h3_conn_callbacks: quic.Callbacks
@@ -112,6 +128,19 @@ _Quic :: struct {
 // h3_load says whether libngtcp2, libnghttp3, and OpenSSL 3.5+ QUIC symbols are available.
 h3_load :: proc() -> bool {
 	return quic.load()
+}
+
+// _h3_alt_svc_header returns the pre-formatted Alt-Svc value (e.g. `h3=":8443"; ma=86400`) when HTTP/3 is open on listener `l`.
+@(private)
+_h3_alt_svc_header :: proc(s: ^Server, l: int) -> string {
+	if l < 0 || l >= MAX_LISTENERS {
+		return ""
+	}
+	n := sync.atomic_load_explicit(&s._h3_alt_svc_len[l], .Acquire)
+	if n == 0 {
+		return ""
+	}
+	return string(s._h3_alt_svc_buf[l][:n])
 }
 
 // _h3_open opens UDP sockets matching every TLS listener on this thread when the QUIC/H3 libraries are available.
@@ -141,30 +170,40 @@ _h3_open :: proc(td: ^Thread) {
 		return
 	}
 	sync.once_do(&h3_cb_once, h3_set_callbacks)
+	sync.once_do_with_data(&s._h3_cid_once, proc(data: rawptr) {
+		srv := (^Server)(data)
+		b: [1]u8
+		crypto.rand_bytes(b[:])
+		srv._h3_cid_mask = b[0]
+	}, s)
+	td.h3_inbox.allocator = s.allocator
 	for l in 0 ..< s.listener_count {
 		if !s.listeners[l].is_tls {
 			continue
 		}
-		td.h3[l] = h3_open_one(td, s.listeners[l].endpoint)
+		td.h3[l] = h3_open_one(td, l, s.listeners[l].endpoint)
 	}
 }
 
 @(private="file")
-h3_open_one :: proc(td: ^Thread, ep: Endpoint) -> ^_H3 {
+h3_open_one :: proc(td: ^Thread, listener: int, ep: Endpoint) -> ^_H3 {
 	s := td.s
 	e, err := new(_H3, s.allocator)
 	if err != nil {
 		return nil
 	}
 	e.ctx = context
+	e.listener = u8(listener)
 	e.by_id.allocator, e.by_first.allocator = s.allocator, s.allocator
 	e.touched.allocator, e.timers.allocator = s.allocator, s.allocator
 	crypto.rand_bytes(e.reset_key[:])
 	crypto.rand_bytes(e.retry_key[:])
 
 	family := nbio.Address_Family.IP4
-	if _, is_v6 := ep.address.(net.IP6_Address); is_v6 {
+	is_v6 := false
+	if _, ok := ep.address.(net.IP6_Address); ok {
 		family = .IP6
+		is_v6 = true
 	}
 	socket, problem := nbio.create_udp_socket(family)
 	if problem != nil {
@@ -174,6 +213,7 @@ h3_open_one :: proc(td: ^Thread, ep: Endpoint) -> ^_H3 {
 	}
 	e.socket = socket
 	quic.share(socket)
+	_ = quic.enable_pktinfo(socket, is_v6)
 	got := quic.buffers(socket, KERNEL_BUFFER)
 	if berr := net.bind(socket, ep); berr != nil {
 		log.warnf("http3: cannot bind UDP %v: %v", ep, berr)
@@ -193,21 +233,126 @@ h3_open_one :: proc(td: ^Thread, ep: Endpoint) -> ^_H3 {
 	}
 	e.timer_at = quic.NEVER
 	if td.id == 1 {
+		// Pre-format `Alt-Svc` once for this TLS listener (zero allocations on HTTPS responses).
+		alt := &s._h3_alt_svc_buf[listener]
+		n := copy(alt[:], `h3=":`)
+		digits: [16]byte
+		port_str := strconv.write_int(digits[:], i64(ep.port), 10)
+		n += copy(alt[n:], port_str)
+		n += copy(alt[n:], `"; ma=86400`)
+		sync.atomic_store_explicit(&s._h3_alt_svc_len[listener], u8(n), .Release)
 		log.infof("http3: udp %v, %v, %M in the kernel", ep, e.input.mode, got)
 	}
 	h3_wait(e)
 	return e
 }
 
-// _h3_close closes all HTTP/3 connections and UDP endpoints on this thread.
+// _h3_shutdown initiates graceful HTTP/3 shutdown (GOAWAY) on all open QUIC connections on this thread.
+@(private)
+_h3_shutdown :: proc(td: ^Thread) {
+	now_ns := quic.now()
+	for e in td.h3 {
+		if e == nil {
+			continue
+		}
+		e.shutting_down = true
+		e.now = now_ns
+		// Snapshot timers before mutating the heap while dropping idle connections.
+		active := make([dynamic]^_Quic, 0, len(e.timers), context.temp_allocator)
+		for q in e.timers {
+			if q.conn != nil {
+				append(&active, q)
+			}
+		}
+		for q in active {
+			if q.is_over {
+				continue
+			}
+			q.shutting_down = true
+			q.shutdown_deadline = now_ns + H3_SHUTDOWN_GRACE
+			if q.h3 != nil {
+				_ = qh3.conn_submit_shutdown_notice(q.h3)
+				_ = qh3.conn_shutdown(q.h3)
+			}
+			if q.active_handlers == 0 && (q.h3 == nil || qh3.conn_is_drained(q.h3) != 0) {
+				// Flush GOAWAY first, then close cleanly with H3_NO_ERROR.
+				if q.h3 != nil {
+					_ = h3_write(e, q)
+				}
+				qng.ccerr_set_application_error(&q.error, quic.H3_NO_ERROR, nil, 0)
+				q.is_over = true
+				q.is_nothing = true
+			}
+			h3_touch(e, q)
+		}
+		h3_round(e)
+	}
+}
+
+// _h3_has_active says whether any HTTP/3 connection on this thread is still draining during shutdown.
+@(private)
+_h3_has_active :: proc(td: ^Thread) -> bool {
+	for e in td.h3 {
+		if e != nil && e.count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// _h3_close closes all HTTP/3 connections, UDP endpoints, and forwarded inbox on this thread.
 @(private)
 _h3_close :: proc(td: ^Thread) {
+	sync.mutex_lock(&td.h3_inbox_mu)
+	td.h3_closed = true
+	for item in td.h3_inbox {
+		delete(item.data, td.s.allocator)
+	}
+	delete(td.h3_inbox)
+	td.h3_inbox = {}
+	sync.atomic_store_explicit(&td.h3_inbox_pending, false, .Release)
+	sync.mutex_unlock(&td.h3_inbox_mu)
+
 	for &e in td.h3 {
 		if e == nil {
 			continue
 		}
 		h3_close_one(td, e)
 		e = nil
+	}
+}
+
+// _h3_drain_inbox processes QUIC datagrams forwarded from other threads after client network migration.
+@(private)
+_h3_drain_inbox :: proc(td: ^Thread) {
+	batch: [dynamic]_H3_Forwarded
+	batch.allocator = context.temp_allocator
+	sync.mutex_lock(&td.h3_inbox_mu)
+	sync.atomic_store_explicit(&td.h3_inbox_pending, false, .Release)
+	if len(td.h3_inbox) > 0 {
+		append(&batch, ..td.h3_inbox[:])
+		clear(&td.h3_inbox)
+	}
+	sync.mutex_unlock(&td.h3_inbox_mu)
+	if len(batch) == 0 {
+		return
+	}
+	now_ns := quic.now()
+	touched: [MAX_LISTENERS]bool
+	for &item in batch {
+		l := int(item.listener)
+		if l >= 0 && l < MAX_LISTENERS && td.h3[l] != nil {
+			e := td.h3[l]
+			e.now, e.is_busy = now_ns, true
+			h3_take(e, &item.from, item.local, item.data, allow_forward = false)
+			touched[l] = true
+		}
+		delete(item.data, td.s.allocator)
+	}
+	for l in 0 ..< MAX_LISTENERS {
+		if touched[l] && td.h3[l] != nil {
+			h3_round(td.h3[l])
+		}
 	}
 }
 
@@ -255,7 +400,7 @@ h3_wait :: proc(e: ^_H3) {
 				train := e.input.buf[i * e.input.size:][:e.input.len[i]]
 				for len(train) > 0 {
 					size := min(len(train), max(e.input.segment[i], 1))
-					h3_take(e, &e.input.from[i], train[:size])
+					h3_take(e, &e.input.from[i], e.input.local[i], train[:size], allow_forward = true)
 					train = train[size:]
 				}
 			}
@@ -269,12 +414,38 @@ h3_wait :: proc(e: ^_H3) {
 }
 
 @(private="file")
-h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) {
+h3_forward_to_owner :: proc(e: ^_H3, owner: int, from: ^quic.Sockaddr, local: quic.Local_Addr, data: []u8) -> bool {
+	s := _td.s
+	if owner < 0 || owner >= len(s.threads) || owner == _td.id - 1 {
+		return false
+	}
+	dst := &s.threads[owner]
+	copied, aerr := slice.clone(data, s.allocator)
+	if aerr != nil {
+		return false
+	}
+	sync.mutex_lock(&dst.h3_inbox_mu)
+	if dst.h3_closed || len(dst.h3_inbox) >= MAX_H3_INBOX {
+		sync.mutex_unlock(&dst.h3_inbox_mu)
+		delete(copied, s.allocator)
+		return false
+	}
+	append(&dst.h3_inbox, _H3_Forwarded{listener = e.listener, from = from^, local = local, data = copied})
+	sync.atomic_store_explicit(&dst.h3_inbox_pending, true, .Release)
+	sync.mutex_unlock(&dst.h3_inbox_mu)
+	if dst.event_loop != nil {
+		nbio.wake_up(dst.event_loop)
+	}
+	return true
+}
+
+@(private="file")
+h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, local: quic.Local_Addr, data: []u8, allow_forward: bool) {
 	vc: quic.Version_Cid
 	switch qng.pkt_decode_version_cid(&vc, raw_data(data), len(data), ID) {
 	case 0:
 	case quic.ERR_VERSION_NEGOTIATION:
-		h3_say_versions(e, from, &vc, len(data))
+		h3_say_versions(e, from, local, &vc, len(data))
 		return
 	case:
 		return
@@ -285,13 +456,27 @@ h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) {
 		q = e.by_id[intrinsics.unaligned_load((^u64)(vc.dcid))]
 	}
 	if q == nil {
+		// Non-Initial packet (Handshake or 1-RTT short-header) carries the server-chosen 8-byte SCID
+		// whose byte 0 encodes the owning thread index. Forward to owner when SO_REUSEPORT hashed elsewhere.
+		is_server_cid_pkt := len(data) > 0 && ((data[0] & 0x80) == 0 || ((data[0] >> 4) & 3) == 2)
+		if allow_forward && is_server_cid_pkt && vc.dcid_len == ID && len(_td.s.threads) > 1 && len(_td.s.threads) <= 255 {
+			owner := int(vc.dcid[0] ~ _td.s._h3_cid_mask)
+			if owner != _td.id - 1 && owner < len(_td.s.threads) {
+				if h3_forward_to_owner(e, owner, from, local, data) {
+					return
+				}
+			}
+		}
 		if vc.version == 0 {
-			h3_reset(e, from, &vc, len(data))
+			h3_reset(e, from, local, &vc, len(data))
+			return
+		}
+		if e.shutting_down {
 			return
 		}
 		q = e.by_first[h3_first_of(vc.dcid[:vc.dcid_len])]
 		if q == nil {
-			q = h3_open_conn(e, from, data)
+			q = h3_open_conn(e, from, local, data)
 			is_new = true
 		}
 		if q == nil {
@@ -299,13 +484,17 @@ h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) {
 		}
 	}
 	if q.conn == nil {
-		h3_say_again(e, q, from)
+		h3_say_again(e, q, from, local)
 		return
 	}
 	if q.is_over {
 		return
 	}
-	path := quic.Path{local = {&e.local.data, e.local.len}, remote = {&from.data, from.len}}
+	if local.family != 0 {
+		q.local_addr = local
+	}
+	loc_sa := quic.local_sockaddr(e.local, q.local_addr)
+	path := quic.Path{local = {&loc_sa.data, loc_sa.len}, remote = {&from.data, from.len}}
 	info: quic.Pkt_Info
 	rv := qng.conn_read_pkt_versioned(q.conn, &path, quic.V1, &info, raw_data(data), len(data), e.now)
 	h3_touch(e, q)
@@ -313,7 +502,7 @@ h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) {
 	if is_new && (rv == quic.ERR_RETRY || rv == quic.ERR_DROP_CONN) {
 		hd: quic.Pkt_Hd
 		if qng.accept(&hd, raw_data(data), len(data)) == 0 && hd.token_len == 0 {
-			h3_ask_again(e, from, &hd)
+			h3_ask_again(e, from, local, &hd)
 		}
 	}
 	if rv != 0 {
@@ -322,15 +511,15 @@ h3_take :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) {
 }
 
 @(private="file")
-h3_ask_again :: proc(e: ^_H3, from: ^quic.Sockaddr, hd: ^quic.Pkt_Hd) {
-	dest := quic.room(&e.output, from, 256)
+h3_ask_again :: proc(e: ^_H3, from: ^quic.Sockaddr, local: quic.Local_Addr, hd: ^quic.Pkt_Hd) {
+	dest := quic.room(&e.output, from, 256, local)
 	if dest == nil {
 		return
 	}
 	id := quic.Cid{len = ID}
 	crypto.rand_bytes(id.data[:ID])
 	if n := quic.write_retry(dest, hd, &id, from, &e.retry_key, e.now); n > 0 {
-		quic.add(&e.output, from, n)
+		quic.add(&e.output, from, n, local)
 	}
 }
 
@@ -356,7 +545,7 @@ h3_fail :: proc(q: ^_Quic, rv: c.int) {
 }
 
 @(private="file")
-h3_open_conn :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) -> ^_Quic {
+h3_open_conn :: proc(e: ^_H3, from: ^quic.Sockaddr, local: quic.Local_Addr, data: []u8) -> ^_Quic {
 	hd: quic.Pkt_Hd
 	if qng.accept(&hd, raw_data(data), len(data)) != 0 || hd.version != quic.V1 {
 		return nil
@@ -371,7 +560,7 @@ h3_open_conn :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) -> ^_Quic {
 	global_hs := sync.atomic_load_explicit(&_td.s._h3_handshakes, .Relaxed)
 	max_global_free := free_handshakes * max(1, len(_td.s.threads))
 	if (e.handshakes >= free_handshakes || global_hs >= max_global_free) && !came_back {
-		h3_ask_again(e, from, &hd)
+		h3_ask_again(e, from, local, &hd)
 		return nil
 	}
 	if e.handshakes >= MAX_HANDSHAKES || global_hs >= MAX_HANDSHAKES * max(1, len(_td.s.threads)) {
@@ -390,6 +579,7 @@ h3_open_conn :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) -> ^_Quic {
 	}
 	q.e = e
 	q.remote = h3_endpoint_of(from)
+	q.local_addr = local
 	q.first = h3_first_of(hd.dcid.data[:hd.dcid.len])
 	q.ids.allocator = a
 	q.finished.allocator = a
@@ -422,7 +612,8 @@ h3_open_conn :: proc(e: ^_H3, from: ^quic.Sockaddr, data: []u8) -> ^_Quic {
 	h3_reset_token(e, scid.data[:ID], &params.stateless_reset_token)
 	params.stateless_reset_token_present = 1
 
-	path := quic.Path{local = {&e.local.data, e.local.len}, remote = {&from.data, from.len}}
+	loc_sa := quic.local_sockaddr(e.local, local)
+	path := quic.Path{local = {&loc_sa.data, loc_sa.len}, remote = {&from.data, from.len}}
 	made := qng.conn_server_new_versioned(&q.conn, &hd.scid, &scid, &path, hd.version, quic.V1, &h3_conn_callbacks, quic.V1, &settings, quic.V1, &params, nil, q) == 0
 	session: rawptr
 	if made {
@@ -458,7 +649,7 @@ h3_drop :: proc(e: ^_H3, q: ^_Quic) {
 			n := qng.conn_write_connection_close_versioned(q.conn, &route.path, quic.V1, &info, raw_data(dest), len(dest), &q.error, e.now)
 			if n > 0 {
 				q.goodbye, _ = slice.clone(dest[:n], _td.s.allocator)
-				h3_put(e, &route, n)
+				h3_put(e, q, &route, n)
 				q.last = route.remote
 			}
 		}
@@ -523,14 +714,14 @@ h3_forget :: proc(e: ^_H3, q: ^_Quic) {
 }
 
 @(private="file")
-h3_say_again :: proc(e: ^_H3, q: ^_Quic, from: ^quic.Sockaddr) {
+h3_say_again :: proc(e: ^_H3, q: ^_Quic, from: ^quic.Sockaddr, local: quic.Local_Addr) {
 	q.heard += 1
 	if len(q.goodbye) == 0 || q.heard & (q.heard - 1) != 0 || string(from.data[:from.len]) != string(q.last.data[:q.last.len]) {
 		return
 	}
-	if dest := quic.room(&e.output, from, len(q.goodbye)); dest != nil {
+	if dest := quic.room(&e.output, from, len(q.goodbye), local); dest != nil {
 		copy(dest, q.goodbye)
-		quic.add(&e.output, from, len(q.goodbye))
+		quic.add(&e.output, from, len(q.goodbye), local)
 	}
 }
 
@@ -583,6 +774,11 @@ h3_round :: proc(e: ^_H3) {
 			}
 			if !q.is_over {
 				h3_finish_ready(q)
+				if q.shutting_down && q.active_handlers == 0 && (q.h3 == nil || qh3.conn_is_drained(q.h3) != 0) {
+					qng.ccerr_set_application_error(&q.error, quic.H3_NO_ERROR, nil, 0)
+					q.is_over = true
+					q.is_nothing = true
+				}
 			}
 			if q.is_over {
 				h3_drop(e, q)
@@ -622,23 +818,26 @@ H3_Route :: struct {
 @(private="file")
 h3_place :: proc(e: ^_H3, q: ^_Quic, route: ^H3_Route) -> []u8 {
 	most := int(qng.conn_get_max_tx_udp_payload_size(q.conn))
-	dest := quic.room(&e.output, &route.remote, most)
+	dest := quic.room(&e.output, &route.remote, most, q.local_addr)
 	if dest == nil && h3_give(e) {
-		dest = quic.room(&e.output, &route.remote, most)
+		dest = quic.room(&e.output, &route.remote, most, q.local_addr)
 	}
 	route.path = {local = {&route.local.data, route.local.len}, remote = {&route.remote.data, route.remote.len}}
 	return dest
 }
 
 @(private="file")
-h3_put :: proc(e: ^_H3, route: ^H3_Route, n: int) {
+h3_put :: proc(e: ^_H3, q: ^_Quic, route: ^H3_Route, n: int) {
 	route.remote.len = route.path.remote.len
-	quic.add(&e.output, &route.remote, n)
+	quic.add(&e.output, &route.remote, n, q.local_addr)
 }
 
 @(private="file")
 h3_next_expiry :: proc(q: ^_Quic, now_ns: u64) -> u64 {
 	expiry := qng.conn_get_expiry(q.conn)
+	if q.shutting_down && q.shutdown_deadline > 0 && q.shutdown_deadline < expiry {
+		expiry = q.shutdown_deadline
+	}
 	now_t: time.Time
 	has_now := false
 	for s := q.streams; s != nil; s = s._stream.next {
@@ -676,7 +875,7 @@ h3_write :: proc(e: ^_H3, q: ^_Quic) -> bool {
 		if n == 0 {
 			break
 		}
-		h3_put(e, &route, n)
+		h3_put(e, q, &route, n)
 		sent += n
 	}
 	return true
@@ -797,7 +996,12 @@ h3_arm :: proc(e: ^_H3) {
 				h3_forget(e, q)
 				continue
 			}
-			if qng.conn_get_expiry(q.conn) <= e.now {
+			if q.shutting_down && q.shutdown_deadline > 0 && e.now >= q.shutdown_deadline {
+				qng.ccerr_set_application_error(&q.error, quic.H3_NO_ERROR, nil, 0)
+				q.is_over = true
+				q.is_nothing = true
+			}
+			if !q.is_over && qng.conn_get_expiry(q.conn) <= e.now {
 				if rv := qng.conn_handle_expiry(q.conn, e.now); rv != 0 {
 					h3_fail(q, rv)
 				}
@@ -832,6 +1036,11 @@ h3_arm :: proc(e: ^_H3) {
 h3_new_id :: proc(q: ^_Quic, cid: ^quic.Cid, n: c.size_t) {
 	cid^ = {len = n}
 	crypto.rand_bytes(cid.data[:n])
+	// Encode the owning thread index in byte 0 so another thread receiving a migrated short-header packet
+	// can route it straight to this thread's inbox without a global CID table lock.
+	if n == ID && len(_td.s.threads) <= 255 {
+		cid.data[0] = u8(_td.id - 1) ~ _td.s._h3_cid_mask
+	}
 	id := intrinsics.unaligned_load((^u64)(&cid.data))
 	q.e.by_id[id] = q
 	append(&q.ids, id)
@@ -870,33 +1079,33 @@ h3_endpoint_of :: proc(a: ^quic.Sockaddr) -> nbio.Endpoint {
 }
 
 @(private="file")
-h3_say_versions :: proc(e: ^_H3, to: ^quic.Sockaddr, vc: ^quic.Version_Cid, asked: int) {
+h3_say_versions :: proc(e: ^_H3, to: ^quic.Sockaddr, local: quic.Local_Addr, vc: ^quic.Version_Cid, asked: int) {
 	if asked < quic.MIN_PAYLOAD {
 		return
 	}
-	if dest := quic.room(&e.output, to, 128); dest != nil {
+	if dest := quic.room(&e.output, to, 128, local); dest != nil {
 		random: [1]u8
 		crypto.rand_bytes(random[:])
 		versions := [?]u32{quic.V1}
 		if n := qng.pkt_write_version_negotiation(raw_data(dest), len(dest), random[0], vc.scid, vc.scid_len, vc.dcid, vc.dcid_len, &versions[0], len(versions)); n > 0 {
-			quic.add(&e.output, to, n)
+			quic.add(&e.output, to, n, local)
 		}
 	}
 }
 
 @(private="file")
-h3_reset :: proc(e: ^_H3, to: ^quic.Sockaddr, vc: ^quic.Version_Cid, n: int) {
+h3_reset :: proc(e: ^_H3, to: ^quic.Sockaddr, local: quic.Local_Addr, vc: ^quic.Version_Cid, n: int) {
 	size := min(n - 1, 43)
 	if size < 21 || vc.dcid_len != ID {
 		return
 	}
-	if dest := quic.room(&e.output, to, 64); dest != nil {
+	if dest := quic.room(&e.output, to, 64, local); dest != nil {
 		crypto.rand_bytes(dest[:size])
 		dest[0] = dest[0] & 0x3f | 0x40
 		token: [16]u8
 		h3_reset_token(e, vc.dcid[:ID], &token)
 		copy(dest[size - 16:], token[:])
-		quic.add(&e.output, to, size)
+		quic.add(&e.output, to, size, local)
 	}
 }
 
@@ -1095,8 +1304,8 @@ h3_on_old_id :: proc "c" (_: quic.Conn, cid: ^quic.Cid, q: ^_Quic) -> c.int {
 @(private="file")
 h3_on_begin :: proc "c" (h: quic.H3, id: i64, q: ^_Quic, _: rawptr) -> c.int {
 	context = q.e.ctx
-	// Enforce concurrency, thread memory budget, and per-connection queued-response cap (prevents 490 MB hold).
-	if q.active_handlers >= H3_MAX_STREAMS || _td.held + STREAM_HOLDS > _td.s.opts.memory || q.queued_bytes >= H3_MAX_QUEUED {
+	// Refuse new streams once graceful shutdown has begun, or above concurrency / memory / queued-response caps.
+	if q.shutting_down || q.active_handlers >= H3_MAX_STREAMS || _td.held + STREAM_HOLDS > _td.s.opts.memory || q.queued_bytes >= H3_MAX_QUEUED {
 		if _td.held + STREAM_HOLDS > _td.s.opts.memory {
 			_say_full()
 		}

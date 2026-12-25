@@ -15,6 +15,26 @@ Sockaddr :: struct #align (8) {
 	len:  u32,
 }
 
+// Local_Addr records the destination local IP of an incoming UDP datagram (via IP_PKTINFO / IPV6_PKTINFO)
+// so replies on multi-homed hosts leave from the exact address the client sent to.
+Local_Addr :: struct {
+	family:  u8, // 0 = unset, 4 = IPv4, 6 = IPv6
+	ifindex: u32,
+	addr:    [16]u8, // IPv4 in [0:4], IPv6 in [0:16]
+}
+
+// local_sockaddr builds a Sockaddr using `base`'s port/family and `local`'s IP address when present.
+local_sockaddr :: proc(base: Sockaddr, local: Local_Addr) -> (out: Sockaddr) {
+	out = base
+	l := local
+	if l.family == 4 && out.len >= 8 {
+		copy(out.data[4:8], l.addr[:4])
+	} else if l.family == 6 && out.len >= 24 {
+		copy(out.data[8:24], l.addr[:16])
+	}
+	return
+}
+
 // How a socket is used. The environment can change it, to see what each of them brings: UDP_IN and UDP_OUT are the
 // datagrams or trains in one call, UDP_GRO and UDP_GSO say whether the kernel puts them together and takes them apart.
 Mode :: struct {
@@ -32,6 +52,7 @@ Receiver :: struct {
 	size:    int, // bytes for each
 	buf:     []u8,
 	from:    [MOST]Sockaddr,
+	local:   [MOST]Local_Addr,
 	len:     [MOST]int,
 	segment: [MOST]int, // the length of each datagram in a train, but the last may be shorter
 	system:  System_In,
@@ -40,6 +61,7 @@ Receiver :: struct {
 
 Out :: struct {
 	to:      Sockaddr,
+	local:   Local_Addr,
 	at, len: int,
 	segment: int,
 	is_full: bool, // the last one was shorter
@@ -97,33 +119,33 @@ sender_init :: proc(s: ^Sender, mode: Mode, allocator := context.allocator) -> b
 }
 
 // room gives the place for the next packet to `to`, or nothing when `send` has to come first.
-room :: proc(s: ^Sender, to: ^Sockaddr, most: int) -> []u8 {
-	if s.used + most > len(s.buf) || s.count >= s.mode.most_out && !fits(s, to, most) {
+room :: proc(s: ^Sender, to: ^Sockaddr, most: int, local: Local_Addr = {}) -> []u8 {
+	if s.used + most > len(s.buf) || s.count >= s.mode.most_out && !fits(s, to, most, local) {
 		return nil
 	}
 	return s.buf[s.used:][:most]
 }
 
 // add takes the `n` bytes that were written to `room`. Packets to one client that have the same length go as a train.
-add :: proc(s: ^Sender, to: ^Sockaddr, n: int) {
-	if fits(s, to, n) && n <= s.outs[s.count - 1].segment {
+add :: proc(s: ^Sender, to: ^Sockaddr, n: int, local: Local_Addr = {}) {
+	if fits(s, to, n, local) && n <= s.outs[s.count - 1].segment {
 		out := &s.outs[s.count - 1]
 		out.len += n
 		out.is_full = n < out.segment
 	} else {
-		s.outs[s.count] = {to = to^, at = s.used, len = n, segment = n}
+		s.outs[s.count] = {to = to^, local = local, at = s.used, len = n, segment = n}
 		s.count += 1
 	}
 	s.used += n
 }
 
 @(private="file")
-fits :: proc(s: ^Sender, to: ^Sockaddr, n: int) -> bool {
+fits :: proc(s: ^Sender, to: ^Sockaddr, n: int, local: Local_Addr) -> bool {
 	if !s.mode.gso || s.count == 0 {
 		return false
 	}
 	out := &s.outs[s.count - 1]
-	return !out.is_full && out.len + n <= TRAIN - 28 && out.len < 64 * out.segment && out.to == to^
+	return !out.is_full && out.len + n <= TRAIN - 28 && out.len < 64 * out.segment && out.to == to^ && out.local == local
 }
 
 @(private="file")

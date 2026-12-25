@@ -67,7 +67,7 @@ H2_Client_Submit :: struct {
 	__handle: dynlib.Library,
 }
 
-@(private = "file")
+@(private)
 H2_Client_Ssl :: struct {
 	TLS_client_method:      proc "c" () -> rawptr,
 	SSL_CTX_new:            proc "c" (method: rawptr) -> rawptr,
@@ -103,7 +103,7 @@ h2_client_lib_load :: proc() -> (lib: H2_Client_Lib, sub: H2_Client_Submit, ok: 
 	return {}, {}, false
 }
 
-@(private = "file")
+@(private)
 h2_client_ssl_load :: proc() -> (lib: H2_Client_Ssl) {
 	load_sym :: proc(handle: dynlib.Library, name: string, dst: ^rawptr) {
 		addr, found := dynlib.symbol_address(handle, name)
@@ -129,6 +129,7 @@ H2_Answer :: struct {
 	status:       int,
 	content_type: string,
 	x_clean:      string,
+	alt_svc:      string,
 	body:         [dynamic]byte,
 	closed:       bool,
 	error_code:   u32,
@@ -166,6 +167,8 @@ h2_client_on_header :: proc "c" (_: rawptr, frame: ^H2_Frame_Header, name: [^]u8
 		ans.content_type = strings.clone(v)
 	case "x-clean":
 		ans.x_clean = strings.clone(v)
+	case "alt-svc":
+		ans.alt_svc = strings.clone(v)
 	}
 	return 0
 }
@@ -257,6 +260,7 @@ h2_client_close :: proc(cc: ^H2_Client_Conn) {
 	for _, ans in cc.streams {
 		delete(ans.content_type)
 		delete(ans.x_clean)
+		delete(ans.alt_svc)
 		delete(ans.body)
 		free(ans)
 	}

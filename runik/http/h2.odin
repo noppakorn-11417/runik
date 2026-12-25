@@ -1367,6 +1367,11 @@ _stream_heading :: proc(ctx: ^Ctx) -> runtime.Allocator_Error {
 	if !headers_has(res.headers, .Date) {
 		add(names, "date", strings.clone(string(_td.date[:]), allocator) or_return)
 	}
+	if c._proto == .H2_Stream && c._stream.h != nil && c._stream.h.c._tls != nil {
+		if alt := _h3_alt_svc_header(_td.s, int(c._stream.h.c._listener)); alt != "" && !headers_has(res.headers, "Alt-Svc") {
+			add(names, "alt-svc", alt)
+		}
+	}
 	if _response_allows_body(c) && res._content_length > 0 && !headers_has(res.headers, .Content_Length) {
 		add(names, "content-length", strconv.write_int(digits[4:], i64(res._content_length - 1), 10))
 	}

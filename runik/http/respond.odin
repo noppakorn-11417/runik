@@ -651,6 +651,7 @@ _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, 
 @(private)
 _dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback, allow_chunk := true) -> (err: Send_Error, ok: bool) {
 	if _is_stream(c) {
+		c.res._last_send = _now()
 		_stream_dispatch(c, bufs, on_sent)
 		return nil, true
 	}
