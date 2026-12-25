@@ -49,7 +49,7 @@ An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](
 
 `words.odin`, `question.odin` and `contract.odin` are compiled twice: into the program, and into the module that runs in the sandbox. `guest.odin` is only in the module, and every other file only in the program.
 
-The server is a copy of Odin's own `core:http/server` with four changes, which stand at the top of [server.odin](runik/http/server.odin). The copy goes when Odin has them.
+The server is a copy of Odin's own `core:http/server` with a few changes, which stand at the top of [server.odin](runik/http/server.odin). The copy goes when Odin has them.
 
 ## A turn
 

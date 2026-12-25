@@ -1106,6 +1106,54 @@ many_clients_on_one_thread :: proc(t: ^testing.T) {
 	testing.expectf(t, wrong == 0, "%d of %d clients did not get their two answers", wrong, CLIENTS)
 }
 
+// Whoever waits for a socket and closes it leaves something for the event loop to take back. On macOS a server ended when
+// there was much of that at once, as when many clients run out of time together.
+@(test)
+closed_sockets_do_not_end_the_server :: proc(t: ^testing.T) {
+	SOCKETS :: 200
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+		sockets: [SOCKETS]net.UDP_Socket,
+		waits:   [SOCKETS]^nbio.Operation,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, handlers = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			for &socket, i in running.sockets {
+				switch ctx.req.line.target {
+				case "/wait":
+					err: net.Network_Error
+					socket, err = net.make_bound_udp_socket(net.IP4_Loopback, 0)
+					fmt.assertf(err == nil, "%v", err)
+					running.waits[i] = nbio.poll(socket, {.Receive}, proc(_: ^nbio.Operation) {})
+				case "/close":
+					nbio.remove(running.waits[i])
+					net.close(socket)
+				}
+			}
+			http.respond_plain(ctx, "here")
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "the server ended: %v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	for path in ([]string{"/wait", "/", "/close", "/", "/"}) {
+		answer := ask_on(port, fmt.tprintf("GET %s", path))
+		testing.expectf(t, strings.has_suffix(answer, "here"), "%s: %q", path, answer)
+	}
+	http.shutdown_async(running.server)
+	thread.join(thread_of_server)
+	thread.destroy(thread_of_server)
+}
+
 // With --https the same threads answer HTTPS on a second port, with the same handlers. The certificate is made
 // here by the openssl command, and so is the client.
 @(test)
