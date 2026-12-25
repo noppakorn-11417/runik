@@ -940,10 +940,14 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
 		}
 	}
 	if t.route.page != nil {
-		b := strings.builder_make(0, 4 * mem.Kilobyte)
+		known := sync.atomic_load_explicit(&t.route.page.size, .Relaxed)
+		b := strings.builder_make(0, max(4 * mem.Kilobyte, known + known / 8))
 		if problem := write_page(&b, t.route.page, data); problem != "" {
 			fail(t, problem)
 			return
+		}
+		if size := len(b.buf); size > known + known / 16 || size < known / 2 {
+			sync.atomic_store_explicit(&t.route.page.size, size, .Relaxed) // seldom, because all threads read it
 		}
 		t.out.page, t.out.content = strings.to_string(b), "text/html; charset=utf-8"
 	} else if kind == .Text {

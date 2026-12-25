@@ -31,6 +31,7 @@ import "core:unicode/utf8"
 @(private)
 Page :: struct {
 	pieces: []Piece,
+	size:   int, // about what the last ones took, so that the next one begins with that much room
 }
 
 @(private = "file")
@@ -236,7 +237,7 @@ read_page :: proc(text: string, answer: ^runtime.Type_Info) -> (page: ^Page, lin
 	if spot.inside != .Text {
 		return nil, line, "the page ends inside of a tag"
 	}
-	return new_clone(Page{pieces[:]}), 0, ""
+	return new_clone(Page{pieces = pieces[:]}), 0, ""
 }
 
 @(private = "file")

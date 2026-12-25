@@ -116,6 +116,7 @@ Visit :: struct {
 	strain:  int, // the largest part of a limit that it used, in percent
 	is_late: bool, // the starts before this one have left it less than one may do
 	is_done: bool,
+	lends:   bool, // the texts of what it returns are used while it stands still, so they stay in its memory
 	is_deep: bool, // it trapped where it ran out of its stack, or out of its memory in another way
 	problem: string, // why this side stopped the handler
 	sees:    u64, // the fingerprint of the contract in the module
@@ -833,6 +834,9 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		if done.failure == 0 && t.route.data != nil {
 			type := type_info_of(t.route.data)
 			data = new_value(type)
+			// A page and JSON are written in conclude, before the module goes on.
+			v.lends = t.route.page != nil || body_kind(type) == .Json
+			defer v.lends = false
 			copy_out(v, memory, done.data, type, data, done.frames) or_return
 		}
 		v.is_done = true
@@ -1006,14 +1010,55 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 	v.answer = answer
 	size := size_of(Slice_Inside) if answer.is_list else 0
 	size += len(answer.values) * mem.align_forward_int(answer.type.size, 8)
+	texts, are_all := texts_of(answer.type)
 	for value in answer.values {
-		if size += size_behind(value, answer.type); v.given + size > MEMORY_LIMIT {
+		if are_all {
+			for at in texts.at[:texts.count] {
+				size += len((^string)(uintptr(value) + at)^)
+			}
+		} else {
+			size += size_behind(value, answer.type)
+		}
+		if v.given + size > MEMORY_LIMIT {
 			return stop(v, "it reads more than 16 MB: find by a field, or take a page with limit")
 		}
 	}
 	v.answer.size = size
 	v.given += size
 	return true
+}
+
+// Texts is where the texts of a type are, when it points at nothing else. A list of rows asks for them once, and not
+// for the type of every field of every row.
+@(private = "file")
+Texts :: struct {
+	at:    [16]uintptr,
+	count: int,
+}
+
+@(private = "file")
+texts_of :: proc(type: ^runtime.Type_Info) -> (texts: Texts, are_all: bool) {
+	are_all = add_texts(&texts, type, 0)
+	return
+}
+
+@(private = "file")
+add_texts :: proc(texts: ^Texts, type: ^runtime.Type_Info, at: uintptr) -> bool {
+	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		if texts.count == len(texts.at) {
+			return false
+		}
+		texts.at[texts.count] = at
+		texts.count += 1
+		return true
+	case ^runtime.Type_Info_Struct:
+		for i in 0 ..< t.field_count {
+			add_texts(texts, t.types[i], at + t.offsets[i]) or_return
+		}
+		return true
+	}
+	return is_flat(type)
 }
 
 // size_behind is the room for everything a value points at.
@@ -1079,10 +1124,19 @@ write_answer :: proc(memory: []byte, to: int, answer: Answer) {
 	}
 	size := answer.type.size
 	free := at + len(answer.values) * size
+	texts, are_all := texts_of(answer.type)
 	for value, i in answer.values {
-		if size > 0 {
-			mem.copy(&memory[at + i * size], value, size)
-			copy_in(memory, &free, &memory[at + i * size], answer.type)
+		if size == 0 {
+			break
+		}
+		row := rawptr(&memory[at + i * size])
+		mem.copy(row, value, size)
+		if are_all {
+			for text in texts.at[:texts.count] {
+				copy_text_in(memory, &free, rawptr(uintptr(row) + text))
+			}
+		} else {
+			copy_in(memory, &free, row, answer.type)
 		}
 	}
 }
@@ -1097,12 +1151,7 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
-		text := (^string)(value)^
-		(^Slice_Inside)(value)^ = {
-			address = u32(free^),
-			len     = len(text),
-		}
-		free^ += copy(memory[free^:], text)
+		copy_text_in(memory, free, value)
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)^
 		free^ = mem.align_forward_int(free^, t.elem.align)
@@ -1131,6 +1180,16 @@ copy_in :: proc(memory: []byte, free: ^int, value: rawptr, type: ^runtime.Type_I
 			copy_in(memory, free, rawptr(uintptr(value) + t.offsets[i]), t.types[i])
 		}
 	}
+}
+
+@(private = "file")
+copy_text_in :: #force_inline proc(memory: []byte, free: ^int, value: rawptr) {
+	text := (^string)(value)^
+	(^Slice_Inside)(value)^ = {
+		address = u32(free^),
+		len     = len(text),
+	}
+	free^ += copy(memory[free^:], text)
 }
 
 // copy_json_in is copy_in for a Json.
@@ -1199,9 +1258,7 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
-		text := (^Slice_Inside)(out)^
-		bytes := reach(v, memory, u64(text.address), text.len, 1) or_return
-		(^string)(out)^ = strings.clone(string(bytes))
+		return copy_text_out(v, memory, out)
 	case ^runtime.Type_Info_Slice:
 		elements := (^Slice_Inside)(out)^
 		bytes := reach(v, memory, u64(elements.address), elements.len, t.elem_size) or_return
@@ -1211,7 +1268,16 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		data, _ := mem.alloc(len(bytes), t.elem.align)
 		mem.copy(data, raw_data(bytes), len(bytes))
 		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
-		if is_flat(t.elem) {
+		texts, are_all := texts_of(t.elem)
+		if are_all && texts.count == 0 {
+			return true
+		}
+		if are_all {
+			for i in 0 ..< elements.len {
+				for text in texts.at[:texts.count] {
+					copy_text_out(v, memory, rawptr(uintptr(data) + uintptr(i * t.elem_size) + text)) or_return
+				}
+			}
 			return true
 		}
 		for i in 0 ..< elements.len {
@@ -1230,6 +1296,14 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames, depth) or_return
 		}
 	}
+	return true
+}
+
+@(private = "file")
+copy_text_out :: #force_inline proc(v: ^Visit, memory: []byte, out: rawptr) -> bool {
+	text := (^Slice_Inside)(out)^
+	bytes := reach(v, memory, u64(text.address), text.len, 1) or_return
+	(^string)(out)^ = string(bytes) if v.lends else strings.clone(string(bytes))
 	return true
 }
 
