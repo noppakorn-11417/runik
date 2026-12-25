@@ -62,8 +62,10 @@ _MULTIPLIER          :: 512
 _IDLE_BUF_SIZE       :: _MULTIPLIER
 _BODY_BUF_SIZE       :: 16 * mem.Kilobyte - size_of(_Arena_Block)
 _STREAM_MAX_BUF_SIZE :: 256 * mem.Kilobyte - size_of(_Arena_Block)
-_RETAIN_MAX_BUF_SIZE :: 32 * mem.Megabyte
-_MAX_CHUNK_SIZE_LINE :: 4096
+_RETAIN_MAX_BUF_SIZE   :: 32 * mem.Megabyte
+_MAX_CHUNK_SIZE_LINE   :: 4096
+_NORMAL_CHUNK_OVERHEAD :: 16
+_MAX_CHUNK_EXCESS      :: 16 * mem.Kilobyte
 
 // Returns a buffer size of at least `min_needed`, aiming for `want` but at most `cap` (if > 0),
 // rounded to make full use of arena blocks.
@@ -619,12 +621,14 @@ the request.
 Body_Cb :: proc(ctx: ^Ctx, body: []byte, is_partial: bool)
 
 _Body_Request :: struct {
-	cb:         Body_Cb,
-	curr_size:  int,
-	total_size: int,
-	retain:     bool,
-	paused:     bool,
-	trailers:   Headers,
+	cb:           Body_Cb,
+	curr_size:    int,
+	total_size:   int,
+	excess:       int,
+	trailer_size: int,
+	retain:       bool,
+	paused:       bool,
+	trailers:     Headers,
 }
 
 // Scans the next part of the request body into `transaction_arena`, honouring `body(..., retain)`.
@@ -837,6 +841,9 @@ _body_chunked :: proc(c: ^Connection) {
 	if !_maybe_send_continue(c) {
 		return
 	}
+	// Chunked size limits are checked on decoded data (`total_size`) and non-data framing overhead (`excess`),
+	// not raw recv counts, so packet boundaries cannot change whether a body fits.
+	c.req.budget.max = -1
 	_scan_body(c, split_line(), _body_chunked_on_size)
 }
 
@@ -844,7 +851,7 @@ _body_chunked :: proc(c: ^Connection) {
 _body_chunked_continue :: proc(c: ^Connection) {
 	body_req := context_get(&c.ctx, _Body_Request)
 	if body_req.curr_size > 0 {
-		_scan_body(c, split_at_most(body_req.curr_size), _body_chunked_on_body)
+		_scan_body(c, split_at_most(body_req.curr_size), _body_chunked_on_body, hint = body_req.curr_size)
 		return
 	}
 	_scan_body(c, split_n(2), _body_chunked_on_crlf)
@@ -872,15 +879,21 @@ _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
 	}
 
 	body_req := context_get(&c.ctx, _Body_Request)
-	buffered := c.scanner.write_head - c.scanner.read_head
-	if (c.req.budget.max >= 0 && size - buffered > c.req.budget.max) ||
-	   (c.req.budget.limits != nil && c.req.budget.limits.max_size > 0 && size > c.req.budget.limits.max_size - body_req.total_size) {
+	max_size := c.req.budget.limits.max_size if c.req.budget.limits != nil else 0
+	if max_size > 0 && size > max_size - body_req.total_size {
+		_invalid_request(c, .Payload_Too_Large)
+		return
+	}
+	overhead := len(data) + (4 if size > 0 else 2)
+	body_req.excess += max(0, overhead - _NORMAL_CHUNK_OVERHEAD)
+	if body_req.excess > _MAX_CHUNK_EXCESS {
 		_invalid_request(c, .Payload_Too_Large)
 		return
 	}
 
 	if size == 0 {
 		// Trailers reuse request_limits and scan non-reusably so headers can store zero-copy slices.
+		buffered := c.scanner.write_head - c.scanner.read_head
 		budget_reset(&c.req.budget, &_td.s.opts.request_limits)
 		if buffered > 0 {
 			budget_update(&c.req.budget, buffered, 0)
@@ -891,7 +904,7 @@ _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
 
 	body_req.total_size += size
 	body_req.curr_size = size
-	_scan_body(c, split_at_most(size), _body_chunked_on_body)
+	_scan_body(c, split_at_most(size), _body_chunked_on_body, hint = size)
 }
 
 @(private="file")
@@ -921,6 +934,12 @@ _body_chunked_on_crlf :: proc(c: ^Connection, data: []byte) {
 
 @(private="file")
 _body_chunked_on_trailer :: proc(c: ^Connection, data: []byte) {
+	body_req := context_get(&c.ctx, _Body_Request)
+	body_req.trailer_size += len(data) + 2
+	if _td.s.opts.request_limits.max_size > 0 && body_req.trailer_size > _td.s.opts.request_limits.max_size {
+		_invalid_request(c, .Request_Header_Fields_Too_Large)
+		return
+	}
 	if len(data) == 0 {
 		_body_cb(c, nil, is_partial=false)
 		return
@@ -935,7 +954,6 @@ _body_chunked_on_trailer :: proc(c: ^Connection, data: []byte) {
 	// A recipient MUST ignore (or consider as an error) any fields that are forbidden to be sent in a trailer.
 	// Store allowed trailers on `_Body_Request` rather than merging into `c.req.headers` (RFC 9110 §6.5.1).
 	if header_allowed_trailer(key) {
-		body_req := context_get(&c.ctx, _Body_Request)
 		if _td.s.opts.max_headers > 0 && headers_len(c.req.headers) + headers_len(body_req.trailers) >= _td.s.opts.max_headers {
 			_invalid_request(c, .Request_Header_Fields_Too_Large)
 			return

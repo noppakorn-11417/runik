@@ -1912,3 +1912,92 @@ host_port_must_be_valid :: proc(t: ^testing.T) {
 	bad_target := exchange(port, "GET http://a:99999/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
 	testing.expectf(t, strings.has_prefix(bad_target, "HTTP/1.1 400"), "absolute-form bad port got %q", bad_target)
 }
+
+// A chunked body at the limit gets the same answer whether it comes together with the head or in the next packet.
+// Only the data counts against body_limits.max_size, while non-data framing has an excess limit of its own (16 KB).
+@(test)
+chunked_body_limit_does_not_depend_on_packets :: proc(t: ^testing.T) {
+	LIMIT :: 64 * mem.Kilobyte
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({
+			port         = 0,
+			thread_count = 1,
+			body_limits  = {max_size = LIMIT},
+			handlers     = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+				body, ok := http.body_parser_collect(ctx)
+				http.respond_plain(ctx, fmt.tprintf("%v %d", ok, len(body)))
+			})},
+		}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+		free_all(context.temp_allocator)
+	}
+
+	send_chunked :: proc(port: int, head, body: string, apart: bool) -> string {
+		socket, err := net.dial_tcp(net.IP4_Loopback, port)
+		fmt.assertf(err == nil, "%v", err)
+		if apart {
+			net.send_tcp(socket, transmute([]byte)head)
+			time.sleep(20 * time.Millisecond)
+			net.send_tcp(socket, transmute([]byte)body)
+		} else {
+			net.send_tcp(socket, transmute([]byte)strings.concatenate({head, body}, context.temp_allocator))
+		}
+		return rest_of(socket)
+	}
+
+	head := "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+	// Exact limit in one chunk: 200 both ways.
+	exact := fmt.tprintf("%x\r\n%s\r\n0\r\n\r\n", LIMIT, strings.repeat("x", LIMIT, context.temp_allocator))
+	for apart in ([]bool{false, true}) {
+		answer := send_chunked(port, head, exact, apart)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 200") && strings.has_suffix(answer, fmt.tprintf("true %d", LIMIT)), "exact limit (apart=%v) got %q", apart, answer)
+	}
+	// One byte over the limit: 413 both ways.
+	over := fmt.tprintf("%x\r\n%s\r\n0\r\n\r\n", LIMIT + 1, strings.repeat("x", LIMIT + 1, context.temp_allocator))
+	for apart in ([]bool{false, true}) {
+		answer := send_chunked(port, head, over, apart)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 413"), "over limit (apart=%v) got %q", apart, answer)
+	}
+	// Many chunks totalling near the limit: 200 both ways.
+	many_b := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< 1000 {
+		fmt.sbprintf(&many_b, "%x\r\n%s\r\n", 64, strings.repeat("x", 64, context.temp_allocator))
+	}
+	strings.write_string(&many_b, "0\r\n\r\n")
+	many := strings.to_string(many_b)
+	for apart in ([]bool{false, true}) {
+		answer := send_chunked(port, head, many, apart)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 200") && strings.has_suffix(answer, "true 64000"), "many chunks (apart=%v) got %q", apart, answer)
+	}
+	// Framing overhead far beyond what a normal sender needs (> 16 KB excess): 413 both ways.
+	ext_b := strings.builder_make(context.temp_allocator)
+	ext := strings.repeat("a", 3500, context.temp_allocator)
+	for _ in 0 ..< 6 {
+		fmt.sbprintf(&ext_b, "1;%s\r\nx\r\n", ext)
+	}
+	strings.write_string(&ext_b, "0\r\n\r\n")
+	excessive := strings.to_string(ext_b)
+	for apart in ([]bool{false, true}) {
+		answer := send_chunked(port, head, excessive, apart)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 413"), "excessive framing (apart=%v) got %q", apart, answer)
+	}
+}

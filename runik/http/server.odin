@@ -20,6 +20,8 @@
 //     memory as it has bytes, also when it comes in chunks of one byte. In handlers.odin.
 //   - With thousands of busy connections on a thread, what it starts goes to the kernel before the ring of io_uring
 //     is full, see `_submit_early` in system_linux.odin. And it takes in everybody when many wait at the door.
+//   - A chunked body counts only its data against `body_limits.max_size`, with a separate 16 KiB limit on non-data
+//     framing overhead (`_MAX_CHUNK_EXCESS`), so packet boundaries cannot change whether a body fits. In scanner.odin.
 package http_server
 
 import "base:intrinsics"
