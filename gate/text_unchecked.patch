@@ -1,0 +1,17 @@
+A WebSocket takes a text that is no UTF-8.
+
+expect: test FAILED
+first: runik/ws
+shows: an overlong zero: 
+
+--- a/runik/ws/frame.odin
++++ b/runik/ws/frame.odin
+@@ -99,7 +99,7 @@
+ 				if d.message == .Text {
+ 					d.utf8 = utf8_validate(d.utf8, dst[:n])
+ 					if d.utf8 == UTF8_REJECT {
+-						return fail(d, INVALID_DATA)
++						d.utf8 = UTF8_ACCEPT
+ 					}
+ 				}
+ 			}

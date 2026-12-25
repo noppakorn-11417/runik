@@ -42,6 +42,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
 | HTTP/1.1 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
+| The frames of WebSockets, for which there is no server yet | [runik/ws/](runik/ws) |
 | Event loops, timers and sockets | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 

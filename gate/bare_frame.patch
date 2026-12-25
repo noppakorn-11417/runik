@@ -1,0 +1,17 @@
+A WebSocket takes a frame that has no mask from a client. A proxy on the way could take such bytes for a request.
+
+expect: test FAILED
+first: runik/ws
+shows: a client that does not mask: 
+
+--- a/runik/ws/frame.odin
++++ b/runik/ws/frame.odin
+@@ -127,7 +127,7 @@
+ 		fin := first & 0x80 != 0
+ 		masked := second & 0x80 != 0
+ 		length := u64(second & 0x7F)
+-		if first & 0x70 != 0 || masked == (.Client in d.flags) {
++		if first & 0x70 != 0 || masked && .Client in d.flags {
+ 			return fail(d, PROTOCOL_ERROR)
+ 		}
+ 
