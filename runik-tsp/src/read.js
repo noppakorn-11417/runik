@@ -304,6 +304,9 @@ export function readContract(program, lib) {
     checkDecorators(type);
     if (type.baseModel) refuse(type, `the framework has no inheritance: write \`...${type.baseModel.name}\` to take over its fields`);
     if (type.indexer) refuse(type, "the framework has no maps: use a list of models that have a name and a value");
+    for (const property of type.properties.values()) {
+      if (holds(property.type, (inner) => inner === type)) refuse(property, `${type.name} cannot be inside of itself: give a list of them, each with the id of the one above it, or use unknown`);
+    }
     contract.models.push({ name, docs: docs(type), fields: readFields(type) });
   }
 
@@ -337,8 +340,8 @@ export function readContract(program, lib) {
       contradict(id ?? type, `the rows of ${table} need a field \`id: Id\``);
     }
     for (const property of type.properties.values()) {
-      if (holdsUnknown(property.type)) refuse(property, "a table cannot hold unknown yet: give the field a type");
-      if (holdsBytes(property.type)) refuse(property, "a table cannot keep bytes yet");
+      if (holds(property.type, isUnknown)) refuse(property, "a table cannot hold unknown yet: give the field a type");
+      if (holds(property.type, isBytes)) refuse(property, "a table cannot keep bytes yet");
     }
     tables.set(type, table);
   }
@@ -368,22 +371,21 @@ export function readContract(program, lib) {
   }
   return contract;
 
-  // Whether a value of a type may be any JSON, also inside of a list or a model.
-  function holdsUnknown(type, seen = new Set()) {
-    if (type.kind === "Intrinsic") return type.name === "unknown";
+  // Whether a type is one that `isWanted` knows, or has one inside, in a list or a model.
+  function holds(type, isWanted, seen = new Set()) {
+    if (isWanted(type)) return true;
     if (type.kind !== "Model" || seen.has(type)) return false;
     seen.add(type);
-    if (isArrayModelType(type)) return holdsUnknown(type.indexer.value, seen);
-    return [...type.properties.values()].some((property) => holdsUnknown(property.type, seen));
+    if (isArrayModelType(type)) return holds(type.indexer.value, isWanted, seen);
+    return [...type.properties.values()].some((property) => holds(property.type, isWanted, seen));
   }
 
-  // Whether bytes are in a type, also inside a list or a model.
-  function holdsBytes(type, seen = new Set()) {
-    if (type.kind === "Scalar") return type.name === "bytes" && type.namespace?.name === "TypeSpec";
-    if (type.kind !== "Model" || seen.has(type)) return false;
-    seen.add(type);
-    if (isArrayModelType(type)) return holdsBytes(type.indexer.value, seen);
-    return [...type.properties.values()].some((property) => holdsBytes(property.type, seen));
+  function isUnknown(type) {
+    return type.kind === "Intrinsic" && type.name === "unknown";
+  }
+
+  function isBytes(type) {
+    return type.kind === "Scalar" && type.name === "bytes" && type.namespace?.name === "TypeSpec";
   }
 
   // What the contract promises about the fields of a table, in the names that the fields have in Odin.
@@ -487,7 +489,7 @@ export function readContract(program, lib) {
       fields.push(field);
     };
     const needsScalar = (property) => {
-      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || holdsBytes(property.type)) {
+      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || isBytes(property.type)) {
         refuse(property, "a part of the URL is one number, text, bool, enum or time");
       }
     };

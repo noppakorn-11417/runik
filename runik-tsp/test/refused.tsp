@@ -51,7 +51,7 @@ model Shapes {
   };
   c: string | null; //! the framework has no null: make the field optional with ?
   d: "red" | "green"; //! the framework has no unions here: use an enum for a choice of words, or a model with optional fields
-  e: Page<Thing>; //! give this model a name, as in: model PageOf... is Page<...>
+  e: Page<string>; //! give this model a name, as in: model PageOf... is Page<...>
   f: NotFound; //! a failure is something to return, not something to keep
   g: unknown;
   h: Elsewhere.Stranger; //! the framework cannot hold Stranger, which is not declared in the service
@@ -64,6 +64,16 @@ model Shapes {
 }
 model Page<T> {
   rows: T[];
+}
+model Branch {
+  name: string;
+  branches: Branch[]; //! Branch cannot be inside of itself: give a list of them, each with the id of the one above it, or use unknown
+}
+model Hen {
+  eggs: Egg[]; //! Hen cannot be inside of itself: give a list of them, each with the id of the one above it, or use unknown
+}
+model Egg {
+  hen?: Hen; //! Egg cannot be inside of itself: give a list of them, each with the id of the one above it, or use unknown
 }
 model Child extends Thing { //! the framework has no inheritance: write `...Thing` to take over its fields
   more: string;
