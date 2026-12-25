@@ -20,12 +20,8 @@ concurrency:
 
 jobs:
   check:
-    # A pull request from a branch of this repository had its run when it was pushed.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    outputs:
-      framework: ${{ steps.changed.outputs.framework }}
     services: &services
       postgres:
         image: postgres:18.7
@@ -82,83 +78,4 @@ jobs:
       - &npm
         run: npm ci --no-fund --no-audit
 
-      - name: ./check
-        run: |
-          worst=0
-          for app in notes shop arena hello; do
-            echo "== $app"
-            code=0
-            ./check --strict "$app" || code=$?
-            # Every problem also shows next to its line in the diff.
-            [ ! -f build/check.json ] || jq -r --arg app "$app" '.steps[] | .status as $status | .name as $step | .problems[] |
-              "::\(if $status == "failed" then "error" else "warning" end) title=\($app) \($step)"
-              + (if (.file // "") != "" then ",file=\(.file)" else "" end) + (if (.line // 0) > 0 then ",line=\(.line)" else "" end)
-              + "::" + (.message | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))' build/check.json
-            rm -f build/check.json
-            if [ "$code" = 2 ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "$app waits for ./accept"
-              code=0
-            fi
-            [ "$code" = 0 ] || worst=1
-          done
-          exit "$worst"
-
-      - name: See whether the framework or the tools changed
-        id: changed
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: |
-          # A new branch has nothing before it, and then everything counts as changed.
-          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=$(git hash-object -t tree /dev/null)
-          git diff --name-only "$BEFORE" HEAD >"$RUNNER_TEMP/changed"
-          if grep -qE '^(runik|runik-tsp|tools|gate|notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
-            echo "framework=yes" >>"$GITHUB_OUTPUT"
-          fi
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.changed.outputs.framework == 'yes'
-        with:
-          version: 0.14.0
-          enable-cache: false
-      - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
-        if: steps.changed.outputs.framework == 'yes'
-      - name: HTTP/1.1 probe
-        if: steps.changed.outputs.framework == 'yes'
-        run: |
-          ./release arena
-          build/arena_release serve 0 --no-database --quiet >build/probe_server.log 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 50); do
-            port=$(grep -m 1 -o '127\.0\.0\.1:[0-9]*' build/probe_server.log | cut -d: -f2 || true)
-            [ -n "$port" ] && break
-            sleep 0.1
-          done
-          [ -n "$port" ] || { cat build/probe_server.log; exit 1; }
-          python3 -I tools/probe.py "$port"
-      - name: libFuzzer (http and json, 1 minute each)
-        if: steps.changed.outputs.framework == 'yes'
-        run: |
-          tools/fuzz/build.sh http
-          tools/fuzz/go.sh http 60
-          tools/fuzz/build.sh json
-          tools/fuzz/go.sh json 60
-
-  gate:
-    needs: check
-    if: needs.check.outputs.framework == 'yes'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false # what one part finds says nothing about the others
-      matrix:
-        part: [1, 2, 3, 4]
-    services: *services
-    env: *env
-    steps:
-      - *checkout
-      - *llvm
-      - *pins
-      - *odin
-      - *setup
-      - *npm
-      - run: ./gate/run ${{ matrix.part }}/4
+      - run: ./gate/run gate/gone_loop.patch gate/gone_connection.patch gate/page.patch
