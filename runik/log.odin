@@ -279,11 +279,48 @@ write_gathered :: proc() {
 // there, when it cannot take a connection and the like.
 @(private)
 log_of_server :: proc(_: rawptr, level: runtime.Logger_Level, text: string, _: runtime.Logger_Options, location := #caller_location) {
+	more, is_time := may_speak(location, tick_now())
+	if !is_time {
+		return
+	}
 	context.allocator = context.temp_allocator
-	now, _ := time_text(Time(time.to_unix_nanoseconds(time.now()) / 1000))
+	now, _ := time_text(time_now())
 	b := strings.builder_make()
 	fmt.sbprintf(&b, "%s core:http/server %s: ", now, level_word(level))
 	write_one_line(&b, text)
+	if more > 0 {
+		fmt.sbprintf(&b, " (and %d more times since it said so last)", more)
+	}
 	strings.write_byte(&b, '\n')
 	write_out(b.buf[:])
+}
+
+// may_speak lets each line of the server's code speak once in ten seconds on each thread, and says how often it wanted to
+// meanwhile. When clients cause it, the server has the same to say for every connection. With 32,000 of them it wrote
+// millions of lines, and did nothing else.
+@(private)
+may_speak :: proc(place: runtime.Source_Code_Location, now: time.Tick) -> (more: int, is_time: bool) {
+	Spoke :: struct {
+		line: i32,
+		file: [^]byte,
+		at:   time.Tick,
+		more: int,
+	}
+	@(thread_local) spoke: [8]Spoke
+	here := &spoke[0]
+	for &s in spoke {
+		if s.line == place.line && s.file == raw_data(place.file_path) {
+			if time.tick_diff(s.at, now) < 10 * time.Second {
+				s.more += 1
+				return 0, false
+			}
+			here, more = &s, s.more
+			break
+		}
+		if time.tick_diff(s.at, here.at) > 0 {
+			here = &s // the one that was quiet for the longest
+		}
+	}
+	here^ = {place.line, raw_data(place.file_path), now, 0}
+	return more, true
 }

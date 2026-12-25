@@ -882,6 +882,35 @@ what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
 	close(&running.app)
 }
 
+// Where clients make the server say something, it says it once in ten seconds, and how often it would have.
+@(test)
+the_server_does_not_repeat_itself :: proc(t: ^testing.T) {
+	here, there := #location(), #location()
+	there.line += 1
+	at :: proc(seconds: i64) -> time.Tick {
+		return {1e9 * (100 + seconds)}
+	}
+	said :: proc(place: runtime.Source_Code_Location, now: time.Tick) -> [2]int {
+		more, is_time := may_speak(place, now)
+		return {int(is_time), more}
+	}
+	testing.expect_value(t, said(here, at(0)), [2]int{1, 0})
+	for _ in 0 ..< 1000 {
+		testing.expect_value(t, said(here, at(1)), [2]int{0, 0})
+	}
+	testing.expect_value(t, said(there, at(2)), [2]int{1, 0})
+	testing.expect_value(t, said(there, at(11)), [2]int{0, 0})
+	testing.expect_value(t, said(here, at(11)), [2]int{1, 1000})
+	testing.expect_value(t, said(here, at(22)), [2]int{1, 0})
+	// There is room for eight places. The one that was quiet for the longest makes room for the next.
+	for i in 0 ..< i32(7) {
+		other := here
+		other.line += 10 + i
+		testing.expect_value(t, said(other, at(23)), [2]int{1, 0})
+	}
+	testing.expect_value(t, said(here, at(24)), [2]int{0, 0})
+}
+
 // A server of one thread holds 64 MB of what clients send and no more. Whoever goes beyond that hears 503, everybody
 // else is answered, and when the large requests are over there is room again. A body is one piece of memory, however it
 // comes: a body in chunks of one byte took fifty times its size.
