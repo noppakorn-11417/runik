@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has four changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has five changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -12,6 +12,8 @@
 //     connection. In server.odin.
 //   - The port is opened by `listen_tcp` of server.odin, and options are b32: see there what core:net does with a
 //     bool. Without that, one start of sixteen on Linux had no TCP_NODELAY, or found its port taken.
+//   - A Host that cannot be the name of a host gets a 400, and the opening of HTTP/2 a 505 instead of a 501. In
+//     server.odin and http.odin.
 package http_server
 
 import "base:intrinsics"
@@ -1342,10 +1344,10 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 	{
 		host_n := 0
 		iter := headers_get_all_iterator(&c.req.headers, .Host)
-		for _ in headers_get_all_iter(&iter) {
+		for host in headers_get_all_iter(&iter) {
 			host_n += 1
-			if host_n > 1 {
-				break
+			if host_n > 1 || !_host_is_valid(host) {
+				return false
 			}
 		}
 
@@ -1357,6 +1359,20 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 	}
 
 	c.req.has_consumed_body = te_n == 0 && clen == 0
+	return true
+}
+
+// _host_is_valid says whether a Host could be a name or an address, with or without a port (RFC 9112 §3.2). An empty one
+// is right where a request has no authority. A comma is not: it is how several Host headers are joined.
+@(private="file")
+_host_is_valid :: proc(host: string) -> bool {
+	for c in transmute([]byte)host {
+		switch c {
+		case 'a'..='z', 'A'..='Z', '0'..='9', '-', '.', '_', '~', ':', '[', ']', '%', '!', '$', '&', '\'', '(', ')', '*', '+', ';', '=':
+		case:
+			return false
+		}
+	}
 	return true
 }
 

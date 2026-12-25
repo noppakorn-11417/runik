@@ -841,6 +841,47 @@ another_address :: proc(t: ^testing.T) {
 	testing.expect_value(t, serve_command(test_contract, {record = "record.tsv", address = "0.0.0.0"}), "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address")
 }
 
+// RFC 9112 says that a Host has to be there once and has to be one, and that a client of another version is told so.
+@(test)
+what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
+	Running :: struct {
+		app:     App,
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	expect_open(t, &running.app)
+	server := thread.create_and_start(proc() {
+		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+			running.server = server
+			sync.post(&running.is_open)
+		})
+		fmt.assertf(problem == "", "%s", problem)
+	})
+	sync.wait(&running.is_open)
+	for c in ([][2]string {
+		{"GET /search/fixed HTTP/1.1\r\nHost: example.com:8080\r\n", "200"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: [::1]:8080\r\n", "200"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: xn--12c1fe0br.com\r\n", "200"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: \r\n", "200"},
+		{"GET /search/fixed HTTP/1.1\r\n", "400"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: a\r\nHost: a\r\n", "400"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: a, b\r\n", "400"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: a b\r\n", "400"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: user@example.com\r\n", "400"},
+		{"GET /search/fixed HTTP/1.1\r\nHost: example.com/path\r\n", "400"},
+		{"BREW /search/fixed HTTP/1.1\r\nHost: a\r\n", "501"},
+		{"PRI * HTTP/2.0\r\n", "505"},
+	}) {
+		answer := exchange(running.server.endpoint.port, fmt.tprintf("%sConnection: close\r\n\r\n", c[0]))
+		testing.expectf(t, strings.has_prefix(answer, fmt.tprintf("HTTP/1.1 %s ", c[1])), "%q has to give %s, and gives %q", c[0], c[1], answer[:min(len(answer), 40)])
+	}
+	http.shutdown_async(running.server)
+	thread.join(server)
+	thread.destroy(server)
+	close(&running.app)
+}
+
 // With --https the same threads answer HTTPS on a second port, with the same handlers. The certificate is made
 // here by the openssl command, and so is the client.
 @(test)
@@ -908,11 +949,17 @@ https_next_to_http :: proc(t: ^testing.T) {
 // whole answer. The request is the first line without the version, and then the lines of the header.
 @(private = "file")
 ask_on :: proc(port: int, request: string) -> string {
+	line, _, more := strings.partition(request, "\r\n")
+	return exchange(port, fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
+}
+
+// exchange sends these bytes on a connection of its own, and gives what comes until the server closes it.
+@(private = "file")
+exchange :: proc(port: int, bytes: string) -> string {
 	socket, err := net.dial_tcp(net.IP4_Loopback, port)
 	fmt.assertf(err == nil, "%v", err)
 	defer net.close(socket)
-	line, _, more := strings.partition(request, "\r\n")
-	net.send_tcp(socket, transmute([]byte)fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
+	net.send_tcp(socket, transmute([]byte)bytes)
 	answer := make([dynamic]byte, context.temp_allocator)
 	room: [1024]byte
 	for {

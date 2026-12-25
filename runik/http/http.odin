@@ -85,9 +85,8 @@ request_line_parse :: proc(s: string) -> (line: Request_Line, err: Request_Line_
 
 	method_str := s[:next_space]
 	if !headers_valid_key(method_str) { return line, .Invalid_Method }
-	ok: bool
-	line.method, ok = method_parse(method_str)
-	if !ok { return line, .Method_Not_Implemented }
+	ok, is_known: bool
+	line.method, is_known = method_parse(method_str)
 	s = s[next_space+1:]
 
 	next_space = strings.index_byte(s, ' ')
@@ -102,6 +101,8 @@ request_line_parse :: proc(s: string) -> (line: Request_Line, err: Request_Line_
 
 	line.version, ok = version_parse(s)
 	if !ok { return line, .Invalid_Version_Format }
+	// In another version than 1 it says nothing that a method is not known: HTTP/2 opens with `PRI * HTTP/2.0`.
+	if !is_known && line.version.major == 1 { return line, .Method_Not_Implemented }
 
 	return
 }
