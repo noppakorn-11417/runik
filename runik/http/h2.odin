@@ -14,6 +14,7 @@ import "core:mem"
 import "core:nbio"
 import nbio_tls "nbio_tls"
 import "core:os"
+import "quic"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -26,13 +27,6 @@ Frame_Header :: struct {
 	type:      u8,
 	flags:     u8,
 	reserved:  u8,
-}
-
-@(private="file")
-Name_Value :: struct {
-	name, value:         [^]u8,
-	name_len, value_len: c.size_t,
-	flags:               u8,
 }
 
 @(private="file")
@@ -119,7 +113,7 @@ Nghttp2_Option :: struct {
 @(private="file")
 Nghttp2_Submit :: struct {
 	settings:        proc "c" (session: rawptr, flags: u8, iv: [^]Setting, n: c.size_t) -> c.int,
-	response:        proc "c" (session: rawptr, stream_id: i32, nva: [^]Name_Value, n: c.size_t, data: ^Data_Provider) -> c.int,
+	response:        proc "c" (session: rawptr, stream_id: i32, nva: [^]quic.Name_Value, n: c.size_t, data: ^Data_Provider) -> c.int,
 	rst_stream:      proc "c" (session: rawptr, flags: u8, stream_id: i32, error_code: u32) -> c.int,
 	shutdown_notice: proc "c" (session: rawptr) -> c.int,
 	goaway:          proc "c" (session: rawptr, flags: u8, last_stream_id: i32, error_code: u32, opaque_data: [^]u8, opaque_data_len: c.size_t) -> c.int,
@@ -173,33 +167,36 @@ _H2 :: struct {
 	early_rsts:      int,
 }
 
-// What a stream has besides its request and its answer.
+// What an HTTP/2 or HTTP/3 stream has besides its request and its answer.
 // Stored inside Connection's `_idle_buf` union so `size_of(Connection)` does not grow.
 @(private)
 _H2_Stream :: struct {
-	h:             ^_H2, // nil once the parent connection is torn down
-	id:            i32, // 0 for a connection of its own
-	data_excess:   i32, // tiny-DATA-frame overhead accumulator (CVE-2026-84304)
+	using _: struct #raw_union {
+		h: ^_H2, // nil once the parent HTTP/2 connection is torn down
+		q: ^_Quic, // nil once the parent HTTP/3 connection is torn down
+	},
+	id:            i64, // stream id for H2 (odd >= 1) and H3 (>= 0)
 	prev, next:    ^Connection,
-	names:         [dynamic]Name_Value,
+	names:         [dynamic]quic.Name_Value,
 	head:          int, // bytes in the fields of the request, unpacked
 	body:          [dynamic]byte, // buffered request body bytes before body() starts (or while paused)
 	body_read:     int, // bytes already delivered from `body`
 	body_total:    int, // total request body bytes received
-	body_consumed: int, // bytes reported to nghttp2_session_consume
+	body_consumed: int, // bytes reported to flow-control window
 	bufs:          [4][]byte, // of the answer
 	left:          int, // bytes in them
-	piece_bytes:   int, // bytes in the current _h2_dispatch piece
+	piece_bytes:   int, // bytes in the current dispatch piece (or held bytes on H3)
 	on_sent:       Send_Callback,
 	deadline:      time.Time,
 	last_activity: time.Time,
+	data_excess:   i32, // tiny-DATA-frame overhead accumulator (CVE-2026-84304)
 	is_begun:      bool, // the heading of the answer is out
-	in_flight:     bool, // a _h2_dispatch piece is active
-	ready:         bool, // queued in h.ready to fire _on_sent
+	in_flight:     bool, // a dispatch piece is active
+	ready:         bool, // queued in ready list to fire _on_sent
 	headers_done:  bool, // initial HEADERS block completed
 	body_started:  bool, // handler called body()
 	body_eof:      bool, // END_STREAM received from client
-	stream_closed: bool, // nghttp2 closed the stream (handler may still be finishing)
+	stream_closed: bool, // transport closed the stream (handler may still be finishing)
 	failed:        bool,
 }
 
@@ -265,7 +262,7 @@ _h2_sync_output_held :: proc(h: ^_H2) {
 	}
 }
 
-@(private="file")
+@(private)
 _h2_limit_timeout :: proc(l: Limits) -> time.Duration {
 	if l.min > 0 {
 		return l.min
@@ -276,7 +273,7 @@ _h2_limit_timeout :: proc(l: Limits) -> time.Duration {
 	return 0
 }
 
-@(private="file")
+@(private)
 _h2_deadline_after :: proc(d: time.Duration) -> time.Time {
 	if d <= 0 {
 		return {}
@@ -284,7 +281,7 @@ _h2_deadline_after :: proc(d: time.Duration) -> time.Time {
 	return time.time_add(_now(), d)
 }
 
-@(private="file")
+@(private)
 _h2_budget_deadline :: proc(b: ^Budget) -> time.Time {
 	if b.timeout <= 0 {
 		return {}
@@ -390,11 +387,11 @@ _h2_on_timer :: proc(_: ^nbio.Operation, h: ^_H2) {
 					context.temp_allocator = temp_allocator(s)
 					_invalid_request(s, .Request_Timeout)
 				} else {
-					submit.rst_stream(h.session, 0, st.id, CANCEL)
+					submit.rst_stream(h.session, 0, i32(st.id), CANCEL)
 				}
 			} else if st.is_begun {
 				// Client stopped consuming response data (e.g. window == 0, VU#885548).
-				submit.rst_stream(h.session, 0, st.id, CANCEL)
+				submit.rst_stream(h.session, 0, i32(st.id), CANCEL)
 			}
 		}
 		s = next
@@ -699,8 +696,8 @@ finish_ready :: proc(h: ^_H2) {
 	}
 }
 
-@(private="file")
-over :: proc(s: ^Connection) {
+@(private)
+_stream_over :: proc(s: ^Connection) {
 	context.temp_allocator = temp_allocator(s)
 	err: Send_Error
 	if s._stream.failed {
@@ -708,6 +705,8 @@ over :: proc(s: ^Connection) {
 	}
 	_finish_send(s, s._stream.on_sent, err, skip_graceful_override = true)
 }
+
+over :: _stream_over
 
 // end lets go of a connection once nothing of it is under way any more.
 @(private="file")
@@ -841,10 +840,11 @@ on_begin_headers :: proc "c" (session: rawptr, frame: ^Frame_Header, h: ^_H2) ->
 	if h.queued_bytes >= MAX_QUEUED_RESPONSE {
 		return ERR_TEMPORAL
 	}
-	s, err := xar_push_stream(h, frame.stream_id)
+	s, err := xar_push_stream(h.c.remote, .H2_Stream, i64(frame.stream_id))
 	if err != nil {
 		return ERR_TEMPORAL
 	}
+	s._stream.h = h
 	ng.set_stream_user_data(session, frame.stream_id, s)
 	s._stream.next = h.streams
 	if h.streams != nil {
@@ -858,48 +858,41 @@ on_begin_headers :: proc "c" (session: rawptr, frame: ^Frame_Header, h: ^_H2) ->
 	return 0
 }
 
-@(private="file")
-on_header :: proc "c" (session: rawptr, frame: ^Frame_Header, name: [^]u8, name_len: c.size_t, value: [^]u8, value_len: c.size_t, _: u8, h: ^_H2) -> c.int {
-	context = h.ctx
-	s := (^Connection)(ng.get_stream_user_data(session, frame.stream_id))
-	if s == nil {
-		return 0
-	}
-	// Trailers arrive after the initial HEADERS frame has completed.
+@(private)
+_stream_field :: proc(s: ^Connection, key, val_raw: string) -> bool {
+	// Trailers arrive after the initial HEADERS block has completed.
 	if s._stream.headers_done {
 		if body_req := context_get(&s.ctx, _Body_Request); body_req != nil && !s.req.has_consumed_body {
-			key := string(name[:name_len])
 			if header_allowed_trailer(key) {
 				if _td.s.opts.max_headers > 0 && headers_len(s.req.headers) + headers_len(body_req.trailers) >= _td.s.opts.max_headers {
-					return 0
+					return true
 				}
 				allocator := transaction_allocator(s)
 				k, kerr := strings.clone(key, allocator)
-				v, verr := strings.clone(string(value[:value_len]), allocator)
+				v, verr := strings.clone(val_raw, allocator)
 				if kerr == nil && verr == nil {
 					_ = headers_add(&body_req.trailers, k, v)
 				}
 			}
 		}
-		return 0
+		return true
 	}
-	// Once headers already failed (e.g. HPACK bomb exceeded request_limits.max_size), do not allocate more.
+	// Once headers already failed (e.g. HPACK/QPACK bomb exceeded request_limits.max_size), do not allocate more.
 	if s.res.status != {} {
-		return 0
+		return true
 	}
 	// A field that was sent once can be named again with one byte, so 12 KB unpack into 32 MB. Count before the copy.
-	s._stream.head += int(name_len + value_len) + 32
+	s._stream.head += len(key) + len(val_raw) + 32
 	if most := _td.s.opts.request_limits.max_size; most > 0 && s._stream.head > most {
 		s.res.status = .Request_Header_Fields_Too_Large
-		return 0
+		return true
 	}
 	allocator := transaction_allocator(s)
-	key := string(name[:name_len])
-	val, err := strings.clone(string(value[:value_len]), allocator)
+	val, err := strings.clone(val_raw, allocator)
 	if err != nil {
-		return ERR_TEMPORAL
+		return false
 	}
-	if key[0] == ':' {
+	if len(key) > 0 && key[0] == ':' {
 		switch key {
 		case ":method":
 			known: bool
@@ -913,29 +906,40 @@ on_header :: proc "c" (session: rawptr, frame: ^Frame_Header, name: [^]u8, name_
 				if existing != val {
 					s.res.status = .Bad_Request
 				}
-				return 0
+				return true
 			}
 			err = headers_add(&s.req.headers, Common_Header.Host, val)
 		}
-		return ERR_TEMPORAL if err != nil else 0
+		return err == nil
 	}
 	if _td.s.opts.max_headers > 0 && headers_len(s.req.headers) >= _td.s.opts.max_headers {
 		s.res.status = .Request_Header_Fields_Too_Large
-		return 0
+		return true
 	}
 	if key == "host" {
 		if existing, has := headers_get(s.req.headers, .Host); has {
 			if existing != val {
 				s.res.status = .Bad_Request
 			}
-			return 0
+			return true
 		}
 	}
-	key, err = strings.clone(key, allocator)
+	k: string
+	k, err = strings.clone(key, allocator)
 	if err == nil {
-		err = headers_add(&s.req.headers, key, val)
+		err = headers_add(&s.req.headers, k, val)
 	}
-	return ERR_TEMPORAL if err != nil else 0
+	return err == nil
+}
+
+@(private="file")
+on_header :: proc "c" (session: rawptr, frame: ^Frame_Header, name: [^]u8, name_len: c.size_t, value: [^]u8, value_len: c.size_t, _: u8, h: ^_H2) -> c.int {
+	context = h.ctx
+	s := (^Connection)(ng.get_stream_user_data(session, frame.stream_id))
+	if s == nil {
+		return 0
+	}
+	return 0 if _stream_field(s, string(name[:name_len]), string(value[:value_len])) else ERR_TEMPORAL
 }
 
 @(private="file")
@@ -1067,15 +1071,15 @@ on_frame :: proc "c" (session: rawptr, frame: ^Frame_Header, h: ^_H2) -> c.int {
 	return 0
 }
 
-@(private="file")
-_h2_start_stream :: proc(s: ^Connection) {
+@(private)
+_stream_start :: proc(s: ^Connection) {
 	context.temp_allocator = temp_allocator(s)
 	if s.res.status != {} {
 		status := s.res.status
 		_invalid_request(s, status)
 		return
 	}
-	// RFC 9113 §8.3.1: reject empty or non-origin :path (except OPTIONS *).
+	// RFC 9113 §8.3.1 / RFC 9114 §4.3.1: reject empty or non-origin :path (except OPTIONS *).
 	if len(s.req.line.target) == 0 || (s.req.line.target[0] != '/' && !(s.req.line.method == .Options && s.req.line.target == "*")) {
 		_invalid_request(s, .Bad_Request)
 		return
@@ -1083,8 +1087,10 @@ _h2_start_stream :: proc(s: ^Connection) {
 	_on_headers(s)
 }
 
-@(private="file")
-_h2_is_final_piece :: proc(s: ^Connection) -> bool {
+_h2_start_stream :: _stream_start
+
+@(private)
+_stream_is_final_piece :: proc(s: ^Connection) -> bool {
 	if s.res._state != .Sent {
 		return false
 	}
@@ -1101,6 +1107,8 @@ _h2_is_final_piece :: proc(s: ^Connection) -> bool {
 	}
 	return true
 }
+
+_h2_is_final_piece :: _stream_is_final_piece
 
 // on_frame_send runs after nghttp2 finishes serializing a frame. When our response finishes
 // (END_STREAM) while the client has not finished sending its request body (e.g. an early 401),
@@ -1220,10 +1228,10 @@ on_send_data :: proc "c" (_: rawptr, _: ^Frame_Header, head: [^]u8, length: c.si
 	return 0
 }
 
-// ---- Bodies on demand for HTTP/2 streams
+// ---- Bodies on demand for HTTP/2 and HTTP/3 streams
 
 @(private)
-_h2_body :: proc(c: ^Connection) {
+_stream_body_start :: proc(c: ^Connection) {
 	clen, has_clen, ok := get_content_length_header(&c.req)
 	if !ok {
 		_invalid_request(c, .Bad_Request)
@@ -1234,11 +1242,11 @@ _h2_body :: proc(c: ^Connection) {
 		return
 	}
 	c._stream.body_started = true
-	_h2_body_continue(c)
+	_stream_body_continue(c)
 }
 
 @(private)
-_h2_body_continue :: proc(s: ^Connection) {
+_stream_body_continue :: proc(s: ^Connection) {
 	st := &s._stream
 	body_req := context_get(&s.ctx, _Body_Request)
 	if body_req == nil || body_req.paused || s.req.has_consumed_body {
@@ -1255,8 +1263,8 @@ _h2_body_continue :: proc(s: ^Connection) {
 		} else {
 			st.body_read = len(st.body)
 		}
-		if st.h != nil && !st.stream_closed && st.h.session != nil {
-			ng.consume(st.h.session, st.id, c.size_t(n))
+		if s._proto == .H2_Stream && st.h != nil && !st.stream_closed && st.h.session != nil {
+			ng.consume(st.h.session, i32(st.id), c.size_t(n))
 			st.body_consumed += n
 			flush_later(st.h)
 		}
@@ -1275,6 +1283,8 @@ _h2_body_continue :: proc(s: ^Connection) {
 		_body_cb(s, nil, false)
 	}
 }
+
+_h2_body_continue :: _stream_body_continue
 
 // ---- What the server calls for a stream
 
@@ -1337,9 +1347,9 @@ h2_clean_value :: proc(value: string, allocator: runtime.Allocator) -> (string, 
 	return strings.to_string(b), nil
 }
 
-// _h2_heading is _write_response_heading for a stream.
+// _stream_heading is _write_response_heading for an HTTP/2 or HTTP/3 stream.
 @(private)
-_h2_heading :: proc(ctx: ^Ctx) -> runtime.Allocator_Error {
+_stream_heading :: proc(ctx: ^Ctx) -> runtime.Allocator_Error {
 	c := _connection_of_context(ctx)
 	res := &ctx.res
 	allocator := transaction_allocator(c)
@@ -1347,8 +1357,8 @@ _h2_heading :: proc(ctx: ^Ctx) -> runtime.Allocator_Error {
 	names.allocator = allocator
 	reserve(names, 5 + headers_len(res.headers)) or_return
 
-	add :: proc(names: ^[dynamic]Name_Value, name, value: string) {
-		append(names, Name_Value{raw_data(name), raw_data(value), len(name), len(value), NV_NO_COPY})
+	add :: proc(names: ^[dynamic]quic.Name_Value, name, value: string) {
+		append(names, quic.Name_Value{raw_data(name), raw_data(value), len(name), len(value), NV_NO_COPY})
 	}
 
 	digits := make([]byte, 24, allocator) or_return
@@ -1377,9 +1387,13 @@ _h2_heading :: proc(ctx: ^Ctx) -> runtime.Allocator_Error {
 	return nil
 }
 
-// _h2_dispatch is _dispatch_bufs for a stream. It always ends later, and never while the caller is on the stack.
+// _stream_dispatch is _dispatch_bufs for an HTTP/2 or HTTP/3 stream. It always ends later, never while caller is on stack.
 @(private)
-_h2_dispatch :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
+_stream_dispatch :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
+	if c._proto == .H3_Stream {
+		_h3_dispatch(c, bufs, on_sent)
+		return
+	}
 	st := &c._stream
 	st.on_sent = on_sent
 	h := st.h
@@ -1405,19 +1419,23 @@ _h2_dispatch :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback) {
 		st.is_begun = true
 		provider := Data_Provider{c, on_read}
 		is_empty := st.left == 0 && (c.res._content_length == 1 || !wants_body(&c.ctx) || !_response_allows_body(c))
-		if submit.response(h.session, st.id, raw_data(st.names), len(st.names), nil if is_empty else &provider) != 0 {
+		if submit.response(h.session, i32(st.id), raw_data(st.names), len(st.names), nil if is_empty else &provider) != 0 {
 			log.warn("http2: cannot answer")
 			h.is_over = true
 		}
 	} else {
-		ng.resume_data(h.session, st.id)
+		ng.resume_data(h.session, i32(st.id))
 	}
 	flush_later(h)
 }
 
-// _h2_finish_response emits the final END_STREAM when respond() is called after streaming sends completed.
+// _stream_finish_response emits the final END_STREAM when respond() is called after streaming sends completed.
 @(private)
-_h2_finish_response :: proc(c: ^Connection) {
+_stream_finish_response :: proc(c: ^Connection) {
+	if c._proto == .H3_Stream {
+		_h3_finish_response(c)
+		return
+	}
 	st := &c._stream
 	h := st.h
 	if h == nil || st.stream_closed || h.session == nil {
@@ -1430,6 +1448,6 @@ _h2_finish_response :: proc(c: ^Connection) {
 	st.left = 0
 	st.piece_bytes = 0
 	st.in_flight = true
-	ng.resume_data(h.session, st.id)
+	ng.resume_data(h.session, i32(st.id))
 	flush_later(h)
 }

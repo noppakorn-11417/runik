@@ -76,6 +76,9 @@ Provider_VTable :: struct {
 	// (e.g. `"h2"`, `"http/1.1"`), or `""` if none was negotiated. The returned string is
 	// valid until `conn` is destroyed.
 	alpn_protocol:      proc(conn: ^Connection) -> string,
+
+	// Optional (nil if unsupported): an SSL of OpenSSL 3.5+ for a QUIC connection, which owns it.
+	quic_session:       proc(ctx: rawptr) -> rawptr,
 }
 
 // Handle to a configured TLS backend. Safe to share across threads and connections;

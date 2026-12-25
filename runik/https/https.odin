@@ -123,6 +123,7 @@ Libssl :: struct {
 	SSL_CTX_set_alpn_select_cb:         proc "c" (ctx: rawptr, cb: Alpn_Select, arg: rawptr),
 	SSL_new:                            proc "c" (ctx: rawptr) -> rawptr,
 	SSL_free:                           proc "c" (s: rawptr),
+	SSL_get_ex_data:                    proc "c" (s: rawptr, index: c.int) -> rawptr,
 	SSL_set_fd:                         proc "c" (s: rawptr, fd: c.int) -> c.int,
 	SSL_set_accept_state:               proc "c" (s: rawptr),
 	SSL_do_handshake:                   proc "c" (s: rawptr) -> c.int,
@@ -161,6 +162,7 @@ ssl_once: sync.Once
 @(private) SSL_ERROR_WANT_WRITE                :: 3
 @(private) SSL_ERROR_ZERO_RETURN               :: 6
 @(private) SSL_TLSEXT_ERR_OK                   :: 0
+@(private) SSL_TLSEXT_ERR_ALERT_FATAL          :: 2
 @(private) SSL_TLSEXT_ERR_NOACK                :: 3
 // The most plaintext that one record carries.
 @(private) RECORD :: 16384
@@ -236,7 +238,23 @@ make_ctx :: proc(certificate, key: string, h2: bool) -> (ctx: rawptr, problem: s
 }
 
 @(private)
-alpn_select :: proc "c" (_: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, arg: rawptr) -> c.int {
+alpn_select :: proc "c" (s: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8, inlen: c.uint, arg: rawptr) -> c.int {
+	is_quic := ssl.SSL_get_ex_data(s, 0) != nil
+	if is_quic {
+		for i := 0; i < int(inlen); {
+			n := int(input[i])
+			if i + 1 + n > int(inlen) {
+				break
+			}
+			if string(input[i + 1:][:n]) == "h3" {
+				out^ = input[i + 1:]
+				outlen^ = u8(n)
+				return SSL_TLSEXT_ERR_OK
+			}
+			i += 1 + n
+		}
+		return SSL_TLSEXT_ERR_ALERT_FATAL
+	}
 	wanted := [2]string{"h2", "http/1.1"}
 	for proto in (wanted[:] if arg != nil else wanted[1:]) do for i := 0; i < int(inlen); {
 		n := int(input[i])
@@ -276,6 +294,16 @@ VTABLE := nbio_tls.Provider_VTable {
 	close              = close_connection,
 	cancel             = cancel,
 	alpn_protocol      = alpn_protocol,
+	quic_session       = quic_session,
+}
+
+// quic_session gives an SSL without a socket. `http/quic` takes it from there, and frees it.
+@(private)
+quic_session :: proc(ctx: rawptr) -> rawptr {
+	p := (^Provider)(ctx)
+	sync.lock(&p.lock)
+	defer sync.unlock(&p.lock)
+	return ssl.SSL_new(p.ctx)
 }
 
 // alpn_protocol says what the client chose in the handshake, or nothing.

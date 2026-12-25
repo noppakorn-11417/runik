@@ -688,8 +688,8 @@ body :: proc(ctx: ^Ctx, cb: Body_Cb, retain := false, loc := #caller_location) {
 		return
 	}
 
-	if c._proto == .H2_Stream {
-		_h2_body(c)
+	if _is_stream(c) {
+		_stream_body_start(c)
 		return
 	}
 
@@ -754,8 +754,8 @@ body_resume :: proc(ctx: ^Ctx) {
 		return
 	}
 
-	if c._proto == .H2_Stream {
-		_h2_body_continue(c)
+	if _is_stream(c) {
+		_stream_body_continue(c)
 		return
 	}
 

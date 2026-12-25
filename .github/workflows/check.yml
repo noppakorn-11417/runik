@@ -168,6 +168,59 @@ jobs:
           tools/fuzz/build.sh json
           tools/fuzz/go.sh json 60
 
+  http3:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 30
+    env:
+      LLVM_CONFIG: /usr/bin/llvm-config
+      REQUIRE_H3: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain, libngtcp2, libnghttp3, libnghttp2, and OpenSSL 3.5+
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ca-certificates curl git clang lld llvm-dev libclang-rt-dev make openssl xz-utils zstd libpq5 libnghttp2-14 libngtcp2-16 libnghttp3-9
+      - *pins
+      - *odin
+      - *setup
+      - name: Keep the compiler for later runs
+        if: steps.odin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .odin
+          key: ${{ steps.pins.outputs.key }}
+      - name: HTTP/3 unit and integration tests (plain and ASan)
+        run: |
+          .odin/odin test runik/http/quic -vet -strict-style -warnings-as-errors
+          .odin/odin test runik/https -vet -strict-style -warnings-as-errors
+          .odin/odin test runik/https -debug -sanitize:address -vet -strict-style -warnings-as-errors
+      - name: HTTP/3 conformance (h3spec) and curl --http3-only
+        run: |
+          ./release arena
+          curl -fsSL https://github.com/kazu-yamamoto/h3spec/releases/download/v0.1.15/h3spec-linux-x86_64 -o build/h3spec
+          echo "c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830  build/h3spec" | sha256sum -c -
+          chmod +x build/h3spec
+          tmpdir=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -keyout "$tmpdir/server.key" -out "$tmpdir/server.crt" 2>/dev/null
+          (cd arena && ../build/arena_release serve 0 --https 0 --certificate "$tmpdir/server.crt" --key "$tmpdir/server.key" --no-database --quiet) >build/h3spec_server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$tmpdir"' EXIT
+          for _ in $(seq 1 50); do
+            https_port=$(grep -m 1 -o 'https://127\.0\.0\.1:[0-9]*' build/h3spec_server.log | cut -d: -f3 || true)
+            [ -n "$https_port" ] && break
+            sleep 0.1
+          done
+          [ -n "$https_port" ] || { cat build/h3spec_server.log; exit 1; }
+          echo "== h3spec (must pass 85/85)"
+          build/h3spec -n -t 2000 127.0.0.1 "$https_port"
+          echo "== curl --http3-only"
+          out=$(curl -fsSk --http3-only "https://127.0.0.1:$https_port/baseline2?a=1&b=2")
+          [ "$out" = "3" ] || { echo "unexpected curl --http3-only output: $out"; exit 1; }
+
   gate:
     needs: check
     if: needs.check.outputs.framework == 'yes'

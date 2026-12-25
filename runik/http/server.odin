@@ -80,6 +80,7 @@ Server :: struct {
 	_owns_socket:    bool,
 	_serve_err:      Serve_Error,
 	_connections:    int, // of all threads, atomic
+	_h3_handshakes:  int, // active QUIC handshakes across all threads, atomic
 }
 
 Endpoint :: nbio.Endpoint
@@ -329,6 +330,7 @@ Thread :: struct {
 	pooled:             int, // bytes in free_arenas
 	freed:              int, // bytes of blocks that malloc has again, since the last `_give_memory_back`
 	is_full:            bool, // it said that there is no room
+	h3:                 [MAX_LISTENERS]^_H3, // HTTP/3 UDP endpoints per TLS listener
 }
 
 // What a connection takes besides the memory of its request: here, in the kernel and in OpenSSL. 5 KB and 32 KB on Linux.
@@ -401,6 +403,12 @@ _Conn_Proto :: enum u8 {
 	Http1,
 	H2,
 	H2_Stream,
+	H3_Stream,
+}
+
+@(private)
+_is_stream :: #force_inline proc(c: ^Connection) -> bool {
+	return c._proto == .H2_Stream || c._proto == .H3_Stream
 }
 
 Connection :: struct {
@@ -739,6 +747,7 @@ _server_thread_serve :: proc(thread: ^Thread) {
 	_arm_accepts(thread)
 
 	_date_update(nil)
+	_h3_open(thread)
 
 	for {
 		if sync.atomic_load(&thread.s.shutting_down) {
@@ -769,6 +778,7 @@ _connection_is_idle :: proc(c: ^Connection) -> bool {
 
 @(private="file")
 _server_thread_shutdown :: proc(thread: ^Thread) {
+	_h3_close(thread)
 	for &ops in thread.accepts {
 		for &op in ops {
 			nbio.remove(op)
@@ -1207,9 +1217,11 @@ _connection_release :: proc(c: ^Connection) {
 	_transaction_allocator_destroy(c)
 	_td.held -= c.holds
 
-	is_stream := c._proto == .H2_Stream
-	if is_stream {
+	is_stream := _is_stream(c)
+	if c._proto == .H2_Stream {
 		_h2_stream_released(c)
+	} else if c._proto == .H3_Stream {
+		_h3_stream_released(c)
 	}
 	// `xar.linear_search` checks chunk pointer ranges (O(log N)), not individual connections.
 	idx, ok := xar.linear_search(&_td.connections, c)
@@ -1223,12 +1235,12 @@ _connection_release :: proc(c: ^Connection) {
 	sync.atomic_sub_explicit(&_td.s._connections, 1, .Relaxed)
 }
 
-// xar_push_stream gives an HTTP/2 stream its place, and the memory of its request.
+// xar_push_stream gives an HTTP/2 or HTTP/3 stream its place, and the memory of its request.
 @(private)
-xar_push_stream :: proc(h: ^_H2, id: i32) -> (s: ^Connection, err: runtime.Allocator_Error) {
-	s = xar.push(&_td.connections, Connection{remote = h.c.remote, _proto = .H2_Stream, holds = STREAM_HOLDS}) or_return
+xar_push_stream :: proc(remote: nbio.Endpoint, proto: _Conn_Proto, id: i64) -> (s: ^Connection, err: runtime.Allocator_Error) {
+	s = xar.push(&_td.connections, Connection{remote = remote, _proto = proto, holds = STREAM_HOLDS}) or_return
 	_td.held += s.holds
-	s._stream = {h = h, id = id}
+	s._stream = {id = id}
 	backing := _arena_backing_allocator(_td.s)
 	s.temp_arena.c              = s
 	s.temp_arena.backing        = backing
@@ -1248,7 +1260,7 @@ xar_push_stream :: proc(h: ^_H2, id: i32) -> (s: ^Connection, err: runtime.Alloc
 	return
 }
 
-@(private="file")
+@(private)
 STREAM_HOLDS :: 4 * mem.Kilobyte
 
 @(private)
@@ -1571,7 +1583,7 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 		}
 	}
 
-	if c._proto == .H2_Stream {
+	if _is_stream(c) {
 		c.req.has_consumed_body = c._stream.body_eof
 	} else {
 		c.req.has_consumed_body = te_n == 0 && clen == 0
@@ -1900,8 +1912,8 @@ header_parse :: proc(line: string) -> (key, value: string, ok: bool) #no_bounds_
 // PERF: we could read the next request after "consume body" is done already, while response is still being sent
 
 _write_response_heading :: proc(ctx: ^Ctx, extra_cap := 0) -> (err: runtime.Allocator_Error) {
-	if _connection_of_context(ctx)._proto == .H2_Stream {
-		return _h2_heading(ctx)
+	if _is_stream(_connection_of_context(ctx)) {
+		return _stream_heading(ctx)
 	}
 	append_str :: #force_inline proc(buf: ^[dynamic]byte, s: string) -> runtime.Allocator_Error {
 		_, aerr := append(buf, s)
@@ -2165,7 +2177,7 @@ _check_send_done :: proc(c: ^Connection, skip_graceful := false) {
 		return
 	}
 
-	if c._proto == .H2_Stream {
+	if _is_stream(c) {
 		_connection_run_deferred(c)
 		_connection_destroy(c)
 		return

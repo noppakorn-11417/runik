@@ -6,13 +6,13 @@ shows: HPACK bomb (6 repeats) must be rejected without 200 body
 
 --- a/runik/http/h2.odin
 +++ b/runik/http/h2.odin
-@@ -891,9 +891,5 @@
+@@ -884,9 +884,5 @@
  	// A field that was sent once can be named again with one byte, so 12 KB unpack into 32 MB. Count before the copy.
- 	s._stream.head += int(name_len + value_len) + 32
+ 	s._stream.head += len(key) + len(val_raw) + 32
 -	if most := _td.s.opts.request_limits.max_size; most > 0 && s._stream.head > most {
 -		s.res.status = .Request_Header_Fields_Too_Large
--		return 0
+-		return true
 -	}
  	allocator := transaction_allocator(s)
- 	key := string(name[:name_len])
- 	val, err := strings.clone(string(value[:value_len]), allocator)
+ 	val, err := strings.clone(val_raw, allocator)
+ 	if err != nil {

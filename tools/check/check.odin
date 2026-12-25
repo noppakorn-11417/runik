@@ -411,6 +411,9 @@ test :: proc() -> Step {
 	tests = {ODIN, "test", "runik/https"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))
+	tests = {ODIN, "test", "runik/http/quic"}
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/quic_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/quic_test_asan"}))
 	tests = {ODIN, "test", "runik/paseto"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/paseto_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/paseto_test_asan"}))

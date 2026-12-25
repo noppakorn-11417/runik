@@ -575,7 +575,12 @@ h2_memory_limits_vu885548_and_cve2026_49975 :: proc(t: ^testing.T) {
 		net.close(s)
 	}
 	clear(&socks)
-	time.sleep(100 * time.Millisecond)
+	for _ in 0 ..< 20 {
+		if srv.server.threads[0].held < 256 * mem.Kilobyte {
+			break
+		}
+		time.sleep(50 * time.Millisecond)
+	}
 	held_after_vu := srv.server.threads[0].held
 	testing.expectf(t, held_after_vu < 256 * mem.Kilobyte, "VU#885548 memory did not drain after close: %d bytes", held_after_vu)
 
