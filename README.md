@@ -1,7 +1,7 @@
 <h1 align="center">Runik</h1>
 
 <p align="center">
-    <em>A small web framework for Odin. You agree on a contract, and the code is held to it.</em>
+    <em>A web framework for the Renaissance Developer.</em>
 </p>
 
 <p align="center">
