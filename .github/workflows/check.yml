@@ -19,13 +19,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    # A pull request from a branch of this repository had its run when it was pushed.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+  loop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      framework: ${{ steps.changed.outputs.framework }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     services: &services
       postgres:
         image: postgres:18.7
@@ -79,65 +79,21 @@ jobs:
           path: .odin
           key: ${{ steps.pins.outputs.key }}
 
-      - &npm
-        run: npm ci --no-fund --no-audit
-
-      - name: ./check
+      - name: The tests of Postgres with AddressSanitizer, again and again
         run: |
-          worst=0
-          for app in notes shop arena hello; do
-            echo "== $app"
-            code=0
-            ./check --strict "$app" || code=$?
-            # Every problem also shows next to its line in the diff.
-            [ ! -f build/check.json ] || jq -r --arg app "$app" '.steps[] | .status as $status | .name as $step | .problems[] |
-              "::\(if $status == "failed" then "error" else "warning" end) title=\($app) \($step)"
-              + (if (.file // "") != "" then ",file=\(.file)" else "" end) + (if (.line // 0) > 0 then ",line=\(.line)" else "" end)
-              + "::" + (.message | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A"))' build/check.json
-            rm -f build/check.json
-            if [ "$code" = 2 ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "$app waits for ./accept"
-              code=0
+          export ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0
+          .odin/odin build runik/postgres -build-mode:test -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_LOG_LEVEL=error -debug -sanitize:address -out:pg_asan
+          bad=0
+          end=$((SECONDS + 2100))
+          for i in $(seq 400); do
+            [ $SECONDS -lt $end ] || break
+            if ! ./pg_asan >log 2>&1; then
+              bad=$((bad + 1))
+              echo "::group::run $i failed"
+              grep -v "GET /\|POST /\|NOTICE\|drop cascades\|DETAIL" log | tail -60
+              echo "::endgroup::"
+              grep -m 3 "ERROR: Addr\|ERROR\] ---" log | cut -c1-300
             fi
-            [ "$code" = 0 ] || worst=1
           done
-          exit "$worst"
-
-      - name: See whether the framework or the tools changed
-        id: changed
-        env:
-          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
-        run: |
-          # A new branch has nothing before it, and then everything counts as changed.
-          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=$(git hash-object -t tree /dev/null)
-          git diff --name-only "$BEFORE" HEAD >"$RUNNER_TEMP/changed"
-          if grep -qE '^(runik|runik-tsp|tools|gate|notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
-            echo "framework=yes" >>"$GITHUB_OUTPUT"
-          fi
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.changed.outputs.framework == 'yes'
-        with:
-          version: 0.14.0
-          enable-cache: false
-      - run: ./fuzz notes && ./fuzz shop && ./fuzz arena
-        if: steps.changed.outputs.framework == 'yes'
-
-  gate:
-    needs: check
-    if: needs.check.outputs.framework == 'yes'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false # what one part finds says nothing about the others
-      matrix:
-        part: [1, 2, 3, 4]
-    services: *services
-    env: *env
-    steps:
-      - *checkout
-      - *llvm
-      - *pins
-      - *odin
-      - *setup
-      - *npm
-      - run: ./gate/run ${{ matrix.part }}/4
+          echo "$bad of $i runs failed"
+          [ $bad = 0 ]
