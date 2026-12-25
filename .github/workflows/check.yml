@@ -142,6 +142,8 @@ jobs:
           tools/fuzz/go.sh http 60
           tools/fuzz/build.sh json
           tools/fuzz/go.sh json 60
+          tools/fuzz/build.sh ws
+          tools/fuzz/go.sh ws 60
 
   gate:
     needs: check

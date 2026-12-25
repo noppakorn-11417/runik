@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh <json|http>: builds a libFuzzer + AddressSanitizer target into build/fuzz/ without modifying runik/.
+# build.sh <json|http|ws>: builds a libFuzzer + AddressSanitizer target into build/fuzz/ without modifying runik/.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 name=$1
@@ -25,6 +25,11 @@ case $(uname) in
 Darwin) more="-framework Security -framework CoreFoundation" ;;
 *) more="-lm -lpthread -ldl" ;;
 esac
+# The IR does not say for which processor Odin wrote it, and the oldest x86-64 cannot do all of it.
+case $(uname -m) in
+x86_64) cpu="-march=x86-64-v2" ;;
+*) cpu="" ;;
+esac
 # Odin already applied AddressSanitizer to the IR; compile with fuzzer coverage only, then link both runtimes.
-"$clang" -O1 -g -Wno-override-module -Wno-backend-plugin -fsanitize=fuzzer-no-link -c "$work/$name.ir"/*.ll -o "$work/$name.o"
+"$clang" $cpu -O1 -g -Wno-override-module -Wno-backend-plugin -fsanitize=fuzzer-no-link -c "$work/$name.ir"/*.ll -o "$work/$name.o"
 "$clang" -fsanitize=fuzzer,address "$work/$name.o" $more -o "$work/$name"
