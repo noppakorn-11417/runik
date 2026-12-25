@@ -1,6 +1,7 @@
 A turn starts from nothing, and its handler still gets what a step returned before.
 
 expect: test FAILED
+first: runik/sandbox_test
 shows: steps_run_again_with_their_turn
 
 --- a/runik/turn.odin

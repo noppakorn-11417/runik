@@ -2,6 +2,7 @@ A client that starts a TLS handshake and stops keeps its connection for as long 
 use up what the server has.
 
 expect: test FAILED
+first: runik/https
 shows: the stalled handshake ended after
 
 --- a/runik/https/https.odin

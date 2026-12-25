@@ -1,6 +1,7 @@
 What a handler wrote is saved, although a step after it failed.
 
 expect: test FAILED
+first: runik/sqlite
 shows: :steps()] after fails_late
 
 --- a/runik/turn.odin

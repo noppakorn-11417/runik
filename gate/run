@@ -1,7 +1,8 @@
 #!/bin/sh
 # Shows that ./check catches each kind of bad change, and at which step.
 # Every gate/*.patch is applied to a copy of the project. Its header names the steps that must
-# complain, no more and no fewer, and a text a reader of the output must see.
+# complain, no more and no fewer, and a text a reader of the output must see. When tests have to notice it that come
+# late, its header has `first:` with their package, and they run before the others. That saves minutes.
 #
 #   ./gate/run [gate/page.patch ...]     default all of them
 #   ./gate/run 2/4                       the second of four parts, as CI runs them next to each other
@@ -46,7 +47,7 @@ for change; do
 		continue
 	fi
 
-	"$copy/check" >"$work/out" 2>&1
+	RUNIK_TEST_FIRST=$(sed -n 's/^first: //p' "$change") "$copy/check" >"$work/out" 2>&1
 	want=$(sed -n 's/^expect: //p' "$change")
 	got=$(sed -nE 's/^([a-z]+) +(WAITS|FAILED).*/\1 \2/p' "$work/out" | paste -sd, - | sed 's/,/, /g')
 	shows=$(sed -n 's/^shows: //p' "$change")

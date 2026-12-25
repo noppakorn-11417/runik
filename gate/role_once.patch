@@ -1,6 +1,7 @@
 Postgres hears whose rights count only with the first question of a turn, so its steps and its handler all have the same.
 
 expect: test FAILED
+first: runik/postgres
 shows: :steps()]
 
 --- a/runik/postgres/line.odin

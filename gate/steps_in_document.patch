@@ -1,6 +1,7 @@
 The OpenAPI document has steps in it, which no client can call.
 
 expect: test FAILED
+first: emitter
 shows: the document has no step
 
 --- a/runik-tsp/src/openapi.js

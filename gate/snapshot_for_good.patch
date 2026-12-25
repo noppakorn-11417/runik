@@ -1,6 +1,7 @@
 One request with an old token gives its operation a snapshot from then on, which every later request pays for.
 
 expect: test FAILED
+first: runik/postgres
 shows: an_old_token_is_a_matter_of_its_turn()]
 
 --- a/runik/postgres/postgres.odin

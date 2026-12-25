@@ -2,6 +2,7 @@ A thread ends without having heard of the connections to Postgres that are made 
 goes wrong: otherwise a connection sometimes wakes an event loop that is gone, and the program ends.
 
 expect: test FAILED
+first: runik/postgres
 shows: a connection is still made for a thread that is gone
 
 --- a/runik/postgres/line.odin

@@ -1,6 +1,7 @@
 A step may end without asking what it asked before, and somebody else in the turn gets the answer.
 
 expect: test FAILED
+first: runik/sandbox_test
 shows: a_module_cannot_leave_its_step
 
 --- a/runik/turn.odin

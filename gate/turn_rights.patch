@@ -1,6 +1,7 @@
 In the sandbox everybody in a turn may do what one of them may, so a handler has the rights of its steps.
 
 expect: test FAILED
+first: runik/sandbox_test
 shows: a_module_cannot_leave_its_step
 
 --- a/runik/sandbox.odin

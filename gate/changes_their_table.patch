@@ -1,6 +1,7 @@
 The adapter adds a column to a table that no operation writes.
 
 expect: test FAILED
+first: runik/postgres
 shows: expected strings.contains(problem, "note") to be true
 
 --- a/runik/postgres/postgres.odin
