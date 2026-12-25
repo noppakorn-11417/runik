@@ -65,6 +65,21 @@ orders_remove :: proc(caps: ^Orders_Remove_Caps, input: Orders_Remove_Request) {
 	}
 }
 
+visits_begin :: proc(caps: ^Visits_Begin_Caps, input: Visits_Begin_Request) -> (visitor: Visitor, err: Visits_Begin_Error) {
+	customer := runik.read(&caps.customers, input.customer, Not_Found{"no such customer"}) or_return
+	return Visitor{customer = customer.id, since = caps.now}, nil
+}
+
+visits_read :: proc(caps: ^Visits_Read_Caps) -> Visitor {
+	return caps.caller
+}
+
+visits_renew :: proc(caps: ^Visits_Renew_Caps, input: Visits_Renew_Request) -> Visitor {
+	visitor := caps.caller
+	visitor.nick = input.nick
+	return visitor
+}
+
 everything_add_numbers :: proc(caps: ^Everything_Add_Numbers_Caps, input: Everything_Add_Numbers_Request) -> Sum {
 	return {f64(input.tiny) + f64(input.u_medium) + input.double / 2}
 }

@@ -358,7 +358,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json hello/*.odin hello/stories/* hello/web/* hello/data/* shop/*.odin shop/*/* arena/*.odin arena/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json hello/*.odin hello/stories/* hello/web/* hello/data/* shop/*.odin shop/*/* arena/*.odin arena/*/* teams/*.odin teams/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -408,6 +408,9 @@ test :: proc() -> Step {
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
+	// ./dev listens in its own way, and counts the requests that are on their way.
+	AS_DEV :: "-define:ODIN_TEST_NAMES=runik.many_clients_over_http,runik.every_stranger_hears_the_same,runik.a_body_waits_for_the_login,runik.keys_change_while_the_app_runs"
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-define:RUNIK_DEV=true", AS_DEV, "-out:build/runik_test_dev"}))
 	tests = {ODIN, "test", "runik/https"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))
@@ -478,16 +481,16 @@ test :: proc() -> Step {
 	return outcome
 }
 
-OTHERS := []string{"hello", "shop", "arena"}
+OTHERS := []string{"hello", "shop", "arena", "teams"}
 
 // These run on both databases, with the same handlers and the same stories. Only the line that picks the
 // database is another one, and the queries: runik/sqlite has them in its SQL.
-ON_BOTH := []string{"notes", "shop"}
+ON_BOTH := []string{"notes", "shop", "teams"}
 ON_SQLITE :: `set -e
 rm -rf "$1"
 mkdir -p "$1/queries"
 for file in "$0"/*.odin; do sed 's#"\.\./runik#"../../../runik#; s#/postgres"#/sqlite"#' "$file" >"$1/$(basename "$file")"; done
-cp "runik/sqlite/$0"/*.sql "$1/queries/"`
+[ ! -d "runik/sqlite/$0" ] || cp "runik/sqlite/$0"/*.sql "$1/queries/"`
 
 // ALL_OF_ODIN is an app whose handlers use everything the lint allows.
 ALL_OF_ODIN :: "tools/mistakes/all_of_odin"

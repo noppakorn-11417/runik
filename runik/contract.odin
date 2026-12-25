@@ -51,6 +51,19 @@ Wait :: struct {
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
+// token says what the token of a caller holds, and for how long one is good: "30d". A handler finds what was in it in
+// `caps.caller`, and sees no token: see token.odin.
+token :: proc(app: ^App, $Caller: typeid, life: string, loc := #caller_location) {
+	add_token(app, Caller, life, loc)
+}
+
+// Carrier is how a token travels.
+Carrier :: enum u8 {
+	None,
+	Bearer, // in the header Authorization, and as an answer it is a text
+}
+Carriers :: distinct bit_set[Carrier;u8]
+
 // table ties a row type to the name of its table.
 table :: proc(app: ^App, name: string, $Row: typeid, loc := #caller_location) {
 	add_table(app, name, Row, loc)
@@ -88,19 +101,28 @@ unique_or_fault :: proc(app: ^App, $Row: typeid, $field: string, loc := #caller_
 
 // route ties an operation to its handler. H is the type of the operation, so a handler that does not fit
 // its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
-// `page` is the file of the HTML that its answer goes into.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// `page` is the file of the HTML that its answer goes into. `takes` is where the token of the caller comes from: only an
+// operation whose caps have a `caller` needs one, and everybody may call the others. With `gives` the client gets what
+// the handler returns as a token.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	N :: intrinsics.type_proc_parameter_count(H)
 	M :: intrinsics.type_proc_return_count(H)
 	#assert(N == 1 || N == 2, "a handler takes its caps, and its input when there is any")
 	#assert(M <= 2, "a handler returns data, an error, both or nothing")
+	Caps :: intrinsics.type_elem_type(intrinsics.type_proc_parameter_type(H, 0))
 	r := Route {
 		pattern = pattern,
 		name    = name,
 		handler = rawptr(handler),
-		caps    = intrinsics.type_elem_type(intrinsics.type_proc_parameter_type(H, 0)),
+		caps    = Caps,
 		file    = page,
+		takes   = takes,
+		gives   = gives,
 		loc     = loc,
+	}
+	when intrinsics.type_has_field(Caps, "caller") {
+		r.caller = intrinsics.type_field_type(Caps, "caller")
+		r.caller_at = offset_of_by_string(Caps, "caller")
 	}
 	for type in taken {
 		append(&r.taken, type)
@@ -148,6 +170,10 @@ Route :: struct {
 	handler:  rawptr,
 	call:     proc(t: ^Turn, caps, input: rawptr),
 	caps:     typeid,
+	caller:   typeid, // what its caps have as `caller`: who is calling. nil when everybody may call
+	caller_at: uintptr, // where that is in the caps
+	takes:    Carriers, // where the token of the caller may be
+	gives:    Carrier, // how its answer goes out when that is a token
 	input:    typeid, // nil when the operation takes nothing
 	data:     typeid, // nil when it answers without a body
 	file:     string, // of the page that its answer goes into, "" when it answers with JSON

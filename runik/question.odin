@@ -34,6 +34,7 @@ Verb :: enum {
 	Log,
 	Seed,
 	Wait, // for Question.limit microseconds. The turn lets time pass, and no adapter hears of it
+	Caller,
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,
@@ -169,7 +170,7 @@ mix_table :: proc(fingerprint: ^u64, name: string, row_type: typeid) {
 @(private)
 mix_route :: proc(fingerprint: ^u64, r: ^Route) {
 	mix_text(fingerprint, r.pattern)
-	for type in ([]typeid{r.input, r.data}) {
+	for type in ([]typeid{r.input, r.data, r.caller}) {
 		mix(fingerprint, type != nil)
 		if type != nil {
 			mix_type(fingerprint, type_info_of(type))

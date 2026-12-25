@@ -1,7 +1,7 @@
 A token is opened without looking whether its tag is right, so anybody can change what is in one.
 
 expect: test FAILED
-shows: a_changed_token_does_not_open
+shows: every_stranger_hears_the_same()] of another app
 
 --- a/runik/paseto/paseto.odin
 +++ b/runik/paseto/paseto.odin

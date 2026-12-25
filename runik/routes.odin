@@ -116,11 +116,22 @@ add_route :: proc(app: ^App, route: Route) {
 	r.method = r.pattern[:space]
 	r.path = r.pattern[space + 1:]
 
+	switch {
+	case r.caller != nil && r.caller != app.token.type:
+		complain(app, r.loc, "%s: its caller is a %v, and that is not what the tokens of this app hold: say so with runik.token", r.pattern, r.caller)
+	case (r.caller != nil) != (r.takes != {}):
+		complain(app, r.loc, "%s: an operation that knows its caller says where the token comes from, and no other one does", r.pattern)
+	case r.gives != .None && (r.data == nil || r.data != app.token.type):
+		complain(app, r.loc, "%s: it gives out a token, so it has to return what one holds", r.pattern)
+	}
 	fields := runtime.type_info_base(type_info_of(r.caps)).variant.(^runtime.Type_Info_Struct)
 	for i in 0 ..< fields.field_count {
 		if fields.types[i].id == Time {
 			append(&r.grants, Grant{at = fields.offsets[i]})
 			continue
+		}
+		if r.caller != nil && fields.offsets[i] == r.caller_at && fields.names[i] == "caller" {
+			continue // it is another one for every turn
 		}
 		if fields.types[i].id == Wait {
 			append(&r.grants, Grant{at = fields.offsets[i], waits = true})

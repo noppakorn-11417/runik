@@ -1,0 +1,16 @@
+The tag of a token does not cover the name of the app. So a token of another app that has the same key opens here too.
+
+expect: test FAILED
+shows: every_stranger_hears_the_same
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -76,7 +76,7 @@
+ 	ok: bool
+ 	app.token = {
+ 		type = caller,
+-		kind = fmt.aprintf("%s.%s", named.pkg, named.name),
++		kind = fmt.aprintf("%s", named.name),
+ 	}
+ 	if app.token.life, ok = read_duration(life); !ok {
+ 		complain(app, loc, "%q is not how long a token lives, which looks like 30d, 12h, 15m or 90s", life)

@@ -1171,14 +1171,14 @@ https_next_to_http :: proc(t: ^testing.T) {
 
 // ask_on sends a request on a connection of its own to the server at this port of 127.0.0.1, and gives the
 // whole answer. The request is the first line without the version, and then the lines of the header.
-@(private = "file")
+@(private)
 ask_on :: proc(port: int, request: string) -> string {
 	line, _, more := strings.partition(request, "\r\n")
 	return exchange(port, fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n%s%s\r\n", line, more, "\r\n" if more != "" else ""))
 }
 
 // exchange sends these bytes on a connection of its own, and gives what comes until the server closes it.
-@(private = "file")
+@(private)
 exchange :: proc(port: int, bytes: string) -> string {
 	socket, err := net.dial_tcp(net.IP4_Loopback, port)
 	fmt.assertf(err == nil, "%v", err)
@@ -1187,7 +1187,7 @@ exchange :: proc(port: int, bytes: string) -> string {
 }
 
 // rest_of gives what comes on a connection until the server closes it, and closes it too.
-@(private = "file")
+@(private)
 rest_of :: proc(socket: net.TCP_Socket) -> string {
 	defer net.close(socket)
 	answer := make([dynamic]byte, context.temp_allocator)
@@ -1202,7 +1202,7 @@ rest_of :: proc(socket: net.TCP_Socket) -> string {
 	return string(answer[:])
 }
 
-@(private = "file")
+@(private)
 header :: proc(answer, name: string) -> string {
 	head, _, _ := strings.partition(answer, "\r\n\r\n")
 	at := strings.index(head, fmt.tprintf("\r\n%s: ", name))
