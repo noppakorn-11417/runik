@@ -77,7 +77,7 @@ test("an app with logins says who may call, so that nobody forgets a door", asyn
   const head = 'import "@typespec/http";\nimport "runik-tsp";\nusing Http;\nusing Runik;\n';
   const session = '@token("30d") model Session { user: int64; }\n@route("/a") @get op a(): void;';
   const forgotten = await generateText(`${head}@service namespace Forgotten;\n${session}`);
-  assert.deepEqual(forgotten.told, ["6: say who may call, so that nobody forgets it: @useAuth(Bearer<Session>) on the namespace, and @useAuth(NoAuth) on what is open to everybody"]);
+  assert.deepEqual(forgotten.told, ["6: say who may call, so that nobody forgets it: @useAuth(Cookie<Session>) or @useAuth(Bearer<Session>) on the namespace, and @useAuth(NoAuth) on what is open to everybody"]);
   const asked = await generateText(`${head}@service @useAuth(Bearer<Session>) namespace Asked;\n${session}`);
   assert.deepEqual(asked.told, []);
   assert.match(asked.odin, /runik\.token\(app, Session, "30d"\)/);
@@ -117,6 +117,52 @@ test("the document says who has to log in, what a stranger hears, and that a tok
   assert.equal(paths["/orders"].get.responses["401"], undefined);
   for (const { responses } of [put, post]) assert.deepEqual(responses["200"].content, { "text/plain": { schema: { type: "string" } } });
   assert.deepEqual(Object.keys(components.schemas).filter((name) => name.includes("Bearer")), [], "nothing is left of the model of TypeSpec");
+});
+
+test("a cookie goes out without a body, and a page of another site hears no", async () => {
+  const { odin, openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths, components } = JSON.parse(openApi);
+  const { get, post, put, delete: end } = paths["/browser"];
+  assert.deepEqual(components.securitySchemes.Cookie.name, "__Host-session");
+  assert.deepEqual([get.security, end.security, post.security], [[{ Cookie: [] }, { Bearer: [] }], [{ Cookie: [] }], undefined]);
+  for (const { responses } of [post, put, end]) {
+    assert.equal(responses["200"], undefined, "not the model that TypeSpec has for a cookie");
+    assert.equal(responses["204"].content, undefined);
+    assert.equal(responses["204"].headers["Set-Cookie"].required, true);
+  }
+  assert.deepEqual(Object.keys(components.schemas).filter((name) => name.includes("Cookie")), [], "nothing is left of that model");
+  // In an app with cookies this holds for all that may change something, also when it needs no login.
+  const crossSite = { $ref: "#/components/schemas/CrossSite" };
+  for (const { responses } of [post, put, end, paths["/orders"].post, paths["/visit"].put]) {
+    assert.deepEqual(responses["403"].content["application/json"].schema, crossSite);
+  }
+  assert.equal(get.responses["403"], undefined);
+  // A browser is sent to the page for the login, and a program with a header hears a 401.
+  assert.equal(get.responses["303"].headers.Location.required, true);
+  assert.ok(get.responses["401"]);
+  assert.match(odin, /takes = \{\.Cookie, \.Bearer\}, login = "\/login\.html"\)/);
+  assert.match(odin, /takes = \{\.Cookie\}, login = "\/login\.html", gives = \.No_Cookie\)/);
+
+  const without = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @useAuth(Bearer<Session>) namespace Headers;
+    @token("30d") model Session { user: int64; }
+    @route("/a") @post op a(): void;`);
+  assert.deepEqual(Object.keys(JSON.parse(without.openApi).paths["/a"].post.responses), ["204", "401"], "no browser brings a header by itself");
+});
+
+test("only a cookie that goes out can make a login fresh for ever", async () => {
+  const { told, odin } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @useAuth(Cookie<Session>) namespace Cookies;
+    @token("30d") model Session { user: int64; }
+    model LoggedOut is Failure<401, "logged_out">;
+    @step @every("5m") op whoNow(user: int64): Session | LoggedOut;
+    @route("/a") @put op renews(): Cookie<Session>;
+    @route("/b") @delete op ends(): NoCookie<Session>;`);
+  assert.deepEqual(told, []);
+  assert.match(odin, /"PUT \/a", .*gives = \.Cookie, before = \{"whoNow"\}\)/);
+  assert.match(odin, /"DELETE \/b", .*gives = \.No_Cookie\)/);
 });
 
 test("the document has no step, and nothing that only a step has", async () => {
@@ -190,8 +236,8 @@ test("every operation with an input documents the 400 that the framework answers
   const { paths, components } = JSON.parse(openApi);
   const invalid = { $ref: "#/components/schemas/Invalid" };
   const statuses = (path, verb) => Object.keys(paths[path][verb].responses).toSorted();
-  assert.deepEqual(statuses("/orders", "post"), ["200", "400"]);
-  assert.deepEqual(statuses("/orders/{id}/pay", "post"), ["204", "400", "404", "409"]);
+  assert.deepEqual(statuses("/orders", "post"), ["200", "400", "403"]);
+  assert.deepEqual(statuses("/orders/{id}/pay", "post"), ["204", "400", "403", "404", "409"]);
   assert.deepEqual(statuses("/ping", "get"), ["200"], "nothing to get wrong");
   assert.deepEqual(paths["/orders"].post.responses["400"].content["application/json"].schema, invalid);
   assert.deepEqual(components.schemas.Invalid.properties.error.enum, ["invalid"]);

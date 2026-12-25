@@ -243,6 +243,30 @@ interface Visits {
   renew(nick?: string): Bearer<Visitor>;
 }
 
+/** The same visitor in a browser, which keeps the token and brings it along by itself. */
+@route("/browser")
+@useAuth(Cookie<Visitor, "/login.html">)
+interface Browsers {
+  @useAuth(NoAuth)
+  @post
+  @reads(Customer)
+  @hashes
+  begin(customer: Customer.id, password: string): Cookie<Visitor> | NotFound | WrongPassword;
+
+  /** Who has no login is sent to the page for it. A program can come with a header. */
+  @useAuth(Cookie<Visitor, "/login.html"> | Bearer<Visitor>)
+  @get
+  @page("pages/visitor.html")
+  show(): Visitor;
+
+  /** Longer by another half a day. */
+  @put
+  renew(): Cookie<Visitor>;
+
+  @delete
+  end(): NoCookie<Visitor>;
+}
+
 @route("/customers/{customer}/orders/{id}")
 @before(inGoodStanding)
 @after(keepLook)

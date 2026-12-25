@@ -1,0 +1,16 @@
+Whoever comes back now and then never has to log in again, because a cookie that is made new also ends later.
+
+expect: test FAILED
+shows: an_old_cookie_is_made_new()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -53,7 +53,7 @@
+ 	token, has_one := t.out.cookie.?
+ 	life := app.token.life
+ 	if !has_one && t.renewed != nil && t.by == .Cookie {
+-		claims, _ := write_claims(&app.token, {t.renewed, t.now, t.ends}) // conclude has looked whether that fits
++		claims, _ := write_claims(&app.token, {t.renewed, t.now, t.now + life})
+ 		token, life, has_one = seal_token(app, claims), t.ends - t.now, true
+ 	}
+ 	if has_one {

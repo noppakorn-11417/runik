@@ -26,6 +26,14 @@ const around = (word, steps) => steps.length === 0 ? "" : `${word} it: ${steps.m
   return failures.length === 0 ? step : `${step}, which can answer ${failures.join(" and ")}`;
 }).join("; ")}.`;
 
+// The ways that a token travels, as Runik calls them.
+const CARRIERS = { Bearer: ".Bearer", Cookie: ".Cookie", NoCookie: ".No_Cookie" };
+const GIVES = {
+  Bearer: (data) => `The client gets a token with the ${data} in it.`,
+  Cookie: (data) => `The client gets a cookie with the ${data} in it.`,
+  NoCookie: () => "The cookie of the client goes away.",
+};
+
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
@@ -60,7 +68,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         : `// It says who is calling, when their token is older than ${every}. Its input is from that token.`] : []),
       ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
-      ...(gives !== undefined ? [`// The client gets a token with the ${data} in it.`] : []),
+      ...(gives !== undefined ? [`// ${GIVES[gives](data)}`] : []),
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "runik.Time" },
@@ -100,13 +108,14 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(every !== undefined ? [`every = "${every}"`] : []),
       ].join(", ")})`),
-    ...operations.map(({ pattern, name, handler, taken, page, takes, gives, before, after, limit }) =>
+    ...operations.map(({ pattern, name, handler, taken, page, takes, login, gives, before, after, limit }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(page !== undefined ? [`page = "${page}"`] : []),
-        ...(takes.length > 0 ? [`takes = {${takes.map((carrier) => `.${carrier}`).join(", ")}}`] : []),
-        ...(gives !== undefined ? [`gives = .${gives}`] : []),
+        ...(takes.length > 0 ? [`takes = {${takes.map((carrier) => CARRIERS[carrier]).join(", ")}}`] : []),
+        ...(login !== undefined ? [`login = "${login}"`] : []),
+        ...(gives !== undefined ? [`gives = ${CARRIERS[gives]}`] : []),
         ...(before.length > 0 ? [`before = {${before.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
         ...(after.length > 0 ? [`after = {${after.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
         ...(limit !== undefined ? [`at_most = {${limit.times}, "${limit.window}", "${limit.field}"}`] : []),

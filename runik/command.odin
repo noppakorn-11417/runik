@@ -32,6 +32,13 @@ USAGE :: `usage:
     --token-keys <file> the keys of the tokens, for an app that has logins: one in each line, as the
                         command key prints it. The first one seals, and all of them open. When the file
                         changes, the next requests get the new keys, without a restart
+    --plain-cookie      to try an app on this machine that keeps its logins in a cookie: a browser takes the
+                        usual one only over HTTPS. Not together with --address
+    --origin <site>     pages of this other site may call the app as well, such as https://www.example.com.
+                        It can be there more than once. The site of the app itself belongs here only when a
+                        proxy in front of it changes the Host
+    --header <line>     put this header into the answer with every page and every file of web, such as
+                        "Content-Security-Policy: default-src 'self'". It can be there more than once
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
     --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers
     --certificate <file> the certificate of --https with its chain, and
@@ -92,6 +99,14 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 			o.compress = true
 		case rest[i] == "--no-database":
 			o.no_database = true
+		case rest[i] == "--plain-cookie":
+			o.plain_cookie = true
+		case rest[i] == "--origin" && i + 1 < len(rest):
+			append(&o.origins, rest[i + 1])
+			i += 1
+		case rest[i] == "--header" && i + 1 < len(rest):
+			append(&o.headers, rest[i + 1])
+			i += 1
 		case rest[i] == "--record" && i + 1 < len(rest):
 			o.record = rest[i + 1]
 			i += 1
@@ -179,10 +194,13 @@ Options :: struct {
 	certificate: string,
 	key:         string,
 	token_keys:  string,
+	origins:     [dynamic]string,
+	headers:     [dynamic]string,
 	native:      bool,
 	quiet:       bool,
 	compress:    bool,
 	no_database: bool,
+	plain_cookie: bool,
 }
 
 // token_command makes a new key, or the token of somebody. It needs the contract and no database.
@@ -275,8 +293,24 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 	case o.record != "" && o.address != "":
 		// A record holds everything that clients send.
 		return "--record stays on 127.0.0.1, because it writes down what clients send: leave out --address"
+	case o.plain_cookie && o.address != "":
+		return "--plain-cookie stays on 127.0.0.1, because whoever is on the way can take such a cookie: leave out --address, or answer over HTTPS without --plain-cookie"
 	case o.record != "" && o.no_database:
 		return "--record starts from rows, which --no-database does without: leave out one of them"
+	}
+	headers := make([dynamic][2]string)
+	defer delete(headers)
+	for line in o.headers {
+		header: [2]string
+		if header, problem = read_header(line); problem != "" {
+			return fmt.aprintf("--header %q: %s", line, problem)
+		}
+		append(&headers, header)
+	}
+	for origin in o.origins {
+		if not_an_origin(origin) {
+			return fmt.aprintf("--origin %q is not what a browser says: it looks like https://www.example.com, in small letters, with a port only when that is not the usual one, and with nothing behind it", origin)
+		}
 	}
 	module := module_inside()
 	if module == nil && !o.native {
@@ -303,7 +337,10 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 	if problem = keys_missing(&app, o.token_keys); problem != "" {
 		return
 	}
-	app.quiet = o.quiet
+	if o.plain_cookie && app.token.type == nil {
+		return "this app has no logins, so it gives out no cookie: leave out --plain-cookie"
+	}
+	app.quiet, app.plain_cookie, app.origins, app.headers = o.quiet, o.plain_cookie, o.origins[:], headers[:]
 	return serve(&app, address, port, proc(server: ^http.Server) {
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 			return http.shutdown_async((^http.Server)(server))

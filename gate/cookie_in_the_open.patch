@@ -1,0 +1,16 @@
+The cookie of a login has no Secure, so a browser sends it over plain HTTP too, and whoever is on the way can take it.
+
+expect: test FAILED
+shows: a_browser_gets_a_cookie_and_loses_it()]
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -29,7 +29,7 @@
+ 		path         = "/",
+ 		max_age_secs = int(life / SECOND) if token != "" else 0,
+ 		same_site    = .Lax,
+-		secure       = !app.plain_cookie,
++		secure       = false,
+ 		http_only    = true,
+ 	})
+ 	http.set_header(ctx, .Cache_Control, "no-store")

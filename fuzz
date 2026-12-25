@@ -64,6 +64,13 @@ token=
 if (umask 077 && ./app key >keys 2>/dev/null); then
 	token=$(./app token --token-keys keys "$(cut -f 2 record.tsv | grep -m 1 '^{')")
 fi
+# By the names that the document has for the ways of a token, so that a request without one really has none.
+if grep -q '"scheme": "Bearer"' openapi.json; then
+	printf '\n[auth.openapi.Bearer]\nbearer = "%s"\n' "$token" >>schemathesis.toml
+fi
+if grep -q '"in": "cookie"' openapi.json; then
+	printf '\n[auth.openapi.Cookie]\napi_key = "%s"\n' "$token" >>schemathesis.toml
+fi
 ./app serve 0 --record record.tsv ${token:+--token-keys keys} >server.log 2>&1 & # any port that is free, and it says which
 server=$!
 until url=$(grep -m 1 -o 'http://127\.0\.0\.1:[0-9]*' server.log); do
@@ -72,7 +79,7 @@ until url=$(grep -m 1 -o 'http://127\.0\.0\.1:[0-9]*' server.log); do
 done
 
 result=0
-uvx schemathesis@4.36.5 run openapi.json --url "$url" --max-examples "$examples" --no-color ${token:+--header "Authorization: Bearer $token"} || result=1
+uvx schemathesis@4.36.5 run openapi.json --url "$url" --max-examples "$examples" --no-color || result=1
 kill -TERM "$server" # a shell without job control has its children ignore INT
 wait "$server" || { result=1; cat server.log; }
 server=

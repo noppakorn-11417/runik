@@ -6,12 +6,12 @@ shows: an app with logins says who may call
 
 --- a/runik-tsp/src/read.js
 +++ b/runik-tsp/src/read.js
-@@ -422,7 +422,7 @@
+@@ -459,7 +459,7 @@
        if (TAKEN_CLAIMS.includes(property.name)) contradict(property, `PASETO keeps the names ${TAKEN_CLAIMS.join(", ")} for itself: choose another one for ${property.name}`);
      }
      if (tableNames.has(first) || dataNames.has(first)) contradict(first, "a token is no row of a table: give it a model of its own, with the id of the row in it");
 -    if (getAuthentication(program, namespace) === undefined) {
 +    if (getAuthentication(program, namespace) === null) {
-       contradict(first, `say who may call, so that nobody forgets it: @useAuth(Bearer<${first.name}>) on the namespace, and @useAuth(NoAuth) on what is open to everybody`);
+       contradict(first, `say who may call, so that nobody forgets it: @useAuth(Cookie<${first.name}>) or @useAuth(Bearer<${first.name}>) on the namespace, and @useAuth(NoAuth) on what is open to everybody`);
      }
      contract.token = { model: models.get(first), life };

@@ -7,7 +7,7 @@ using Runik;
 /** Notes that belong to a team. Only its members read and write them. */
 @service(#{ title: "Teams" })
 @database("postgres")
-@useAuth(Bearer<Session>)
+@useAuth(Cookie<Session, "/login.html">)
 namespace Teams;
 
 /** Nobody has this address, or it has another password. The answer does not say which. */
@@ -90,19 +90,19 @@ op audit(@answer note: Note): void;
 
 @route("/session")
 interface Sessions {
-  /** Logs somebody in, and answers with their token. */
+  /** Logs somebody in. The answer brings their cookie. */
   @useAuth(NoAuth)
   @atMost(10, "1m", "email")
   @hashes
   @post
   @reads(User)
   @creates(Login)
-  start(email: string, password: string): Bearer<Session> | WrongPassword;
+  start(email: string, password: string): Cookie<Session> | WrongPassword;
 
   /** Logs the caller out. */
   @delete
   @deletes(Login)
-  end(): void;
+  end(): NoCookie<Session>;
 }
 
 @route("/teams/{team}/notes")

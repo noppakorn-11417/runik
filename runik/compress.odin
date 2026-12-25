@@ -181,7 +181,7 @@ compress :: proc(ctx: ^http.Ctx, body: []byte) -> []byte {
 	if type, _ := http.response_content_type(ctx); !strings.has_prefix(type, "text/") && !strings.has_prefix(type, "application/json") {
 		return body
 	}
-	http.set_header(ctx, .Vary, "Accept-Encoding")
+	http.headers_add(&ctx.res.headers, .Vary, "Accept-Encoding")
 	coding := pick(weights^, {.gzip, .br})
 	if coding == .identity {
 		return body

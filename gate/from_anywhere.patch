@@ -1,0 +1,18 @@
+A page of another site makes the browser of somebody log out, or do what else they may.
+
+expect: test FAILED
+shows: a_page_of_another_site_changes_nothing()]
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -441,9 +441,7 @@
+ 		route = route,
+ 	}
+ 	stranger: Stranger
+-	if app.has_cookies && method != "GET" && !is_friend && is_from_elsewhere(ctx) {
+-		stranger = .Elsewhere
+-	} else if route.caller != nil {
++	if route.caller != nil {
+ 		token: string
+ 		claims: Claims
+ 		token, admitted.by = token_in(app, route, ctx)

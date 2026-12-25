@@ -320,7 +320,7 @@ stop_watching_keys :: proc(f: ^Key_File) {
 // ---- a request
 
 // Stranger is why nobody knows who sends a request. The client hears the same for each of them, so that nobody learns
-// what is wrong with a token. Only the log says it.
+// what is wrong with a token. Only the log says it. The last one is a page of another site, which gets a 403.
 @(private)
 Stranger :: enum {
 	None,
@@ -330,6 +330,7 @@ Stranger :: enum {
 	Changed,
 	Over,
 	Old_Model,
+	Elsewhere,
 }
 
 @(private = "file")
@@ -341,6 +342,7 @@ WHY := [Stranger]string {
 	.Changed     = "the token was changed, or belongs to another app",
 	.Over        = "the token is over",
 	.Old_Model   = "the token does not hold what the contract says now",
+	.Elsewhere   = "a page of another site made a browser send it, and no --origin names that site",
 }
 
 // seal_token makes the token that has this in it.
@@ -408,14 +410,19 @@ open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, is_o
 
 // token_in finds the token of a request, where the contract says that it comes.
 @(private = "file")
-token_in :: proc(r: ^Route, ctx: ^http.Ctx) -> string {
+token_in :: proc(app: ^App, r: ^Route, ctx: ^http.Ctx) -> (token: string, by: Carrier) {
 	if .Bearer in r.takes {
-		scheme, _, token := strings.partition(http.headers_get(ctx.req.headers, .Authorization), " ")
+		scheme, _, rest := strings.partition(http.headers_get(ctx.req.headers, .Authorization), " ")
 		if strings.equal_fold(scheme, "Bearer") {
-			return strings.trim_space(token)
+			return strings.trim_space(rest), .Bearer
 		}
 	}
-	return ""
+	if .Cookie in r.takes {
+		if value, is_there := http.get_cookie(ctx, cookie_name(app)); is_there {
+			return value, .Cookie
+		}
+	}
+	return "", .None
 }
 
 // Admitted is what admit knows of a request, for when its body is there.
@@ -424,40 +431,58 @@ Admitted :: struct {
 	route:  ^Route,
 	caller: rawptr, // nil when everybody may call
 	is_old: bool, // what the token says of them has to be looked up again
+	by:     Carrier,
+	ends:   Time,
 }
 
 // admit looks at a request before its body is read, so that nobody can make the app take one without a login. Only an
-// app that has tokens puts it in front.
+// app that has tokens, or that pages of other sites may call, puts it in front.
 @(private)
 admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	context.allocator = context.temp_allocator
 	app := (^Front)(data).app
+	since, now := tick_now(), time_now()
+	is_friend := is_welcome(app, ctx)
 	method := method_of(ctx)
 	path, _, _ := strings.partition(ctx.req.line.target, "?")
-	route, _ := match(app.routes[:], method, path)
+	route, allow := match(app.routes[:], method, path)
 	if route == nil {
-		http.handle(next, ctx) // a file, or 404 or 405
+		if !is_friend || !answer_ahead(app, ctx, allow, now, since) {
+			http.handle(next, ctx) // a file, or 404 or 405
+		}
 		return
 	}
 	admitted := Admitted {
 		route = route,
 	}
-	if route.caller != nil {
-		since, now := tick_now(), time_now()
-		claims, is_old, stranger := open_token(app, token_in(route, ctx), now)
-		if stranger != .None {
-			id := next_request()
-			say_stranger(stranger, route, now, id)
-			if !app.quiet {
-				request_line(now, id, method, route, 401, since, 0)
-			}
-			if .Bearer in route.takes {
-				http.set_header(ctx, .WWW_Authenticate, "Bearer")
-			}
-			respond(ctx, unauthenticated(), id)
-			return
+	stranger: Stranger
+	if app.has_cookies && method != "GET" && !is_friend && is_from_elsewhere(ctx) {
+		stranger = .Elsewhere
+	} else if route.caller != nil {
+		token: string
+		claims: Claims
+		token, admitted.by = token_in(app, route, ctx)
+		claims, admitted.is_old, stranger = open_token(app, token, now)
+		admitted.caller, admitted.ends = claims.caller, claims.ends
+	}
+	if stranger != .None {
+		out: Outcome
+		if stranger == .Elsewhere {
+			out = refuse(403, "cross_site", "a page of another site cannot do this")
+		} else if is_sent_to_login(ctx, route, admitted.by) {
+			out = {status = 303}
+		} else {
+			out = unauthenticated()
 		}
-		admitted.caller, admitted.is_old = claims.caller, is_old
+		id := next_request()
+		say_stranger(stranger, route, out.status, now, id)
+		if !app.quiet {
+			request_line(now, id, method, route, out.status, since, 0)
+		}
+		respond(ctx, out, id)
+		return
+	}
+	if route.caller != nil {
 		http.set_header(ctx, .Cache_Control, "private, no-cache")
 	}
 	http.context_add(ctx, admitted)
@@ -469,18 +494,10 @@ unauthenticated :: proc() -> Outcome {
 	return refuse(401, "unauthenticated", "log in first")
 }
 
-// ask_to_log_in is for the answer of a turn that ended when its caller was looked up: it is a 401 like that of admit.
-@(private)
-ask_to_log_in :: proc(ctx: ^http.Ctx, t: ^Turn) {
-	if t.failure != nil && t.order[t.place].keeps == AS_CALLER && .Bearer in t.route.takes {
-		http.set_header(ctx, .WWW_Authenticate, "Bearer")
-	}
-}
-
-// say_stranger writes why a request got a 401, and that once in ten seconds for each reason: whoever sends a lot of
+// say_stranger writes why a request was turned away, and that once in ten seconds for each reason: whoever sends a lot of
 // false tokens must not fill the log.
 @(private = "file")
-say_stranger :: proc(stranger: Stranger, r: ^Route, now: Time, id: u64) {
+say_stranger :: proc(stranger: Stranger, r: ^Route, status: int, now: Time, id: u64) {
 	@(static) said: [Stranger]struct {
 		at:   i64, // on the clock of tick_now, 0 before the first time
 		more: int, // requests since then
@@ -493,7 +510,7 @@ say_stranger :: proc(stranger: Stranger, r: ^Route, now: Time, id: u64) {
 			more := sync.atomic_exchange(&s.more, 0)
 			text, _ := time_text(now)
 			b := strings.builder_make()
-			fmt.sbprintf(&b, "%s %s %s 401 warn runik: %s", text, request_id(id), r.pattern, WHY[stranger])
+			fmt.sbprintf(&b, "%s %s %s %d warn runik: %s", text, request_id(id), r.pattern, status, WHY[stranger])
 			if more > 0 {
 				fmt.sbprintf(&b, " (and %d more requests since it said so last)", more)
 			}
@@ -505,24 +522,46 @@ say_stranger :: proc(stranger: Stranger, r: ^Route, now: Time, id: u64) {
 	sync.atomic_add_explicit(&s.more, 1, .Relaxed)
 }
 
+@(private)
+gives_token :: proc(r: ^Route) -> bool {
+	return r.gives == .Bearer || r.gives == .Cookie
+}
+
+// claims_of writes what goes into a token of somebody that is made now. One that does not get into a token fails the
+// turn.
+@(private)
+claims_of :: proc(t: ^Turn, caller: rawptr) -> (claims: string, fits: bool) {
+	token := &t.app.token
+	written: bool
+	if claims, written = write_claims(token, {caller, t.now, t.now + token.life}); !written {
+		fail(t, "the response holds " + UNWRITABLE)
+		return
+	}
+	if size := token_size(len(claims)); size > paseto.LONGEST {
+		fail(t, fmt.aprintf("its token gets %d characters long, and %d is the most: put less into %s", size, paseto.LONGEST, type_text(type_info_of(token.type))))
+		return
+	}
+	return claims, true
+}
+
 // give_token is how an operation answers whose answer is a token. A store to try things in answers with what is in it:
 // a story and a record show who somebody is now, and never a token.
 @(private)
 give_token :: proc(t: ^Turn, caller: rawptr) {
 	app := t.app
-	claims, ok := write_claims(&app.token, {caller, t.now, t.now + app.token.life})
-	if !ok {
-		fail(t, "the response holds " + UNWRITABLE)
-		return
-	}
-	if size := token_size(len(claims)); size > paseto.LONGEST {
-		fail(t, fmt.aprintf("its token gets %d characters long, and %d is the most: put less into %s", size, paseto.LONGEST, type_text(type_info_of(app.token.type))))
+	claims := claims_of(t, caller) or_else ""
+	if claims == "" {
 		return
 	}
 	if app.tries || app.keys == nil {
 		t.out.response, _ = to_json({caller, app.token.type})
 	}
-	if app.keys != nil {
+	if t.route.gives == .Cookie {
+		t.out.status = 204 // what a story has as the answer is in the cookie
+		if app.keys != nil {
+			t.out.cookie = seal_token(app, claims)
+		}
+	} else if app.keys != nil {
 		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), "text/plain; charset=utf-8", true
 	}
 }

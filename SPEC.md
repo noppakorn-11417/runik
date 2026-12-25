@@ -32,7 +32,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 ## The order of things
 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
-2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401.
+2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401. In an app with cookies, a request that a page of another site has sent gets 403 before that, unless it is a `GET`.
 3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
 4. **How often** somebody may ask is counted now, for an operation with `@atMost`, see [Passwords](#passwords). One too many gets 429.
 5. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
@@ -46,15 +46,15 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 ## Logins
 
-What an app knows of whoever calls is a model of the contract with `@token("30d")`, such as `Session`. It travels sealed, in a token. `@useAuth(Bearer<Session>)` says that a call needs one, for the whole namespace, for an interface or for one operation. A handler finds the `Session` in `caps.caller`, and never sees a token or a key.
+What an app knows of whoever calls is a model of the contract with `@token("30d")`, such as `Session`. It travels sealed, in a token. `@useAuth(Cookie<Session>)` says that a call needs one, in [a cookie](#the-cookie) that a browser keeps, and `@useAuth(Bearer<Session>)` that it needs one in a header, which is for programs. That stands on the whole namespace, on an interface or on one operation. `Cookie<Session> | Bearer<Session>` takes both, and looks at the header first. A handler finds the `Session` in `caps.caller`, and never sees a token or a key.
 
 - **Nobody forgets a door.** When an app has a `@token`, its namespace has to say who may call, or `./generate` refuses the contract. An operation that is open to everybody says so with `@useAuth(NoAuth)`. The files of `web/` go to everybody.
-- **A token** is a [PASETO](https://github.com/paseto-standard/paseto-spec) of the kind `v4.local`: sealed with a key of the app, which is the only one that can read or make it. Next to the fields of the `Session` it holds when it was made and when it ends. It comes in the header `Authorization: Bearer <token>`, and has at most 4,000 characters.
+- **A token** is a [PASETO](https://github.com/paseto-standard/paseto-spec) of the kind `v4.local`: sealed with a key of the app, which is the only one that can read or make it. Next to the fields of the `Session` it holds when it was made and when it ends. It comes in the cookie or in the header `Authorization: Bearer <token>`, and has at most 4,000 characters.
 - **It is opened outside the sandbox, before the body is read.** So nobody can have the app take 10 MB without a login. The connection of a client that is still sending is closed after the answer.
 - **One answer for every reason.** Without a token, or with one that was changed, is over, or belongs to another app or another key, the answer is 401 with `{"error":"unauthenticated","message":"log in first"}`, the same to the byte. So nobody learns what is wrong with a token. The log says it, once in ten seconds for each reason.
 - **A token of another app does not open,** also when it was sealed with the same key: the name of the app and of the model, such as `teams.Session`, is a part of what the seal covers.
-- **To give one out,** an operation answers with `Bearer<Session>`. Its handler returns a `Session`, and the client gets the token as a text. It is good for as long as `@token` says, counted from then.
-- **Who keeps an answer.** One that belongs to a caller has `Cache-Control: private, no-cache`. One that is a token has `no-store`, and is never compressed.
+- **To give one out,** an operation answers with `Cookie<Session>` or `Bearer<Session>`. Its handler returns a `Session`. The client gets a 204 with the cookie, or the token as a text. It is good for as long as `@token` says, counted from then. An answer of `NoCookie<Session>` takes the cookie away, and its handler returns nothing.
+- **Who keeps an answer.** One that belongs to a caller has `Cache-Control: private, no-cache`. One that brings a token or a cookie has `no-store`, and is never compressed.
 - **A token works until it is over,** also when the row of its login is gone, unless a step [looks it up again](#a-login-that-is-looked-up-again). To end all of them at once, change the key.
 
 `serve --token-keys <file>` reads the keys, one from each line, as `build/teams_release key` prints them: `k4.local.` and 43 characters. The first one seals, and all of them open. Empty lines and lines that start with `#` are for the reader. The file is looked at once a second, and the next requests get what is new in it. One that is gone or cannot be read changes nothing, and the log says why. So removing the file ends no login: another key in it does. An app with logins does not serve without a key. `./serve` and `./dev` make one in `data/<app>.keys`, which only its owner can read.
@@ -67,12 +67,30 @@ What an app knows of whoever calls is a model of the contract with `@token("30d"
 
 A step with `@every("5m")`, such as `sessionOf(login: Login.id): Session | LoggedOut` in `teams/`, says who is calling by now. It runs before everything else when the token of the caller is older than that, as a part of the same turn. Its parameters are fields of the token, and what it returns is the caller from then on. When it fails, the request ends with that failure, which is always a 401. No operation has to name it, and `openapi.json` says it for all that need a login. The step may only read.
 
-- **A fresh token costs no question.** So what an app knows of its callers can be five minutes old: who has logged out gets in for that long, and who is no admin any more still is one. A client keeps the token that it has, so later the step runs on each of its requests, until an operation gives it a new one.
+- **A fresh token costs no question.** So what an app knows of its callers can be five minutes old: who has logged out gets in for that long, and who is no admin any more still is one. A browser gets a new cookie when the step has run. A program keeps the token that it has, so later the step runs on each of its requests, until an operation gives it a new one.
 - **An operation that has to be sure,** such as one for a new password, names the step in `@before(sessionOf)`. Then it runs every time. For all operations that is `@every("0s")`.
 - **An operation that gives a token to somebody who has one** gets the step in any case. Otherwise a token could be made fresh again and again, and outlive the logout.
 - **A token of another version of the app,** whose fields are not those of the model any more, counts as old, and the step says what goes into the new ones. When it lacks what the step asks for, or when there is no such step, it is as good as none. A token from more than a minute ahead of now counts as old too.
 - **In a story a caller counts as fresh.** The step can be asked by itself there, as in `step sessionOf`. When it ended a request, the record has that line too, so a record plays again without its tokens.
 - **What does not go together** is refused by `./generate`: a second step like this, one that gives something else than the token holds, one that asks for what is not in there, and an operation that waits and needs a login, because a wait comes before the first question to the database.
+
+### The cookie
+
+```
+Set-Cookie: __Host-session=<token>; Max-Age=2592000; Path=/; SameSite=Lax; Secure; HttpOnly
+```
+
+- **What the words do.** Because of `__Host-` a browser takes it only over HTTPS and only from this host, and not from a neighbour below the same domain. `HttpOnly` hides it from the scripts of a page. `SameSite=Lax` keeps it out of most requests that a page of another site makes.
+- **It needs HTTPS:** `--https`, or a proxy in front of the app. To try an app on one's own machine there is `--plain-cookie`. The cookie is called `session` then and has no `Secure`, because not every browser takes one with it over plain HTTP. `./serve` and `./dev` use that. It does not go together with `--address`. Without it no cookie goes out without `Secure`, whatever `Host` a request has.
+- **It is made new** when the step with `@every` has looked the login up: with the time of now, and with the end that the old one had. That is so too when the handler fails after that. When the step finds that the login is gone, the cookie goes away. What the handler gives counts more than what the step does.
+- **The page for the login.** With `Cookie<Session, "/login.html">` a browser that asks for a page (`@page`) and has no login, or one that is over, is sent there with a 303. Everything else is still a 401, and the script that sent it decides what comes next, as `teams/web/notes.js` does. The app does not open when there is no file of `web/` and no `GET` at that address, or when that `GET` needs a login itself: a browser would go round and round.
+- **A page of another site changes nothing.** In an app with cookies everything but a `GET` has to come from a page of the app, also where nobody needs a login. Otherwise the answer is 403 with `cross_site`, before the body is read. A `GET` changes nothing anyway. The app looks at `Sec-Fetch-Site`, which has to be `same-origin` or `none`. Browsers from before 2023 do not send that, and then `Origin` has to be the `Host` that was asked. So a proxy has to pass on the `Host`, or `--origin` has to name the site of the app itself. A request with neither of the two comes from no browser, and may pass.
+
+### Other sites
+
+`serve --origin https://www.example.com` names another site whose pages may call the app, with or without logins. The option can be there more than once. Such a page passes the check above, and its browser shows it the answers, because they have the headers of CORS. The `OPTIONS` that a browser sends by itself before some of these requests gets a 204, and from anywhere else a 405 as before. A site is written as a browser says it: in small letters, with a port only when that is not the usual one, and with nothing behind it.
+
+A browser brings the cookie along only from the same site, such as another subdomain. From anywhere else it takes `Bearer`.
 
 ### Passwords
 
@@ -147,6 +165,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - The `index.html` of a folder is also at the path of the folder: `web/index.html` is at `/`.
 - When a file and an operation have the same path, the app does not open, and says which two are in the way of each other.
 - Only a file that is there can be asked for. A path is looked up, and is never made into the name of a file, so `..` does not lead out of the folder. A file whose name starts with a dot is not sent.
+- `serve --header "Content-Security-Policy: default-src 'self'"` puts this header into the answer with every page and every file of `web/`. The option can be there more than once. The headers that the framework writes itself, such as `Cache-Control`, cannot be set like that. The pages of `teams/` work with the line above, because their scripts are files of their own.
 - `./generate` sees whether an app has the folder `web` and which folders are in it, and writes that into `contract.gen.odin`. After a new folder, run `./generate` again. The files do not go into the module of the sandbox, because the app makes its memory new for every turn.
 
 ## Compression
@@ -159,7 +178,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out.
 - **When.** An answer is compressed on the request that it answers, with brotli at quality 2 or gzip at level 6. A file of `web/` is compressed once, when the app opens, at the highest levels: brotli 11 and gzip 12, which takes about two seconds for each MB of text. `./dev` takes the levels of answers for files, so that it still takes over a saved file within a second.
 - **Memory.** Each thread of the server keeps its encoders, and uses them again for every answer: 1 MB for brotli, which is what brotli needs at its level for the largest answer, and 844 KB for gzip, each the first time that the thread needs it. An answer takes room as large as itself for its compressed form, from the memory of its request. An encoder that fails, for want of memory or anything else, sends the answer as it was.
-- **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). An answer that is the token of a login is never compressed. Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
+- **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). An answer that brings the token of a login is never compressed, whether it comes as a text or in a cookie. Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
 
 ## Changing an app while it runs
 
@@ -361,6 +380,9 @@ build/notes_release serve [port] opens only the app, with the database that DATA
     --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
     --https <port>               answers HTTPS on this port as well, with --certificate <file> and --key <file>
     --token-keys <file>          the keys of an app that has logins, see Logins
+    --plain-cookie               gives out a cookie for logins that works without HTTPS, to try an app on this machine
+    --origin <site>              lets pages of another site call the app, such as https://www.example.com
+    --header <line>              adds a header to every page and every file of web, see The folder web
     --quiet                      writes no line for each request
     --compress                   sends answers and files of web as brotli or gzip to a client that takes that, see Compression
     --no-database                opens it without its database: an operation with a table answers 503, the others work

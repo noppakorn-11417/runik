@@ -70,6 +70,8 @@ token :: proc(app: ^App, $Caller: typeid, life: string, loc := #caller_location)
 Carrier :: enum u8 {
 	None,
 	Bearer, // in the header Authorization, and as an answer it is a text
+	Cookie, // in a cookie, and as an answer the client gets a new one, see cookie.odin
+	No_Cookie, // only as an answer: the cookie of the client is taken away
 }
 Carriers :: distinct bit_set[Carrier;u8]
 
@@ -119,13 +121,14 @@ At_Most :: struct {
 // route ties an operation to its handler. H is the type of the operation, so a handler that does not fit
 // its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
 // `page` is the file of the HTML that its answer goes into. `takes` is where the token of the caller comes from: only an
-// operation whose caps have a `caller` needs one, and everybody may call the others. With `gives` the client gets what
-// the handler returns as a token. `before` and `after` are the steps around the handler, by their names in the contract
-// and in the order in which they run.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, gives := Carrier.None, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// operation whose caps have a `caller` needs one, and everybody may call the others. `login` is the page where a browser
+// without one is sent to when it asks for a page. With `gives` the client gets what the handler returns as a token.
+// `before` and `after` are the steps around the handler, by their names in the contract and in the order in which they
+// run.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, login := "", gives := Carrier.None, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
-	r.file, r.takes, r.gives, r.at_most = page, takes, gives, at_most
+	r.file, r.takes, r.login, r.gives, r.at_most = page, takes, login, gives, at_most
 	for step in before {
 		append(&r.before, step)
 	}
@@ -283,6 +286,7 @@ Route :: struct {
 	caller:   typeid, // what its caps have as `caller`: who is calling. nil when everybody may call
 	caller_at: uintptr, // where that is in the caps
 	takes:    Carriers, // where the token of the caller may be
+	login:    string, // the page where a browser without one is sent to, "" when there is none
 	gives:    Carrier, // how its answer goes out when that is a token
 	at_most:  At_Most, // how often somebody may ask it, empty when nobody counts
 	limit:    Limit, // that, and what was counted

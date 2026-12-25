@@ -507,7 +507,8 @@ ON_SQLITE :: `set -e
 rm -rf "$1"
 mkdir -p "$1/queries"
 for file in "$0"/*.odin; do sed 's#"\.\./runik#"../../../runik#; s#/postgres"#/sqlite"#' "$file" >"$1/$(basename "$file")"; done
-[ ! -d "runik/sqlite/$0" ] || cp "runik/sqlite/$0"/*.sql "$1/queries/"`
+[ ! -d "runik/sqlite/$0" ] || cp "runik/sqlite/$0"/*.sql "$1/queries/"
+[ ! -d "$0/web" ] || cp -R "$0/web" "$1/"`
 
 // ALL_OF_ODIN is an app whose handlers use everything the lint allows.
 ALL_OF_ODIN :: "tools/mistakes/all_of_odin"

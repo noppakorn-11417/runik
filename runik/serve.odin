@@ -91,7 +91,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_count         = threads,
 		memory               = memory_of_machine() / 2 / threads,
 		request_limits       = {max_size = 16 * mem.Kilobyte},
-		handlers             = line[:] if app.token.type != nil else line[1:],
+		handlers             = line[:] if app.token.type != nil || len(app.origins) > 0 else line[1:],
 		thread_initializer   = gather,
 		thread_deinitializer = proc() {
 			write_gathered()
@@ -229,12 +229,14 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		input  = input,
 		caller = admitted.caller,
 		is_old = admitted.is_old,
+		by     = admitted.by,
+		ends   = admitted.ends,
 		memory = context.allocator,
 		ctx    = ctx,
 		over = proc(t: ^Turn) {
 			ctx := (^http.Ctx)(t.ctx)
 			context.temp_allocator = http.temp_allocator(ctx)
-			ask_to_log_in(ctx, t)
+			set_headers(ctx, t)
 			if !t.app.quiet {
 				request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
 			}
@@ -292,7 +294,7 @@ run_native :: proc(front: ^Front) {
 			play(&job.turn)
 			call_there(job.loop, job, proc(_: ^nbio.Operation, job: ^Job) {
 				context.temp_allocator = http.temp_allocator(job.ctx)
-				ask_to_log_in(job.ctx, &job.turn)
+				set_headers(job.ctx, &job.turn)
 				// The copy is made here, on the thread of the server, for the same reason.
 				out := Outcome {
 					status    = job.turn.out.status,
@@ -309,6 +311,18 @@ run_native :: proc(front: ^Front) {
 				send(job.ctx, out, t.id)
 			})
 		}
+	}
+}
+
+// set_headers is for what an answer says besides its body: what became of the login of the caller, and with a page the
+// headers of --header.
+@(private = "file")
+set_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
+	if t.app.token.type != nil {
+		finish_login(ctx, t)
+	}
+	if t.route.page != nil && t.out.status == 200 {
+		add_headers(t.app, ctx)
 	}
 }
 
@@ -342,7 +356,7 @@ respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	}
 	body, content := out.page, out.content
 	if content == "" {
-		if out.response == "" {
+		if out.response == "" || out.status == 204 { // a store to try things in says what went into a cookie
 			http.respond(ctx)
 			return
 		}
