@@ -82,6 +82,7 @@ test("an app with logins says who may call, so that nobody forgets a door", asyn
   assert.deepEqual(asked.told, []);
   assert.match(asked.odin, /runik\.token\(app, Session, "30d"\)/);
   assert.match(asked.odin, /caller: Session,/);
+  assert.deepEqual(JSON.parse(asked.openApi).paths["/a"].get.responses["401"].content["application/json"].schema, { $ref: "#/components/schemas/Unauthenticated" });
   const open = await generateText(`${head}@service @useAuth(NoAuth) namespace Open;\n${session}`);
   assert.deepEqual(open.told, []);
   assert.doesNotMatch(open.odin, /caller/);
@@ -109,7 +110,9 @@ test("the document says who has to log in, what a stranger hears, and that a tok
   assert.deepEqual(components.schemas.Unauthenticated.properties.error.enum, ["unauthenticated"]);
   const { get, put, post } = paths["/visit"];
   assert.deepEqual([get.security, put.security, post.security], [[{ Bearer: [] }], [{ Bearer: [] }], undefined], "and what the whole document says is not said again");
-  assert.deepEqual(get.responses["401"].content["application/json"].schema, stranger);
+  const loggedOut = { $ref: "#/components/schemas/LoggedOut" };
+  assert.deepEqual(get.responses["401"].content["application/json"].schema, { anyOf: [stranger, loggedOut] }, "no operation names what the step with @every fails with");
+  assert.deepEqual(components.schemas.LoggedOut.properties.error.enum, ["logged_out"]);
   assert.equal(post.responses["401"], undefined);
   assert.equal(paths["/orders"].get.responses["401"], undefined);
   for (const { responses } of [put, post]) assert.deepEqual(responses["200"].content, { "text/plain": { schema: { type: "string" } } });
@@ -141,6 +144,26 @@ test("steps run from the outside to the inside and back, in the order in which t
   assert.deepEqual(told, []);
   assert.match(odin, /"GET \/x", .*before = \{"a", "b", "c", "d", "e"\}, after = \{"f", "g", "h", "i"\}\)/);
   assert.match(odin, /"GET \/y", .*before = \{"a", "b"\}, after = \{"h", "i"\}\)/);
+});
+
+test("who is calling is looked up before everything else, and always where a token goes out", async () => {
+  const { told, odin } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @useAuth(Bearer<Session>) @before(first) namespace Fresh;
+    @token("30d") model Session { user: int64; }
+    model LoggedOut is Failure<401, "logged_out">;
+    @step @useAuth(NoAuth) op first(): void;
+    @step @every("0s") op whoNow(user: int64): Session | LoggedOut;
+    @route("/a") @get op believes(): void;
+    @route("/b") @get @before(whoNow) op isSure(): void;
+    @route("/c") @put op renews(): Bearer<Session>;
+    @route("/d") @post @useAuth(NoAuth) op logsIn(): Bearer<Session>;`);
+  assert.deepEqual(told, []);
+  assert.match(odin, /runik\.step\(app, "step whoNow", Fresh_Who_Now, fresh_who_now, every = "0s"\)/);
+  assert.match(odin, /"GET \/a", .*before = \{"first"\}\)/);
+  assert.match(odin, /"GET \/b", .*before = \{"whoNow", "first"\}\)/);
+  assert.match(odin, /"PUT \/c", .*before = \{"whoNow", "first"\}\)/);
+  assert.match(odin, /"POST \/d", .*before = \{"first"\}\)/);
 });
 
 test("a contract is one service", async () => {

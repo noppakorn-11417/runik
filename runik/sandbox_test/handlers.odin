@@ -133,6 +133,26 @@ say_who :: proc(caps: ^Say_Who_Caps) -> []Visitor {
 	return visitors
 }
 
+// look_again says who a visitor is by now. It asks for rows too, so what runs after it starts again with what it gave.
+Look_Again_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, runik.Id, {.Read}, Look_Again_Error),
+}
+Look_Again_Request :: struct {
+	name: string,
+}
+Look_Again_Error :: union {
+	Refused,
+}
+
+look_again :: proc(caps: ^Look_Again_Caps, input: Look_Again_Request) -> (visitor: Visitor, err: Look_Again_Error) {
+	found := len(runik.find(&caps.things))
+	if input.name == "gone" {
+		return {}, Refused{"logged out"}
+	}
+	return {name = fmt.aprintf("%s of %d", input.name, found), nick = "new"}, nil
+}
+
 // The three that run for POST /around: a step, the handler and another step. Each has one right that the others do not
 // have, asks for rows, and writes a line. All of them change what they were given, which must not reach another one.
 First_Caps :: struct {
@@ -234,6 +254,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /pause", Pause, pause)
 	runik.route(app, "POST /json", Reorder, reorder)
 	runik.route(app, "GET /me", Say_Who, say_who, takes = {.Bearer})
+	runik.step(app, "step lookAgain", type_of(look_again), look_again, every = "5m")
 	runik.step(app, "step first", type_of(first), first)
 	runik.step(app, "step last", type_of(last), last)
 	runik.route(app, "POST /around", type_of(middle), middle, takes = {.Bearer}, before = {"first"}, after = {"last"})

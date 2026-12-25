@@ -34,7 +34,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
 2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401.
 3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
-4. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure.
+4. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
 5. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
 6. **Steps after the handler** run when it has succeeded. When one of them fails, what the handler wrote is undone too.
 7. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
@@ -54,13 +54,24 @@ What an app knows of whoever calls is a model of the contract with `@token("30d"
 - **A token of another app does not open,** also when it was sealed with the same key: the name of the app and of the model, such as `teams.Session`, is a part of what the seal covers.
 - **To give one out,** an operation answers with `Bearer<Session>`. Its handler returns a `Session`, and the client gets the token as a text. It is good for as long as `@token` says, counted from then.
 - **Who keeps an answer.** One that belongs to a caller has `Cache-Control: private, no-cache`. One that is a token has `no-store`, and is never compressed.
-- **A login cannot be taken back yet.** A token works until it is over, also when the row of its login is gone. To end all of them at once, change the key.
+- **A token works until it is over,** also when the row of its login is gone, unless a step [looks it up again](#a-login-that-is-looked-up-again). To end all of them at once, change the key.
 
 `serve --token-keys <file>` reads the keys, one from each line, as `build/teams_release key` prints them: `k4.local.` and 43 characters. The first one seals, and all of them open. Empty lines and lines that start with `#` are for the reader. The file is looked at once a second, and the next requests get what is new in it. One that is gone or cannot be read changes nothing, and the log says why. So removing the file ends no login: another key in it does. An app with logins does not serve without a key. `./serve` and `./dev` make one in `data/<app>.keys`, which only its owner can read.
 
 - **To change the key,** add the new one as the second line on every server, make it the first, and take the old one out when all of its tokens are over. Nobody notices.
 - **When a key got out,** or when a backup of the database was put back, put a new one in its place. Then everybody has to log in again. After a backup the ids of rows count on from where they were then, so an old token could mean the login of somebody else.
 - `build/teams_release token --token-keys <file> '{"login":1001,"user":1,"role":"admin"}'` prints a token for somebody, to try an app with.
+
+### A login that is looked up again
+
+A step with `@every("5m")`, such as `sessionOf(login: Login.id): Session | LoggedOut` in `teams/`, says who is calling by now. It runs before everything else when the token of the caller is older than that, as a part of the same turn. Its parameters are fields of the token, and what it returns is the caller from then on. When it fails, the request ends with that failure, which is always a 401. No operation has to name it, and `openapi.json` says it for all that need a login. The step may only read.
+
+- **A fresh token costs no question.** So what an app knows of its callers can be five minutes old: who has logged out gets in for that long, and who is no admin any more still is one. A client keeps the token that it has, so later the step runs on each of its requests, until an operation gives it a new one.
+- **An operation that has to be sure,** such as one for a new password, names the step in `@before(sessionOf)`. Then it runs every time. For all operations that is `@every("0s")`.
+- **An operation that gives a token to somebody who has one** gets the step in any case. Otherwise a token could be made fresh again and again, and outlive the logout.
+- **A token of another version of the app,** whose fields are not those of the model any more, counts as old, and the step says what goes into the new ones. When it lacks what the step asks for, or when there is no such step, it is as good as none. A token from more than a minute ahead of now counts as old too.
+- **In a story a caller counts as fresh.** The step can be asked by itself there, as in `step sessionOf`. When it ended a request, the record has that line too, so a record plays again without its tokens.
+- **What does not go together** is refused by `./generate`: a second step like this, one that gives something else than the token holds, one that asks for what is not in there, and an operation that waits and needs a login, because a wait comes before the first question to the database.
 
 ## Steps
 

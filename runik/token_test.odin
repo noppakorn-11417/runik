@@ -44,6 +44,10 @@ upload :: proc(caps: ^Known, input: Nick) {}
 open_door :: proc(caps: ^Everybody) -> string {
 	return "come in"
 }
+@(private = "file")
+by_number :: proc(caps: ^Everybody, input: Page) -> Somebody {
+	return {user = input.number}
+}
 
 @(private = "file")
 contract_with_logins :: proc(app: ^App) {
@@ -55,6 +59,37 @@ contract_with_logins :: proc(app: ^App) {
 	route(app, "GET /door", type_of(open_door), open_door)
 }
 
+@(private = "file")
+Logged_Out :: distinct Failure(401)
+@(private = "file")
+Look_Up_Error :: union {
+	Logged_Out,
+}
+@(private = "file")
+Whose :: struct {user: i64}
+
+@(private = "file")
+looked_up: [10]int // how often for each user
+
+// session_of is the step that looks a login up again. Users 8 and 9 have logged out, and all others are admins by now.
+@(private = "file")
+session_of :: proc(caps: ^Everybody, input: Whose) -> (Somebody, Look_Up_Error) {
+	sync.atomic_add(&looked_up[input.user], 1)
+	if input.user >= 8 {
+		return {}, Logged_Out{"log in again"}
+	}
+	return {user = input.user, role = .admin}, nil
+}
+
+@(private = "file")
+contract_that_looks_again :: proc(app: ^App) {
+	token(app, Somebody, "30d")
+	step(app, "step sessionOf", type_of(session_of), session_of, every = "5m")
+	route(app, "PUT /login", type_of(renew), renew, takes = {.Bearer}, gives = .Bearer, before = {"sessionOf"})
+	route(app, "GET /me/:number", type_of(everything_it_gets), everything_it_gets, takes = {.Bearer})
+	route(app, "GET /sure/:number", type_of(everything_it_gets), everything_it_gets, takes = {.Bearer}, before = {"sessionOf"})
+}
+
 // With_Keys is an app with logins that serves, and the file of its keys.
 @(private = "file")
 With_Keys :: struct {
@@ -64,6 +99,7 @@ With_Keys :: struct {
 	thread:  ^thread.Thread,
 	dir:     string,
 	path:    string,
+	record:  string, // of what it was asked, "" when it keeps none
 }
 
 @(private = "file")
@@ -77,11 +113,16 @@ write_keys :: proc(w: ^With_Keys, keys: ..paseto.Local_Key) {
 }
 
 @(private = "file")
-start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key) {
+start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key, contract := contract_with_logins, records := false) {
 	w.dir, _ = os.make_directory_temp("", "runik-keys-*", context.allocator)
 	w.path = fmt.aprintf("%s/keys", w.dir)
 	write_keys(w, ..keys)
-	testing.expect_value(t, open(&w.app, contract_with_logins), "")
+	w.app.tries = records
+	testing.expect_value(t, open(&w.app, contract), "")
+	if records {
+		w.record = fmt.aprintf("%s/record.tsv", w.dir)
+		testing.expect_value(t, restore(&w.app, w.record), "")
+	}
 	w.app.quiet = true
 	w.thread = thread.create_and_start_with_poly_data(w, proc(w: ^With_Keys) {
 		@(thread_local) mine: ^With_Keys
@@ -104,6 +145,7 @@ stop_with_keys :: proc(w: ^With_Keys) {
 	os.remove_all(w.dir)
 	delete(w.path)
 	delete(w.dir)
+	delete(w.record)
 }
 
 // sealed_with makes a token as the app would, or with one thing in it that is not as it should be.
@@ -337,49 +379,24 @@ a_login_answers_with_a_token :: proc(t: ^testing.T) {
 // Neither the record of an app nor what a handler gets has anything of a token or a key in it.
 @(test)
 a_token_stays_at_the_door :: proc(t: ^testing.T) {
-	context.allocator = context.temp_allocator
-	Running :: struct {
-		app:     App,
-		server:  ^http.Server,
-		is_open: sync.Sema,
-	}
-	@(static) running: Running
-	@(static) path: string
-	dir, _ := os.make_directory_temp("", "runik-record-*", context.allocator)
-	defer os.remove_all(dir)
-	path = fmt.aprintf("%s/keys", dir)
-	record := fmt.aprintf("%s/record.tsv", dir)
+	@(static) w: With_Keys
 	key := new_key()
-	_ = os.write_entire_file(path, paseto.write_key(&key))
-	testing.expect_value(t, open_to_try(&running.app, contract_with_logins, nil), "")
-	testing.expect_value(t, restore(&running.app, record), "")
-	running.app.quiet = true
-	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
-			running.server = server
-			sync.post(&running.is_open)
-		}, token_keys = path)
-		fmt.assertf(problem == "", "%s", problem)
-	})
-	sync.wait(&running.is_open)
-	port := running.server.endpoint.port
-	answer := exchange(port, "POST /login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 14\r\n\r\n{\"nick\":\"ann\"}")
+	start_with_keys(t, &w, key, records = true)
+	defer stop_with_keys(&w)
+	lasting := context.allocator
+	defer context.allocator = lasting // before stop_with_keys, which gives back what start_with_keys took
+	context.allocator = context.temp_allocator
+	answer := exchange(w.server.endpoint.port, "POST /login HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 14\r\n\r\n{\"nick\":\"ann\"}")
 	_, _, token := strings.partition(answer, "\r\n\r\n")
-	all := ask_on(port, fmt.tprintf("GET /me/4\r\nAuthorization: Bearer %s", token))
-	http.shutdown_async(running.server)
-	thread.join(server)
-	thread.destroy(server)
-	close(&running.app)
+	all := ask_with(&w, "GET /me/4", token)
 
-	data, _ := os.read_entire_file(record, context.allocator)
-	lines := strings.split_lines(strings.trim_space(string(data)))
+	record, lines := lines_of_record(&w)
 	testing.expect_value(t, len(lines), 2)
-	first, second := strings.split(lines[0], "\t"), strings.split(lines[1], "\t")
-	testing.expect_value(t, first[1], "-")
-	testing.expect_value(t, first[5], `{"user":1,"role":"admin","nick":"ann"}`)
-	testing.expect_value(t, second[1], `{"user":1,"role":"admin","nick":"ann"}`)
+	testing.expect_value(t, lines[0][1], "-")
+	testing.expect_value(t, lines[0][5], `{"user":1,"role":"admin","nick":"ann"}`)
+	testing.expect_value(t, lines[1][1], `{"user":1,"role":"admin","nick":"ann"}`)
 	testing.expect(t, strings.contains(all, "user = 1") && strings.contains(all, "number = 4"), all)
-	for place in ([]string{string(data), all}) {
+	for place in ([]string{record, all}) {
 		for secret in ([]string{"v4.", "k4.", token[20:60], paseto.write_key(&key)[9:]}) {
 			testing.expectf(t, !strings.contains(place, secret), "%q is in %q", secret, place)
 		}
@@ -388,7 +405,106 @@ a_token_stays_at_the_door :: proc(t: ^testing.T) {
 	again: App
 	testing.expect_value(t, open_to_try(&again, contract_with_logins, nil), "")
 	defer close(&again)
-	testing.expect_value(t, replay(&again, "record", string(data)), 0)
+	testing.expect_value(t, replay(&again, "record", record), 0)
+}
+
+// lines_of_record reads what an app has kept so far, as a whole and with the columns of each line.
+@(private = "file")
+lines_of_record :: proc(w: ^With_Keys) -> (record: string, lines: [][]string) {
+	data, _ := os.read_entire_file(w.record, context.allocator)
+	texts := strings.split_lines(strings.trim_space(string(data)))
+	lines = make([][]string, len(texts))
+	for &line, i in lines {
+		line = strings.split(texts[i], "\t")
+	}
+	return string(data), lines
+}
+
+// What an old token says is looked up again before the handler runs, and a fresh one is believed. When the login is
+// gone, the handler does not run at all.
+@(test)
+an_old_token_is_looked_up_again :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key := new_key()
+	start_with_keys(t, &w, key, contract = contract_that_looks_again)
+	defer stop_with_keys(&w)
+	ME, SURE, LOGIN :: "GET /me/1", "GET /sure/1", "PUT /login\r\nContent-Length: 0"
+	MEMBER, ADMIN :: `role = "member"`, `role = "admin"`
+	OUT, STRANGER :: `{"error":"logged_out","message":"log in again"}`, `{"error":"unauthenticated","message":"log in first"}`
+	GONE :: `{"user":9,"role":"member"`
+	OLD :: -5 * time.Minute - time.Second
+	for c in ([]struct {
+			what, line, token: string,
+			looks:             int, // how often the step runs
+			status, says:      string,
+		} {
+			{"fresh", ME, sealed_with(key), 0, "200", MEMBER},
+			{"not old yet", ME, sealed_with(key, from = -5 * time.Minute + 10 * time.Second), 0, "200", MEMBER},
+			{"old", ME, sealed_with(key, from = OLD), 1, "200", ADMIN},
+			// A clock may be wrong by a minute. What comes from further ahead would stay fresh for too long.
+			{"a bit ahead", ME, sealed_with(key, from = 30 * time.Second), 0, "200", MEMBER},
+			{"ahead", ME, sealed_with(key, from = 2 * time.Minute), 1, "200", ADMIN},
+			// The step fills in what a version of the app with another model did not know, when it finds its input.
+			{"with a field less", ME, sealed_with(key, `{"user":7`), 1, "200", ADMIN},
+			{"with a field more", ME, sealed_with(key, `{"user":7,"role":"member","team":3`), 1, "200", ADMIN},
+			{"with another role", ME, sealed_with(key, `{"user":7,"role":"king"`), 1, "200", ADMIN},
+			{"without a user", ME, sealed_with(key, `{"role":"member"`), 0, "401", STRANGER},
+			{"with another user", ME, sealed_with(key, `{"user":"ann","role":"member"`), 0, "401", STRANGER},
+			{"over", ME, sealed_with(key, from = -31 * 24 * time.Hour), 0, "401", STRANGER},
+			// An operation can be sure of it, and one that gives a token has to be.
+			{"fresh, and sure", SURE, sealed_with(key), 1, "200", ADMIN},
+			{"old, and sure", SURE, sealed_with(key, from = OLD), 1, "200", ADMIN},
+			{"fresh, for a token", LOGIN, sealed_with(key), 1, "200", "v4.local."},
+			{"gone, and fresh", ME, sealed_with(key, GONE), 0, "200", MEMBER},
+			{"gone, and old", ME, sealed_with(key, GONE, from = OLD), 1, "401", OUT},
+			{"gone, and sure", SURE, sealed_with(key, GONE), 1, "401", OUT},
+			{"gone, for a token", LOGIN, sealed_with(key, GONE), 1, "401", OUT},
+		}) {
+		before := looked_up
+		answer := ask_with(&w, c.line, c.token)
+		looks := looked_up[7] - before[7] + looked_up[9] - before[9]
+		testing.expectf(t, strings.has_prefix(answer[len("HTTP/1.1 "):], c.status) && strings.contains(answer, c.says) && looks == c.looks, "%s: %d times, %s", c.what, looks, answer)
+		testing.expectf(t, header(answer, "WWW-Authenticate") == ("Bearer" if c.status == "401" else ""), "%s: %s", c.what, answer)
+	}
+	// What the step returns goes into a new token, and not what the old one said.
+	_, _, renewed := strings.partition(ask_with(&w, LOGIN, sealed_with(key)), "\r\n\r\n")
+	testing.expect(t, strings.contains(ask_with(&w, ME, renewed), ADMIN))
+}
+
+// In a record a caller is who the handler got to know, and one whose login was gone has a line of the step. So a record
+// with old tokens in it plays again, although every caller in it counts as fresh.
+@(test)
+a_record_with_old_tokens_plays_again :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key := new_key()
+	start_with_keys(t, &w, key, contract = contract_that_looks_again, records = true)
+	defer stop_with_keys(&w)
+	lasting := context.allocator
+	defer context.allocator = lasting // before stop_with_keys, which gives back what start_with_keys took
+	context.allocator = context.temp_allocator
+	OLD :: -time.Hour
+	HERE, GONE :: `{"user":5,"role":"member"`, `{"user":8,"role":"member"`
+	ask_with(&w, "GET /me/1", sealed_with(key, HERE))
+	ask_with(&w, "GET /me/2", sealed_with(key, HERE, from = OLD))
+	ask_with(&w, "GET /me/3", sealed_with(key, GONE, from = OLD))
+	ask_with(&w, "GET /sure/4", sealed_with(key, GONE, from = OLD))
+	ask_with(&w, "GET /sure/5", sealed_with(key, HERE))
+
+	record, lines := lines_of_record(&w)
+	MEMBER, ADMIN :: HERE + "}", `{"user":5,"role":"admin"}`
+	for expected, i in ([][4]string {
+		{MEMBER, "GET /me/:number", `{"number":1}`, "200"},
+		{ADMIN, "GET /me/:number", `{"number":2}`, "200"},
+		{"-", "step sessionOf", `{"user":8}`, "401"},
+		{GONE + "}", "GET /sure/:number", `{"number":4}`, "401"},
+		{ADMIN, "GET /sure/:number", `{"number":5}`, "200"},
+	}) {
+		testing.expect_value(t, [4]string{lines[i][1], lines[i][2], lines[i][3], lines[i][4]}, expected)
+	}
+	again: App
+	testing.expect_value(t, open_to_try(&again, contract_that_looks_again, nil), "")
+	defer close(&again)
+	testing.expect_value(t, replay(&again, "record", record), 0)
 }
 
 // In a story the caller stands in its column. A line without one gets what a stranger gets.
@@ -460,10 +576,10 @@ what_goes_wrong_with_keys_is_said :: proc(t: ^testing.T) {
 	made: string
 	made, problem = token_command(contract_with_logins, "token", {argument = `{"user":3,"role":"admin"}`, token_keys = path})
 	testing.expect_value(t, problem, "")
-	claims, stranger := open_token(&app, made, time_now())
+	claims, _, stranger := open_token(&app, made, time_now())
 	testing.expect_value(t, stranger, Stranger.None)
 	testing.expect_value(t, (^Somebody)(claims.caller).user, 3)
-	_, stranger = open_token(&app, made, time_now() + 30 * 24 * 60 * MINUTE + SECOND)
+	_, _, stranger = open_token(&app, made, time_now() + 30 * 24 * 60 * MINUTE + SECOND)
 	testing.expect_value(t, stranger, Stranger.Over)
 	_, problem = token_command(contract_with_logins, "token", {argument = `{"user":3}`, token_keys = path})
 	testing.expect_value(t, problem, "who the token is for: role: missing")
@@ -491,6 +607,16 @@ bad_logins_are_named :: proc(t: ^testing.T) {
 			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /me", type_of(renew), renew)}, "GET /me: an operation that knows its caller says where the token comes from, and no other one does"},
 			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /door", type_of(open_door), open_door, takes = {.Bearer})}, "GET /door: an operation that knows its caller says where the token comes from, and no other one does"},
 			{proc(app: ^App) {token(app, Somebody, "1d"); route(app, "GET /door", type_of(open_door), open_door, gives = .Bearer)}, "GET /door: it gives out a token, so it has to return what one holds"},
+			// The step that looks a login up again.
+			{proc(app: ^App) {step(app, "step sessionOf", type_of(session_of), session_of, every = "5m")}, "step sessionOf: it says who is calling, so it returns what the tokens of this app hold, and has no caller itself"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); step(app, "step renew", type_of(renew), renew, every = "5m")}, "step renew: it says who is calling, so it returns what the tokens of this app hold, and has no caller itself"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); step(app, "step openDoor", type_of(open_door), open_door, every = "5m")}, "step openDoor: it says who is calling, so it returns what the tokens of this app hold, and has no caller itself"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); step(app, "step sessionOf", type_of(session_of), session_of, every = "5")}, `step sessionOf: "5" is not how old a token may get, which looks like 5m, 90s or 0s`},
+			{proc(app: ^App) {token(app, Somebody, "1d"); step(app, "step sessionOf", type_of(session_of), session_of, every = "0s"); step(app, "step again", type_of(session_of), session_of, every = "5m")}, "step again: step sessionOf looks up already who is calling"},
+			{proc(app: ^App) {token(app, Somebody, "1d"); step(app, "step byNumber", type_of(by_number), by_number, every = "5m"); route(app, "GET /me", type_of(renew), renew, takes = {.Bearer})}, "GET /me: step byNumber wants a number, and the token has none, or one of another type"},
+			{proc(app: ^App) {contract_that_looks_again(app); route(app, "POST /login", type_of(renew), renew, takes = {.Bearer}, gives = .Bearer)}, "POST /login: it gives a token to somebody who has one, so step sessionOf has to run before it. Otherwise a token could be made fresh for ever"},
+			{proc(app: ^App) {contract_that_looks_again(app); route(app, "GET /door", type_of(open_door), open_door, before = {"sessionOf"})}, "GET /door: its step sessionOf looks up who is calling, so it needs a caller, and runs before all others"},
+			{proc(app: ^App) {contract_that_looks_again(app); route(app, "GET /me", type_of(renew), renew, takes = {.Bearer}, after = {"sessionOf"})}, "GET /me: its step sessionOf looks up who is calling, so it needs a caller, and runs before all others"},
 		}) {
 		app: App
 		problem := open(&app, c.contract)

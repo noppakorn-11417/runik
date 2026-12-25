@@ -16,3 +16,8 @@
 2026-12-25T09:00:11Z	{"login":1002,"user":2,"role":"admin"}	step member	{"team":8}	200	{"id":2003,"user":2,"team":8}	-
 # To log out ends this login, and not the one of somebody else.
 2026-12-25T09:00:12Z	{"login":1001,"user":1,"role":"member"}	DELETE /session	{}	204	-	[["drop","logins",1001]]
+# A login is looked up again now and then. It says who that is by now, and only while the login and the user are there.
+2026-12-25T09:00:13Z	-	step sessionOf	{"login":1002}	200	{"login":1002,"user":2,"role":"admin"}	-
+2026-12-25T09:00:14Z	-	step sessionOf	{"login":1001}	401	{"error":"logged_out","message":"log in again"}	-
+2026-12-25T09:00:15Z	-	-	-	-	-	[["put","logins",{"id":1003,"user":3,"made":"2026-12-25T09:00:15Z"}]]
+2026-12-25T09:00:16Z	-	step sessionOf	{"login":1003}	401	{"error":"logged_out","message":"this user is gone"}	-

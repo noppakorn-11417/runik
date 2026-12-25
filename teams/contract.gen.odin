@@ -55,8 +55,26 @@ Session :: struct {
 	role:  Role,
 }
 
+// The login of the caller is over: they have logged out, or are no user any more.
+Logged_Out :: distinct runik.Failure(401)
 // The caller is no member of this team, and hears nothing of its notes.
 No_Member :: distinct runik.Failure(403)
+
+// step sessionOf
+// Looks up what is true now.
+// It says who is calling, when their token is older than 5m. Its input is from that token.
+Teams_Session_Of :: #type proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (Session, Teams_Session_Of_Error)
+Teams_Session_Of_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	users:     runik.Cap(User, User_Id, {.Read}, Teams_Session_Of_Error),
+	logins:    runik.Cap(Login, Login_Id, {.Read}, Teams_Session_Of_Error),
+	sql:       runik.Sql({.Read}, Teams_Session_Of_Error),
+}
+Teams_Session_Of_Request :: struct {
+	login: Login_Id,
+}
+Teams_Session_Of_Error :: union {Logged_Out}
 
 // step member
 // Who is no member of the team hears nothing of its notes.
@@ -138,6 +156,7 @@ contract :: proc(app: ^runik.App) {
 	runik.table(app, "notes", Note)
 	runik.index(app, Note, "team")
 	runik.table(app, "audits", Audit)
+	runik.step(app, "step sessionOf", Teams_Session_Of, teams_session_of, every = "5m")
 	runik.step(app, "step member", Teams_Member, teams_member)
 	runik.step(app, "step audit", Teams_Audit, teams_audit)
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Bearer})

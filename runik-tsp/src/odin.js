@@ -48,13 +48,16 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, step, caps, gifts, before = [], after = [], input, data, errors, taken, waits, takes, gives } of [...steps, ...operations]) {
+  for (const { name, pattern, docs, step, every, caps, gifts, before = [], after = [], input, data, errors, taken, waits, takes, gives } of [...steps, ...operations]) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
     blocks.push([
       `// ${pattern}`,
       ...comment(docs),
+      ...(every !== undefined ? [every === "0s"
+        ? "// It says who is calling. Its input is from their token, and it runs before everything else."
+        : `// It says who is calling, when their token is older than ${every}. Its input is from that token.`] : []),
       ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       ...(gives !== undefined ? [`// The client gets a token with the ${data} in it.`] : []),
@@ -90,8 +93,12 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
       ...uniques.map(({ field, failure }) => `\trunik.unique(app, ${row}, "${field}"${failure === undefined ? "" : `, ${failure}`})`),
       ...indexes.map((fields) => `\trunik.index(app, ${row}, ${fields.map((field) => `"${field}"`).join(", ")})`),
     ]),
-    ...steps.map(({ pattern, name, handler, taken }) =>
-      `\trunik.step(${["app", `"${pattern}"`, name, handler, ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : [])].join(", ")})`),
+    ...steps.map(({ pattern, name, handler, taken, every }) =>
+      `\trunik.step(${[
+        "app", `"${pattern}"`, name, handler,
+        ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
+        ...(every !== undefined ? [`every = "${every}"`] : []),
+      ].join(", ")})`),
     ...operations.map(({ pattern, name, handler, taken, page, takes, gives, before, after }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,

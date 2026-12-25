@@ -1659,7 +1659,7 @@ a_record_keeps_the_seed :: proc(t: ^testing.T) {
 		fmt.assertf(problem == "", "%s", problem)
 		turn: ^Turn
 		turn, got = retell(app, &told, "a line")
-		return got, line_of(turn, told.line.input)
+		return got, line_of(turn, turn.route, told.line.input)
 	}
 	story := "2026-12-23T09:00:00Z\t-\tGET /throw\t{}\t200\t-\t-"
 	first, record := answer_to(&app, story)

@@ -139,6 +139,8 @@ add_route :: proc(app: ^App, route: Route) {
 				return
 			case slice.contains(steps[:j], name) || i == 1 && slice.contains(r.before[:], name):
 				complain(app, r.loc, "%s: it has the step %s twice", r.pattern, name)
+			case step.every != "" && (i == 1 || j > 0 || r.caller == nil):
+				complain(app, r.loc, "%s: its step %s looks up who is calling, so it needs a caller, and runs before all others", r.pattern, name)
 			case step.caller != nil && r.caller == nil:
 				complain(app, r.loc, "%s: its step %s needs a caller, and everybody may call it", r.pattern, name)
 			case step.waits:
@@ -264,46 +266,93 @@ add_route :: proc(app: ^App, route: Route) {
 // the routes, so it comes after the last one.
 @(private)
 order_parts :: proc(app: ^App) {
+	find_look_up(app)
+	look_up := app.token.look_up
 	for &r in app.routes {
-		order := make([dynamic]Part, 0, len(r.before) + 1 + len(r.after))
+		order := make([dynamic]Part, 0, 1 + len(r.before) + 1 + len(r.after))
+		is_always_looked_up := false
+		if look_up != nil && r.caller != nil && !r.is_step {
+			append(&order, part_of(app, &r, look_up, AS_CALLER))
+		}
 		for name, i in r.before {
-			append(&order, Part{route = step_named(app.routes[:], name), keeps = i})
-		}
-		append(&order, Part{route = &r, keeps = len(r.before) if len(r.after) > 0 else -1})
-		for name in r.after {
-			append(&order, Part{route = step_named(app.routes[:], name), keeps = -1})
-		}
-		r.order = order[:]
-		for &part, i in r.order {
-			if part.route != &r {
-				feed(app, &r, &part, is_after = i > len(r.before))
+			if step := step_named(app.routes[:], name); step == look_up {
+				is_always_looked_up = true
+			} else {
+				append(&order, part_of(app, &r, step, i))
 			}
+		}
+		append(&order, part_of(app, &r, &r, len(r.before) if len(r.after) > 0 else FOR_NOBODY))
+		for name in r.after {
+			append(&order, part_of(app, &r, step_named(app.routes[:], name), FOR_NOBODY))
+		}
+		r.order, r.when_old = order[:], order[:]
+		if order[0].keeps != AS_CALLER || is_always_looked_up {
+			continue
+		}
+		r.order = order[1:]
+		switch {
+		case r.gives != .None:
+			complain(app, r.loc, "%s: it gives a token to somebody who has one, so %s has to run before it. Otherwise a token could be made fresh for ever", r.pattern, look_up.pattern)
+		case r.waits && look_up.stores:
+			complain(app, r.loc, "%s: it waits, and %s may have to ask the database before it does", r.pattern, look_up.pattern)
 		}
 	}
 }
 
-// feed finds every field of the input of a step in the input of an operation, by its name and its type.
+// find_look_up finds the step that looks up again who is calling. It only reads, and it returns what a token holds.
 @(private = "file")
-feed :: proc(app: ^App, r: ^Route, part: ^Part, is_after: bool) {
-	fields := runtime.type_info_base(request_type(part.route)).variant.(^runtime.Type_Info_Struct)
-	given := runtime.type_info_base(request_type(r)).variant.(^runtime.Type_Info_Struct)
+find_look_up :: proc(app: ^App) {
+	for &r in app.routes {
+		if r.every == "" {
+			continue
+		}
+		every, ok := read_duration(r.every)
+		switch {
+		case app.token.look_up != nil:
+			complain(app, r.loc, "%s: %s looks up already who is calling", r.pattern, app.token.look_up.pattern)
+		case app.token.type == nil || r.data != app.token.type || r.caller != nil:
+			complain(app, r.loc, "%s: it says who is calling, so it returns what the tokens of this app hold, and has no caller itself", r.pattern)
+		case r.writes:
+			complain(app, r.loc, "%s: it looks up who is calling, so it may only read", r.pattern)
+		case !ok && r.every != "0s":
+			complain(app, r.loc, "%s: %q is not how old a token may get, which looks like 5m, 90s or 0s", r.pattern, r.every)
+		}
+		app.token.look_up, app.token.every = &r, every
+	}
+}
+
+// part_of finds every field of the input of a step, by its name and its type: in the input of the operation, in what its
+// handler answers, or in the token of the caller.
+@(private = "file")
+part_of :: proc(app: ^App, r, step: ^Route, keeps: int) -> Part {
+	part := Part {
+		route = step,
+		keeps = keeps,
+	}
+	if step == r {
+		return part
+	}
+	fields := runtime.type_info_base(request_type(step)).variant.(^runtime.Type_Info_Struct)
+	given := runtime.type_info_base(type_info_of(app.token.type) if keeps == AS_CALLER else request_type(r)).variant.(^runtime.Type_Info_Struct)
+	is_after := slice.contains(r.after[:], step.pattern[len(STEP):])
 	part.feeds = make([]Feed, fields.field_count)
 	for &f, i in part.feeds {
-		f = {to = fields.offsets[i], size = fields.types[i].size}
-		if part.route.fields[i].place == "answer" {
-			f.is_answer = true
+		f = {to = fields.offsets[i], size = fields.types[i].size, source = .Token if keeps == AS_CALLER else .Input}
+		if step.fields[i].place == "answer" {
+			f.source = .Answer
 			if !is_after || r.data != fields.types[i].id {
-				complain(app, r.loc, "%s: %s wants its answer as a %v, and that is not what it has when the step runs", r.pattern, part.route.pattern, fields.types[i].id)
+				complain(app, r.loc, "%s: %s wants its answer as a %v, and that is not what it has when the step runs", r.pattern, step.pattern, fields.types[i].id)
 			}
 			continue
 		}
-		at := field_named(given, part.route.fields[i].name)
+		at := field_named(given, step.fields[i].name)
 		if at < 0 || given.types[at].id != fields.types[i].id {
-			complain(app, r.loc, "%s: %s wants a %s, and its input has none, or one of another type", r.pattern, part.route.pattern, part.route.fields[i].name)
+			complain(app, r.loc, "%s: %s wants a %s, and %s has none, or one of another type", r.pattern, step.pattern, step.fields[i].name, "the token" if keeps == AS_CALLER else "its input")
 			continue
 		}
 		f.from = given.offsets[at]
 	}
+	return part
 }
 
 @(private = "file")

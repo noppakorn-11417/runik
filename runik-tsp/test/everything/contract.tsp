@@ -124,6 +124,15 @@ model OwesUs is Failure<402, "owes_us">;
 
 model SeenAlready is Failure<409, "seen_already">;
 
+/** Whoever asks is no customer any more. */
+model LoggedOut is Failure<401, "logged_out">;
+
+/** Who a visitor is by now. */
+@step
+@every("5m")
+@reads(Customer)
+op visitorNow(customer: Customer.id, nick?: string): Visitor | LoggedOut;
+
 /** A customer who still has to pay for something gets nothing more. */
 @step
 @reads(Order, Customer)
@@ -220,8 +229,8 @@ interface Visits {
 @after(keepLook)
 @useAuth(Bearer<Visitor>)
 interface CustomerOrders {
-  /** What a GET answers can be kept too. */
-  @before(smallNumbers)
+  /** What a GET answers can be kept too. This one is always sure of who asks. */
+  @before(smallNumbers, visitorNow)
   @get
   @reads(Order)
   read(@path customer: Customer.id, @path id: Order.id): NamedOrder | NotFound | OwesUs | SeenAlready;

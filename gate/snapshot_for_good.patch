@@ -1,0 +1,16 @@
+One request with an old token gives its operation a snapshot from then on, which every later request pays for.
+
+expect: test FAILED
+shows: an_old_token_is_a_matter_of_its_turn()]
+
+--- a/runik/postgres/postgres.odin
++++ b/runik/postgres/postgres.odin
+@@ -1321,7 +1321,7 @@
+ 	role := &store.roles[t.route.number]
+ 	// A handler in the program cannot start again, so it cannot find out on the way that it needs a snapshot. And when a
+ 	// login is looked up first, that is one question more: true for this turn, and not for its operation.
+-	h.mode = .Write if t.route.writes else .Snapshot if t.native || t.is_old || sync.atomic_load(&role.asks_more) else .Alone
++	h.mode = .Write if t.route.writes else .Snapshot if t.native || sync.atomic_load(&role.asks_more) else .Alone
+ 	h.asked, h.ending, h.again, h.fault, h.role = 0, .No, false, {}, ""
+ 	if store.tries && t.route.writes {
+ 		lost: string
