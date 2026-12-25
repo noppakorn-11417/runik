@@ -1,5 +1,5 @@
 #!/bin/sh
-# go.sh <json|http> <seconds> [switches of libFuzzer]: runs a built fuzzer, e.g. tools/fuzz/go.sh http 60.
+# go.sh <json|http|ws> <seconds> [switches of libFuzzer]: runs a built fuzzer, e.g. tools/fuzz/go.sh http 60.
 # Tracked regression inputs live in tools/fuzz/corpus/<name>/; newly discovered inputs stay in build/fuzz/corpus/<name>/.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
