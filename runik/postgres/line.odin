@@ -90,6 +90,7 @@ Held :: struct {
 	turn:       ^runik.Turn,
 	store:      ^Store,
 	mode:       Mode,
+	role:       string, // whose rights its transaction has now
 	line:       ^Line, // held from the first question of a transaction to its end
 	connection: int, // of the line, when the transaction began on it
 	asked:      int, // questions of this try
@@ -560,11 +561,10 @@ listen :: proc(line: ^Line) {
 ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -> runik.Step {
 	t := h.turn
 	store := h.store
-	role := &store.roles[t.route.number]
-	n := h.asked
-	if n > 0 && h.mode == .Alone {
+	role := &store.roles[runik.runs_now(t).number]
+	if h.asked > 0 && h.mode == .Alone {
 		// Two questions have to see the same moment, so this operation needs a transaction from now on.
-		sync.atomic_store(&role.asks_more, true)
+		sync.atomic_store(&store.roles[t.route.number].asks_more, true)
 		if h.line != nil && h.line.connection == h.connection {
 			h.again, h.ending = true, .Rollback
 			order_on(h.line, h, ROLLBACK)
@@ -673,7 +673,8 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 	}
 	h.key = statement.key
 	h.sent = time.tick_now()
-	if role.name != "" && (n == 0 || h.mode == .Alone) {
+	if role.name != "" && (h.mode == .Alone || h.role != role.name) {
+		h.role = role.name
 		order_on(line, h, role.order)
 	}
 	if locks.text != "" {

@@ -45,6 +45,13 @@ rows_adapter := runik.Adapter {
 			return .Done
 		}
 		sync.guard(&kept.lock)
+		if kept.loses > 0 {
+			// Somebody else was first, and has added a row to the first table.
+			kept.loses -= 1
+			kept.next[0] += 1
+			append(&kept.tables[0], Entry{kept.next[0], fmt.aprintf(`{{"id":%d,"name":"in the way","tags":[],"last":"none"}}`, i64(kept.next[0]))})
+			return .Again
+		}
 		for change in (^Changes)(t.held).list {
 			entries := &kept.tables[change.table]
 			i, found := search(entries[:], change.id)
@@ -69,6 +76,7 @@ Kept :: struct {
 	lock:   sync.Mutex,
 	tables: [][dynamic]Entry, // in id order
 	next:   []runik.Id, // the last id of each table that was given out
+	loses:  int, // so many turns lose against somebody else when they are over, and start from nothing
 }
 
 Entry :: struct {

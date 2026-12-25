@@ -100,6 +100,111 @@ a_handler_knows_its_caller :: proc(t: ^testing.T) {
 	}
 }
 
+// A turn with steps gives the same in the sandbox, where it starts again after every question that any of them asks,
+// as in this program, where none of them ever starts again.
+@(test)
+steps_are_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	native_app, inside_app: runik.App
+	native, inside := &native_app, &inside_app
+	testing.expect_value(t, runik.open(native, contract), "")
+	defer runik.close(native)
+	expect_open(t, inside)
+	defer runik.close(inside)
+	memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+	defer runtime.arena_destroy(&memory)
+	context.allocator = runtime.arena_allocator(&memory)
+	who := Visitor{name = "ann"}
+
+	// What a turn has said and answered, with N for the random number that went through all of its hands.
+	around :: proc(app: ^runik.App, who: ^Visitor, number: int) -> (out: runik.Outcome, said: string) {
+		out, _ = runik.call(app, "POST", "/around", fmt.aprintf(`{{"number":%d,"words":["one","two"]}}`, number), who)
+		b := strings.builder_make()
+		fmt.sbprintln(&b, out.status, out.response)
+		rest := out.log
+		for line in strings.split_lines_iterator(&rest) {
+			_, _, message := strings.partition(line, ".odin:") // a line of the log says where in the handlers it comes from
+			fmt.sbprintln(&b, message[strings.index_byte(message, ' ') + 1:])
+		}
+		said = strings.to_string(b)
+		if at := strings.index(said, `"size":`); at >= 0 {
+			number := said[at + len(`"size":`):]
+			said, _ = strings.replace_all(said, number[:strings.index_byte(number, ',')], "N")
+		}
+		return
+	}
+	SAYS :: `200 {{"id":%d,"name":"ann, two, 1","tags":["of %d"],"size":N,"last":"none"}}
+POST /around for ann, N
+2 words, N
+POST /around, ["one", "two"], N
+`
+	KEPT :: `{{"id":%d,"name":"ann, two, 1","tags":["one","two"],"last":"none"}}`
+	for app in ([]^runik.App{native, inside}) {
+		_, said := around(app, &who, 0)
+		testing.expect_value(t, said, fmt.aprintf(SAYS, 1, 0))
+		_, said = around(app, &who, REFUSES_FIRST)
+		testing.expect_value(t, said, "409 {\"error\":\"refused\",\"message\":\"the first step refuses\"}\n")
+		out: runik.Outcome
+		out, said = around(app, &who, REFUSES_LAST)
+		testing.expect_value(t, out.response, `{"error":"refused","message":"the last step refuses"}`)
+		testing.expect_value(t, strings.count(said, "\n"), 4)
+		// The row that the handler made is gone with it, and only its id was used.
+		_, said = around(app, &who, 0)
+		testing.expect_value(t, said, fmt.aprintf(SAYS, 3, 1))
+		rows, _ := runik.call(app, "GET", "/things", "")
+		testing.expect_value(t, rows.response, fmt.aprintf("[" + KEPT + "," + KEPT + "]", 1, 3))
+	}
+
+	// Only the sandbox survives a step that crashes, and there nothing of the turn stays either.
+	out, _ := around(inside, &who, CRASHES_LAST)
+	testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, "last: Bounds check failed: 3 is out of range 0..<2"), "%d %s", out.status, out.fault)
+	// A handler that needs more stack than there is at first starts again with the step before it.
+	DEEP :: 300
+	deep, said := around(inside, &who, DEEP)
+	testing.expectf(t, deep.status == 200 && strings.contains(deep.response, "ann, two, 301"), "%d %s", deep.status, deep.fault)
+	testing.expect_value(t, strings.count(said, "\n"), 4)
+	for &r in inside.routes {
+		testing.expectf(t, sync.atomic_load(&r.deep) == (r.pattern == "POST /around"), "%s: %v", r.pattern, r.deep)
+	}
+	rows, _ := runik.call(inside, "GET", "/things", "")
+	testing.expect_value(t, strings.count(rows.response, `"id":`), 3)
+}
+
+// A step can change what it was given of any JSON, as deep as it goes, and the client gets what the handler has returned.
+@(test)
+a_step_changes_no_answer :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	BODY :: `{"k":0,"document":{"a":["x",["y","z"],{"b":[1,2.5,null,true]}],"c":[]}}`
+	for module in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		alone, _ := runik.call(&app, "POST", "/json", BODY)
+		kept, _ := runik.call(&app, "POST", "/json/kept", BODY)
+		testing.expect_value(t, alone.response, `{"a":[{"b":[true,null,2.5,1]},["z","y"],"x"],"c":[]}`)
+		testing.expect_value(t, kept.response, alone.response)
+	}
+}
+
+// A turn that lost against another one starts from nothing, and its steps with it: what they returned before may not be
+// true any more.
+@(test)
+steps_run_again_with_their_turn :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for module in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		(^Kept)(app.held).loses = 2
+		memory: runtime.Arena // see every_word_says_the_same_in_the_sandbox
+		defer runtime.arena_destroy(&memory)
+		context.allocator = runtime.arena_allocator(&memory)
+		who := Visitor{name = "ann"}
+		out, _ := runik.call(&app, "POST", "/around", `{"number":0,"words":["one","two"]}`, &who)
+		testing.expectf(t, out.status == 200 && strings.contains(out.response, `"tags":["of 2"]`), "%d %s %s", out.status, out.response, out.fault)
+	}
+}
+
 @(test)
 nothing_is_remembered :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -443,7 +548,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		// Nor may it let time pass: it has no @waits.
 		{`(call $ask_for (i64.const 13) (i64.const 0) (i64.const 0))`, "list: it waits, and its operation has no @waits"},
 		// Everybody may call it, so it does not get to know who does.
-		{`(call $ask_for (i64.const 14) (i64.const 0) (i64.const 0))`, "list: it asks who is calling, and everybody may call its operation"},
+		{`(call $ask_for (i64.const 14) (i64.const 0) (i64.const 0))`, "list: it asks who is calling, and its caps have no caller"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.
@@ -535,6 +640,94 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 	app: runik.App
 	testing.expect(t, runik.open(&app, contract, module = {1, 2, 3}) != "")
 	runik.close(&app)
+}
+
+// The program says which step runs now and what it may do, and a module cannot go another way. These are written by
+// hand, as in a_module_is_not_trusted, and answer POST /around: a step that may read, a handler that may create, and a
+// step that may read and update.
+@(test)
+a_module_cannot_leave_its_step :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	// $n counts the starts of the module, because nobody wipes a global.
+	MODULE :: `(module (import "runik" "ask" (func $ask (param i32) (result i64))) (import "runik" "take" (func $take (param i32)))
+		(memory (export "memory") 1) (global (export "__stack_pointer") (mut i32) (i32.const 0)) (global $n (mut i64) (i64.const 0))
+		(func $put (param $at i32) (param $value i64) (i64.store (local.get $at) (local.get $value)))
+		(func $ask_for (param $verb i64) (param $value i64)
+			(call $put (i32.const 0) (local.get $verb)) (call $put (i32.const 48) (local.get $value)) (call $put (i32.const 56) (i64.const 65536)) (drop (call $ask (i32.const 0))))
+		(func $finish (param $failure i64)
+			(call $put (i32.const 256) (i64.const 512)) (call $put (i32.const 264) (local.get $failure)) (call $put (i32.const 296) (i64.const 65536))
+			(call $ask_for (i64.const 8) (i64.const 256)))
+		(func (export "turn")
+			(call $ask_for (i64.const 6) (i64.const 0)) (call $take (i32.const 128))
+			(if (i64.eq (i64.load (i32.const 128)) (i64.const -1))
+				(then (call $ask_for (i64.const 10) (i64.const %d)) (return)))
+			(global.set $n (i64.add (global.get $n) (i64.const 1)))
+			%s))`
+	print: u64
+	{
+		app: runik.App
+		expect_open(t, &app)
+		print = app.fingerprint
+		runik.close(&app)
+	}
+	READ :: `(call $ask_for (i64.const 0) (i64.const 0)) `
+	CREATE :: `(call $ask_for (i64.const 2) (i64.const 512)) `
+	UPDATE :: `(call $ask_for (i64.const 3) (i64.const 512)) `
+	START :: `(call $ask_for (i64.const 6) (i64.const 0)) `
+	CALLER :: `(call $ask_for (i64.const 14) (i64.const 0)) `
+	GIFT :: `(call $ask_for (i64.const 15) (i64.const 0)) ` // the one at $limit, which is 0 at first
+	LIMIT_1 :: `(call $put (i32.const 32) (i64.const 1)) `
+	LIMIT_BELOW :: `(call $put (i32.const 32) (i64.const -1)) `
+	NEXT :: `(call $finish (i64.const 0)) `
+	READ_AT_FIRST :: `(if (i64.eq (global.get $n) (i64.const 1)) (then ` + READ + `)) `
+	READ_LATER :: `(if (i64.gt_u (global.get $n) (i64.const 1)) (then ` + READ + `)) `
+	NO_GIFT :: "it asks for what a step before it has returned, and there is no such step"
+	SOMETHING_ELSE :: "it asked something else when it started again"
+	cases := []struct {
+		turn, fault: string,
+	} {
+		{``, "first: it ended without an answer"},
+		{CREATE, "first: it asks to Create table 0, which the contract does not let it"},
+		{UPDATE, "first: it asks to Update table 0, which the contract does not let it"},
+		{GIFT, "first: " + NO_GIFT},
+		// To ask where it is does not take it any further.
+		{START + START + START + CREATE, "first: it asks to Create table 0"},
+		{NEXT, "middle: it ended without an answer"},
+		{NEXT + READ, "middle: it asks to Read table 0, which the contract does not let it"},
+		{NEXT + UPDATE, "middle: it asks to Update table 0, which the contract does not let it"},
+		{NEXT + LIMIT_1 + GIFT, "middle: " + NO_GIFT},
+		{NEXT + LIMIT_BELOW + GIFT, "middle: " + NO_GIFT},
+		{NEXT + NEXT, "last: it ended without an answer"},
+		{NEXT + NEXT + CREATE, "last: it asks to Create table 0, which the contract does not let it"},
+		{NEXT + NEXT + CALLER, "last: it asks who is calling, and its caps have no caller"},
+		{NEXT + NEXT + GIFT, "last: " + NO_GIFT},
+		{NEXT + NEXT + NEXT + READ, "last: it asks for something outside its turn"},
+		{NEXT + NEXT + NEXT + NEXT, "last: it asks for something outside its turn"},
+		// Each has failures of its own, and the handler has none.
+		{`(call $finish (i64.const 2))`, "first: it failed in a way the contract does not have"},
+		{NEXT + `(call $finish (i64.const 1))`, "middle: it failed in a way the contract does not have"},
+		// When it starts again each of them has to ask what it asked, and nobody else may get the answer.
+		{READ_AT_FIRST + NEXT + NEXT + NEXT, "first: " + SOMETHING_ELSE},
+		{NEXT + NEXT + READ_AT_FIRST + NEXT, "last: " + SOMETHING_ELSE},
+		{READ_LATER + NEXT + NEXT + READ + NEXT, "first: " + SOMETHING_ELSE},
+	}
+	ask :: proc(t: ^testing.T, print: u64, turn: string) -> runik.Outcome {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = assemble(t, fmt.aprintf(MODULE, i64(print), turn))), "")
+		defer runik.close(&app)
+		who := Visitor{name = "ann"}
+		out, _ := runik.call(&app, "POST", "/around", `{"number":0,"words":["one"]}`, &who)
+		return out
+	}
+	for c in cases {
+		out := ask(t, print, c.turn)
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
+	}
+	// This one does everything right, and so does one whose first step refuses.
+	right := ask(t, print, CALLER + READ + READ + NEXT + GIFT + CALLER + CREATE + NEXT + READ + NEXT)
+	testing.expectf(t, right.response == `{"id":0,"name":"","tags":[],"last":"none"}`, "%d %s %s", right.status, right.response, right.fault)
+	refused := ask(t, print, READ + `(call $finish (i64.const 1))`)
+	testing.expectf(t, refused.status == 409, "%d %s", refused.status, refused.fault)
 }
 
 @(private = "file")

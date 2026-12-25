@@ -11,7 +11,7 @@ One request is one turn, and it goes through one seam, whether it comes from HTT
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
 - `runik/postgres` and `runik/sqlite` are the adapters. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
 - An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes`, `shop` and `teams` on both in that way.
-- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `teams/`, an app with logins, where notes belong to a team; `hello/`, an app without a database, with a page in `web/` that calls its operation.
+- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `teams/`, an app with logins and steps, where notes belong to a team; `hello/`, an app without a database, with a page in `web/` that calls its operation.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
 They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
@@ -34,8 +34,10 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
 2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401.
 3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
-4. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
-5. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
+4. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure.
+5. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
+6. **Steps after the handler** run when it has succeeded. When one of them fails, what the handler wrote is undone too.
+7. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
 
 **A handler can start again.** When the answer of the database is not there yet, that run of the handler ends right there. Once the answer comes, the handler starts again from its first line, and gets the answers to what it has asked before at once. The time, the input and the answers are the same every time, so it does the same every time. While it waits, no thread stands still, and the app holds on to nothing. A handler that asks something else when it starts again gets a 500.
 
@@ -59,6 +61,20 @@ What an app knows of whoever calls is a model of the contract with `@token("30d"
 - **To change the key,** add the new one as the second line on every server, make it the first, and take the old one out when all of its tokens are over. Nobody notices.
 - **When a key got out,** or when a backup of the database was put back, put a new one in its place. Then everybody has to log in again. After a backup the ids of rows count on from where they were then, so an old token could mean the login of somebody else.
 - `build/teams_release token --token-keys <file> '{"login":1001,"user":1,"role":"admin"}'` prints a token for somebody, to try an app with.
+
+## Steps
+
+A step is an operation with `@step` in the contract. It has rights, queries and failures, and its handler looks like any other. It has no address, so no client can call it. `@before(member)` and `@after(audit)` say where it runs: at one operation, at all of an interface, or at all of a namespace. Other frameworks call this middleware.
+
+- **What it gets.** Its parameters come from the input of the operation, by name and type: `member(team: int64)` fits every operation that takes a `team: int64`. `caps.caller` is there as in any operation, and `caps.operation` says for which one it runs, such as `POST /teams/:team/notes`.
+- **Before the handler** it can end the request with a failure. What it returns is in the caps of the handler, in the field with its name: `caps.member`. Other steps do not get it, because each of them can also run where this one does not.
+- **After the handler** it can get what the operation answers, in a parameter with `@answer`. It can write and it can fail, and then nothing of the turn is saved. It cannot change the answer, and it does not run when the handler has failed.
+- **The order.** First come the steps before the handler: those of the namespace, then of the interface, then of the operation. After the handler it is the other way around. Several in one `@before` or `@after` run in the order in which they stand there.
+- **All of it is one turn,** with one time, one transaction and one instance of the sandbox. The limits of a turn count for all of it together. A turn that starts again begins with the first line of the first step.
+- **Each has its own rights.** What only a step may do, the handler cannot do, and the other way around. The program outside the sandbox knows what runs and in which order, and holds each question to the rights of the one that runs now. So does the database. A turn is one that writes when its handler or any of its steps may write.
+- **An operation names the failures of its steps,** as in `Note[] | NoMember`, so whoever reads it sees all that it can answer. The handler itself cannot fail with these.
+- **At a `GET`** a step before the handler may only read. One after it may also add rows, to keep who looked at what. Every such `GET` is a turn that writes, and on SQLite those go one at a time.
+- **What does not go together** is refused by `./generate`, with the line: a step with a page, with a wait or with steps of its own; one with the name of a table; one that needs a caller, where everybody may call; and a step that asks the database before a handler that waits.
 
 ## What a client may send
 
@@ -284,6 +300,7 @@ time  caller  operation  input  status  response  writes
 - A column with nothing in it is `-`.
 - `caller` is who sends the request, as JSON with what the handler gets in `caps.caller`. It is never a token, so stories and `replay` need no key. For an operation that everybody may call it is `-`. When it is `-` for one that needs a login, the answer is the 401 of the framework.
 - For an operation that answers with a token, `response` is what is in it.
+- A step can be asked by itself: `operation` is its name, as in `step member`, and `input` its parameters. At an operation the stories have to show each failure of its steps. That a step succeeds counts wherever it ran.
 - `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`.
 - Stories, replays and records use a place of their own. On Postgres that is a schema called `runik_try_<number>` in the database that `DATABASE_URL` names, and on SQLite a file in the folder of the machine for temporary files. It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
 - When the file of `--record` is there already, the app starts from the rows that the file tells of, and adds its lines at the end.
@@ -297,7 +314,7 @@ time  caller  operation  input  status  response  writes
 
 `<app>/memory.txt` says how much memory in the sandbox a request of each operation takes at most in the stories. The numbers are the same on every machine, rounded up to a power of two and at least 1 KB. When an operation takes more than that, the step `stories` fails. `./generate` writes the new size, for a human to look at and to accept with `./accept`. It keeps the old one for as long as that is enough, and makes it smaller when less than a quarter of it is used, so a small change does not change the file. Twice as much is always seen, and less than that may not be. The numbers are only as good as the data in the stories.
 
-The step `caught` of `./check` looks at whether the stories notice a handler that is wrong. It writes a copy of the handlers and the SQL that has every small mistake it can make, switches them on one at a time, and runs the stories. A mistake that no story notices needs another story, or a reason in `<app>/uncaught.txt`, which a human has to accept with `./accept`. This copy is not in the program that `./release` builds.
+The step `caught` of `./check` looks at whether the stories notice a handler that is wrong. It writes a copy of the handlers and the SQL that has every small mistake it can make, switches them on one at a time, and runs the stories. Then it lets each operation do without each of its steps, one at a time. A mistake that no story notices needs another story, or a reason in `<app>/uncaught.txt`, which a human has to accept with `./accept`. This copy is not in the program that `./release` builds.
 
 In a block with nothing in it to make wrong, such as a `case` that only returns a value, the mistake is to stop the program right there, so every story that gets there notices it. When none does, `./check` says "no story goes into ...", and somebody has to write one that does.
 

@@ -122,14 +122,35 @@ Count_Answer :: struct {
 	count: i64,
 }
 
+// The steps around Count: one that some story notices, and one that none can.
+Few :: #type proc(caps: ^Few_Caps, input: Count_Request) -> Few_Error
+Few_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+}
+Few_Error :: union {
+	Closed,
+}
+
+Told :: #type proc(caps: ^Told_Caps, input: Told_Request)
+Told_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+}
+Told_Request :: struct {
+	answer: Count_Answer `from:"answer"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "items", Item)
+	runik.step(app, "step few", Few, few)
+	runik.step(app, "step told", Told, told)
 	runik.route(app, "POST /items", Items, items)
 	runik.route(app, "POST /numbers", Numbers, numbers)
 	runik.route(app, "POST /merge", Merge, merge)
 	runik.route(app, "GET /sum/:count", Sum, sum)
 	runik.route(app, "GET /cheap", Cheap, cheap)
-	runik.route(app, "GET /count/:upto", Count, count)
+	runik.route(app, "GET /count/:upto", Count, count, before = {"few"}, after = {"told"})
 	runik.queries(app, #load_directory("queries"))
 }
 

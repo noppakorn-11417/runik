@@ -38,6 +38,24 @@ function addLimits(schema) {
   for (const part of Object.values(schema)) addLimits(part);
 }
 
+// No client can call a step, so the document has none, and nothing that only a step has.
+function dropSteps(document, steps) {
+  for (const { path } of steps) delete document.paths[path];
+  const { schemas = {}, ...components } = document.components ?? {};
+  const used = new Set();
+  const look = (part) => {
+    if (part === null || typeof part !== "object") return;
+    const name = typeof part.$ref === "string" ? part.$ref.replace(/^#\/components\/schemas\//, "") : undefined;
+    if (name !== undefined && !used.has(name)) {
+      used.add(name);
+      look(schemas[name]);
+    }
+    for (const inner of Object.values(part)) look(inner);
+  };
+  look({ ...document, components });
+  for (const name of Object.keys(schemas)) if (!used.has(name)) delete schemas[name];
+}
+
 export async function writeOpenApi(program, contract) {
   const [{ document, diagnostics }] = await getOpenAPI3(program, {
     "openapi-versions": ["3.1.0"],
@@ -45,6 +63,7 @@ export async function writeOpenApi(program, contract) {
     "seal-object-schemas": true,
   });
   program.reportDiagnostics(diagnostics);
+  if (contract.steps.length > 0) dropSteps(document, contract.steps);
   addLimits(document);
 
   // HTTP/1.1 does not tell a body that is empty from one that is not there, and an empty text or empty bytes

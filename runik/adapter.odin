@@ -74,6 +74,7 @@ Step :: enum u8 {
 // Ask is one question of a handler, and the room for its answer. It lives as long as the turn.
 Ask :: struct {
 	verb:    Verb, // Read, Find, Create, Update, Drop or Query
+	by:      int, // the place in Turn.order of the step or the handler that asks
 	row:     ^runtime.Type_Info, // what one row of the answer is
 	// For the five words.
 	table:   ^Table,

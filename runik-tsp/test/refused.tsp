@@ -349,3 +349,103 @@ interface Passes {
 interface Stocks {
   @post @creates(Stock) add(item: string, code: string): Stock; //! nobody writes the rows of Stock: they stand in data/stock.json
 }
+
+// Steps.
+@step
+@reads(Thing)
+op look(id: Thing.id): Plain | NotFound;
+@step
+@creates(Plain)
+op adds(): void; //! @creates(Plain): Plain has no @table
+@step
+@creates(Stock)
+op stocks(): void; //! nobody writes the rows of Stock: they stand in data/stock.json
+@step
+@creates(Again)
+op makes(): void;
+@step
+@updates(Again)
+op changes(): void;
+@step
+op judges(@answer plain: Plain): void;
+@step
+@useAuth(Bearer<Pass>)
+op knows(): void;
+
+@step
+@route("/addressed") //! a step cannot have @route: it is a part of the operations that name it
+@get //! a step cannot have @get: it is a part of the operations that name it
+@waits //! a step cannot have @waits: it is a part of the operations that name it
+@page("pages/a.html") //! a step cannot have @page: it is a part of the operations that name it
+@before(look) //! a step cannot have @before: it is a part of the operations that name it
+@after(look) //! a step cannot have @after: it is a part of the operations that name it
+op addressed(): Plain;
+@step
+op things(): Plain; //! the step things has the name of a table, and a handler could have both in its caps
+@step
+op now(): Plain; //! now cannot be the name of a step: a handler finds what it gives in caps.now
+@step
+op asks(
+  @query id: Thing.id, //! a parameter of a step cannot have @query: it comes from the input of an operation, and that says it
+  @minLength(1) name: string, //! a parameter of a step cannot have @minLength: it comes from the input of an operation, and that says it
+  limit?: int32 = 5, //! a parameter of a step has no default: the operation says what is there when a client leaves it out
+  @answer plain?: Plain, //! the answer is always there
+): void;
+@step
+op gives(): Bearer<Pass>; //! a step gives no token to the client: return Pass itself
+
+@route("/steps")
+interface Steps {
+  @step
+  look(): void; //! two steps are called look
+
+  @route("/a")
+  @before(Caps.write, look) //! write is no step: put @step on it
+  @after(look)
+  @post
+  again(id: Thing.id): void | NotFound; //! the step look runs twice here
+
+  @route("/b")
+  @before(look)
+  @post
+  lacks(): void | NotFound; //! the step look wants id: Refused.Thing.id, and this operation has no such input
+
+  @route("/c")
+  @before(look)
+  @post
+  differs(id: string): void; //! the step look wants id: Refused.Thing.id, and here it has another type | the step look can fail with Not_Found: say so in what the operation answers
+
+  @route("/d")
+  @useAuth(NoAuth)
+  @after(knows)
+  @post
+  open(): void; //! the step knows looks at who is calling, and everybody may call this operation
+
+  @route("/e")
+  @before(makes)
+  @after(changes)
+  @get
+  reads(): void; //! before the handler of a GET nothing may change, and the step makes may write | after the handler of a GET a step may read and add rows, and the step changes may do more
+
+  @route("/f")
+  @before(look)
+  @waits
+  @post
+  waits(id: Thing.id): void | NotFound; //! @waits has to come before the first question to the database, and the step look asks it before the handler runs
+
+  @route("/g")
+  @before(judges)
+  @post
+  early(): Plain; //! the step judges wants the answer, and it runs before there is one
+
+  @route("/h")
+  @after(judges)
+  @post
+  other(): Thing; //! the step judges wants the answer as Refused.Plain, and that is not what it is here
+
+  @route("/i")
+  @post
+  marked(
+    @answer plain: Plain, //! @answer belongs on a parameter of a step
+  ): void;
+}

@@ -47,6 +47,16 @@ model Note {
   title: string;
 }
 
+/** Who made which note, and when. */
+@table("audits")
+model Audit {
+  id: Id;
+  user: User.id;
+  at: utcDateTime;
+  operation: string;
+  note: Note.id;
+}
+
 /** What the app knows of whoever asks. */
 @token("30d")
 model Session {
@@ -54,6 +64,16 @@ model Session {
   user: User.id;
   role: Role;
 }
+
+/** Who is no member of the team hears nothing of its notes. */
+@step
+@reads(Member)
+op member(team: int64): Member | NoMember;
+
+/** Keeps who made a note. */
+@step
+@creates(Audit)
+op audit(@answer note: Note): void;
 
 @route("/session")
 interface Sessions {
@@ -64,14 +84,15 @@ interface Sessions {
 }
 
 @route("/teams/{team}/notes")
+@before(member)
 interface TeamNotes {
   /** The newest notes of a team. */
   @get
-  @reads(Note, Member)
+  @reads(Note)
   list(@path team: int64): Note[] | NoMember;
 
+  @after(audit)
   @post
   @creates(Note)
-  @reads(Member)
   create(@path team: int64, @minLength(1) @maxLength(80) title: string): Note | NoMember;
 }
