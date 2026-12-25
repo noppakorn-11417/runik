@@ -8,6 +8,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:terminal"
+import "paseto"
 
 // run is the whole main procedure of an app.
 run :: proc(contract: proc(app: ^App)) {
@@ -27,7 +28,10 @@ USAGE :: `usage:
                         the database that DATABASE_URL names. The handlers run in the sandbox, so this
                         program has to have their module inside, as ./release builds it
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
-                        The app asks nobody who they are: whatever can reach the address can use it
+                        Whatever can reach the address can use every operation that needs no login
+    --token-keys <file> the keys of the tokens, for an app that has logins: one in each line, as the
+                        command key prints it. The first one seals, and all of them open. When the file
+                        changes, the next requests get the new keys, without a restart
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
     --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers
     --certificate <file> the certificate of --https with its chain, and
@@ -49,6 +53,10 @@ USAGE :: `usage:
   stories <dir>         run every story in a directory, and check that together they show every way an
                         operation can end
     --memory <file>     write how much memory each operation took at most in the sandbox
+  key                   print a new key for --token-keys. Whoever has it can log in as anybody
+  token <who>           print a token for somebody, to try the app with: <who> is JSON with what a token
+                        holds, such as {"user":1}
+    --token-keys <file> the keys that the app has
   database              print which database this app was built for
   queries <file>        print as JSON what the database says about each line of the file: the pattern of an
                         operation, a tab, and a query that it asks. For ./check
@@ -105,6 +113,9 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 		case rest[i] == "--key" && i + 1 < len(rest):
 			o.key = rest[i + 1]
 			i += 1
+		case rest[i] == "--token-keys" && i + 1 < len(rest):
+			o.token_keys = rest[i + 1]
+			i += 1
 		case o.argument == "":
 			o.argument = rest[i]
 		}
@@ -118,7 +129,7 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	}
 	when DEV {
 		if name == "opens" {
-			return opens(contract)
+			return opens(contract, o)
 		}
 	}
 	problem := USAGE
@@ -140,6 +151,11 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 		}
 	case name == "queries" && argument != "":
 		return describe_queries(contract, argument)
+	case name == "key", name == "token" && argument != "":
+		text: string
+		if text, problem = token_command(contract, name, o); problem == "" {
+			fmt.println(text)
+		}
 	case name == "database":
 		fmt.println(the_adapter.name if the_adapter != nil else "none")
 		return 0
@@ -162,10 +178,53 @@ Options :: struct {
 	https:       string, // its port
 	certificate: string,
 	key:         string,
+	token_keys:  string,
 	native:      bool,
 	quiet:       bool,
 	compress:    bool,
 	no_database: bool,
+}
+
+// token_command makes a new key, or the token of somebody. It needs the contract and no database.
+@(private)
+token_command :: proc(contract: proc(app: ^App), name: string, o: Options) -> (text, problem: string) {
+	app: App
+	defer close(&app)
+	if problem = read_contract(&app, contract, nil); problem != "" {
+		return "", strings.clone(problem)
+	}
+	if problem = keys_missing(&app, "k4.local." if name == "key" else o.token_keys); problem != "" {
+		return
+	}
+	if name == "key" {
+		key := new_key()
+		return paseto.write_key(&key), ""
+	}
+	who: rawptr
+	if who, problem = from_json(o.argument, type_info_of(app.token.type)); problem != "" {
+		return "", fmt.aprintf("who the token is for: %s", problem)
+	}
+	if app.keys, problem = read_keys(o.token_keys); problem != "" {
+		return
+	}
+	now := time_now()
+	claims, ok := write_claims(&app.token, {who, now, now + app.token.life})
+	if !ok || token_size(len(claims)) > paseto.LONGEST {
+		return "", "this does not fit into a token"
+	}
+	return seal_token(&app, claims), ""
+}
+
+// keys_missing says when an app and --token-keys do not go together.
+@(private)
+keys_missing :: proc(app: ^App, token_keys: string) -> (problem: string) {
+	switch {
+	case app.token.type == nil && token_keys != "":
+		return "this app has no logins: its contract has no @token, so there is nothing to make a key for"
+	case app.token.type != nil && token_keys == "":
+		return "this app has logins, so it needs a key for its tokens: --token-keys <file>, with a line that the command `key` of this program prints"
+	}
+	return ""
 }
 
 @(private)
@@ -241,6 +300,9 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 	} else if problem = open(&app, contract, os.get_env("DATABASE_URL", context.allocator), nil if o.native else module); problem != "" {
 		return strings.clone(problem) // close gives back what the app said
 	}
+	if problem = keys_missing(&app, o.token_keys); problem != "" {
+		return
+	}
 	app.quiet = o.quiet
 	return serve(&app, address, port, proc(server: ^http.Server) {
 		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
@@ -250,5 +312,5 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		if server.tls_socket != {} {
 			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
 		}
-	}, https)
+	}, https, o.token_keys)
 }

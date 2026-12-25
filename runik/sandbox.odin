@@ -838,6 +838,11 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	#partial switch q.verb {
 	case .Input:
 		return prepare(v, {type = request_type(t.route), values = one_value(v.input)})
+	case .Caller:
+		if t.caller == nil {
+			return stop(v, "it asks who is calling, and everybody may call its operation")
+		}
+		return prepare(v, {type = type_info_of(t.route.caller), values = one_value(t.caller)})
 	case .Finish:
 		done: Finish
 		copy_out(v, memory, q.value, type_info_of(Finish), &done, 0) or_return
@@ -902,6 +907,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Describe = {},
 		.Log      = {},
 		.Seed     = {},
+		.Caller   = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}

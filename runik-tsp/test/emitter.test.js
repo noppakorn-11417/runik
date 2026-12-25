@@ -73,6 +73,49 @@ test("tables need a database, and a database needs tables", async () => {
   assert.deepEqual(odd.told, ["4: ../x cannot be the name of a database: it is the name of a folder below runik"]);
 });
 
+test("an app with logins says who may call, so that nobody forgets a door", async () => {
+  const head = 'import "@typespec/http";\nimport "runik-tsp";\nusing Http;\nusing Runik;\n';
+  const session = '@token("30d") model Session { user: int64; }\n@route("/a") @get op a(): void;';
+  const forgotten = await generateText(`${head}@service namespace Forgotten;\n${session}`);
+  assert.deepEqual(forgotten.told, ["6: say who may call, so that nobody forgets it: @useAuth(Bearer<Session>) on the namespace, and @useAuth(NoAuth) on what is open to everybody"]);
+  const asked = await generateText(`${head}@service @useAuth(Bearer<Session>) namespace Asked;\n${session}`);
+  assert.deepEqual(asked.told, []);
+  assert.match(asked.odin, /runik\.token\(app, Session, "30d"\)/);
+  assert.match(asked.odin, /caller: Session,/);
+  const open = await generateText(`${head}@service @useAuth(NoAuth) namespace Open;\n${session}`);
+  assert.deepEqual(open.told, []);
+  assert.doesNotMatch(open.odin, /caller/);
+  const stored = await generateText(`${head}@service @useAuth(Bearer<Session>) @database("sqlite") namespace Stored;\n@table("sessions") @token("30d") model Session { id: Id; }`);
+  assert.deepEqual(stored.told, ["6: a token is no row of a table: give it a model of its own, with the id of the row in it"]);
+});
+
+test("a table keeps its place, also when who may call names it first", async () => {
+  const { odin } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @database("sqlite") @useAuth(Bearer<Session>) namespace Places;
+    @table("users") model User { id: Id; }
+    @table("logins") model Login { id: Id; user: User.id; }
+    @token("30d") model Session { login: Login.id; user: User.id; }
+    @route("/a") @get op a(): void;`);
+  assert.ok(odin.indexOf('"users"') < odin.indexOf('"logins"'), "the ids of a story depend on it");
+});
+
+test("the document says who has to log in, what a stranger hears, and that a token is a text", async () => {
+  const { openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths, components, security } = JSON.parse(openApi);
+  const stranger = { $ref: "#/components/schemas/Unauthenticated" };
+  assert.deepEqual(security, [{}]);
+  assert.deepEqual(components.securitySchemes.Bearer.scheme, "Bearer");
+  assert.deepEqual(components.schemas.Unauthenticated.properties.error.enum, ["unauthenticated"]);
+  const { get, put, post } = paths["/visit"];
+  assert.deepEqual([get.security, put.security, post.security], [[{ Bearer: [] }], [{ Bearer: [] }], undefined], "and what the whole document says is not said again");
+  assert.deepEqual(get.responses["401"].content["application/json"].schema, stranger);
+  assert.equal(post.responses["401"], undefined);
+  assert.equal(paths["/orders"].get.responses["401"], undefined);
+  for (const { responses } of [put, post]) assert.deepEqual(responses["200"].content, { "text/plain": { schema: { type: "string" } } });
+  assert.deepEqual(Object.keys(components.schemas).filter((name) => name.includes("Bearer")), [], "nothing is left of the model of TypeSpec");
+});
+
 test("a contract is one service", async () => {
   const none = await generateText('import "runik-tsp";\nnamespace Lost;');
   assert.deepEqual(none.told, ["0: a contract has one namespace with @service, this one has 0"]);

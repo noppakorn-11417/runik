@@ -10,8 +10,8 @@ One request is one turn, and it goes through one seam, whether it comes from HTT
 
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
 - `runik/postgres` and `runik/sqlite` are the adapters. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
-- An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes` and `shop` on both in that way.
-- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `hello/`, an app without a database, with a page in `web/` that calls its operation.
+- An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes`, `shop` and `teams` on both in that way.
+- Examples in this project: `notes/`, a small app that uses each word of the framework; `shop/`, an app that needs real SQL; `arena/`, an app that answers with HTML pages and reads tables that somebody else made; `teams/`, an app with logins, where notes belong to a team; `hello/`, an app without a database, with a page in `web/` that calls its operation.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
 They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
@@ -32,13 +32,33 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 ## The order of things
 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
-2. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
-3. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
-4. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
+2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401.
+3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
+4. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
+5. **Save** comes first, and the response after it. When the database cannot save, the answer is 503.
 
 **A handler can start again.** When the answer of the database is not there yet, that run of the handler ends right there. Once the answer comes, the handler starts again from its first line, and gets the answers to what it has asked before at once. The time, the input and the answers are the same every time, so it does the same every time. While it waits, no thread stands still, and the app holds on to nothing. A handler that asks something else when it starts again gets a 500.
 
 **Two turns that touch the same row.** The database decides. Turns that write always give the same result as if they had gone one at a time. The one that loses starts the whole turn again, with nothing left of the round before. After it has lost 8 times it gets to run alone, and after more than 64 the answer is 503. While it runs alone, writes to *every* table wait, and not only to those that it touches, because nobody knows at its start what it will write. Turns that have lost that often stand in line, for no longer than the app waits for the database (5 seconds). After that the answer is 503.
+
+## Logins
+
+What an app knows of whoever calls is a model of the contract with `@token("30d")`, such as `Session`. It travels sealed, in a token. `@useAuth(Bearer<Session>)` says that a call needs one, for the whole namespace, for an interface or for one operation. A handler finds the `Session` in `caps.caller`, and never sees a token or a key.
+
+- **Nobody forgets a door.** When an app has a `@token`, its namespace has to say who may call, or `./generate` refuses the contract. An operation that is open to everybody says so with `@useAuth(NoAuth)`. The files of `web/` go to everybody.
+- **A token** is a [PASETO](https://github.com/paseto-standard/paseto-spec) of the kind `v4.local`: sealed with a key of the app, which is the only one that can read or make it. Next to the fields of the `Session` it holds when it was made and when it ends. It comes in the header `Authorization: Bearer <token>`, and has at most 4,000 characters.
+- **It is opened outside the sandbox, before the body is read.** So nobody can have the app take 10 MB without a login. The connection of a client that is still sending is closed after the answer.
+- **One answer for every reason.** Without a token, or with one that was changed, is over, or belongs to another app or another key, the answer is 401 with `{"error":"unauthenticated","message":"log in first"}`, the same to the byte. So nobody learns what is wrong with a token. The log says it, once in ten seconds for each reason.
+- **A token of another app does not open,** also when it was sealed with the same key: the name of the app and of the model, such as `teams.Session`, is a part of what the seal covers.
+- **To give one out,** an operation answers with `Bearer<Session>`. Its handler returns a `Session`, and the client gets the token as a text. It is good for as long as `@token` says, counted from then.
+- **Who keeps an answer.** One that belongs to a caller has `Cache-Control: private, no-cache`. One that is a token has `no-store`, and is never compressed.
+- **A login cannot be taken back yet.** A token works until it is over, also when the row of its login is gone. To end all of them at once, change the key.
+
+`serve --token-keys <file>` reads the keys, one from each line, as `build/teams_release key` prints them: `k4.local.` and 43 characters. The first one seals, and all of them open. Empty lines and lines that start with `#` are for the reader. The file is looked at once a second, and the next requests get what is new in it. One that cannot be read changes nothing, and the log says why. An app with logins does not serve without a key. `./serve` and `./dev` make one in `data/<app>.keys`, which only its owner can read.
+
+- **To change the key,** add the new one as the second line on every server, make it the first, and take the old one out when all of its tokens are over. Nobody notices.
+- **When a key got out,** or when a backup of the database was put back, put a new one in its place. Then everybody has to log in again. After a backup the ids of rows count on from where they were then, so an old token could mean the login of somebody else.
+- `build/teams_release token --token-keys <file> '{"login":1001,"user":1,"role":"admin"}'` prints a token for somebody, to try an app with.
 
 ## What a client may send
 
@@ -95,7 +115,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out.
 - **When.** An answer is compressed on the request that it answers, with brotli at quality 2 or gzip at level 6. A file of `web/` is compressed once, when the app opens, at the highest levels: brotli 11 and gzip 12, which takes about two seconds for each MB of text. `./dev` takes the levels of answers for files, so that it still takes over a saved file within a second.
 - **Memory.** Each thread of the server keeps its encoders, and uses them again for every answer: 1 MB for brotli, which is what brotli needs at its level for the largest answer, and 844 KB for gzip, each the first time that the thread needs it. An answer takes room as large as itself for its compressed form, from the memory of its request. An encoder that fails, for want of memory or anything else, sends the answer as it was.
-- **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
+- **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). An answer that is the token of a login is never compressed. Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
 
 ## Changing an app while it runs
 
@@ -261,7 +281,9 @@ time  caller  operation  input  status  response  writes
 2026-12-23T09:00:02.000Z  -  PATCH /notes/:id  {"id":2,"title":"six eggs"}  200  {"id":2,...}  [["put","notes",{"id":2,...}]]
 ```
 
-- A column with nothing in it is `-`. There is no login yet, so the caller is always `-`.
+- A column with nothing in it is `-`.
+- `caller` is who sends the request, as JSON with what the handler gets in `caps.caller`. It is never a token, so stories and `replay` need no key. For an operation that everybody may call it is `-`. When it is `-` for one that needs a login, the answer is the 401 of the framework.
+- For an operation that answers with a token, `response` is what is in it.
 - `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`.
 - Stories, replays and records use a place of their own. On Postgres that is a schema called `runik_try_<number>` in the database that `DATABASE_URL` names, and on SQLite a file in the folder of the machine for temporary files. It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
 - When the file of `--record` is there already, the app starts from the rows that the file tells of, and adds its lines at the end.
@@ -292,10 +314,13 @@ In a block with nothing in it to make wrong, such as a `case` that only returns 
 build/notes_release serve [port] opens only the app, with the database that DATABASE_URL names
     --address <address>          opens it at another address of the machine, such as 0.0.0.0 in a container, or ::1
     --https <port>               answers HTTPS on this port as well, with --certificate <file> and --key <file>
+    --token-keys <file>          the keys of an app that has logins, see Logins
     --quiet                      writes no line for each request
     --compress                   sends answers and files of web as brotli or gzip to a client that takes that, see Compression
     --no-database                opens it without its database: an operation with a table answers 503, the others work
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story
+build/teams_release key          prints a new key for --token-keys
+build/teams_release token <who>  prints a token for somebody, with --token-keys <file>
 build/notes replay <file>        runs the handlers of now against a record or a story, and says what differs
 build/notes stories <dir>        runs every story, and says which outcomes have no story yet
 ./gate/run                       breaks the app in one way after the other, and sees that check notices at the right step
@@ -304,7 +329,7 @@ build/notes stories <dir>        runs every story, and says which outcomes have 
 
 `build/notes`, which `./check` makes, has no sandbox. So it refuses to `serve`, unless it is told to with `serve --native`, which is for measuring speed and for debugging. `build/notes_release`, which `./release` makes, has the sandbox. The other commands work the same in both.
 
-`serve` opens an app at 127.0.0.1 unless it is told otherwise, so no other machine gets in. For an app that has to be reached from elsewhere, such as one in a container, there is `--address 0.0.0.0`. But the framework has no login yet: the app does not ask who sends a request. Whoever opens it to a network has to put something in front of it that asks first. `./serve` is always at 127.0.0.1. `--record` does not go together with `--address`, because a record writes everything that a client sends into a file. With an address that cannot be read, such as one with a port in it or the name of a machine, the app does not open, and says why.
+`serve` opens an app at 127.0.0.1 unless it is told otherwise, so no other machine gets in. For an app that has to be reached from elsewhere, such as one in a container, there is `--address 0.0.0.0`. Whoever can reach it can use every operation that needs no login, and an app without `@token` has no other. So whoever opens such an app to a network has to put something in front of it that asks first. `./serve` is always at 127.0.0.1. `--record` does not go together with `--address`, because a record writes everything that a client sends into a file. With an address that cannot be read, such as one with a port in it or the name of a machine, the app does not open, and says why.
 
 `serve --https 8443 --certificate <file> --key <file>` answers HTTPS on the second port and plain HTTP on the first, on the same address, with the same handlers, the same threads and the same line for each request. A shutdown ends both. The certificate is a PEM file with its chain, and the key a PEM file of its own. They are read when the app opens; when one cannot be read, or the key does not belong to the certificate, the app does not open, and says which. While the app runs it looks at both files once a second: a new pair is taken over by the connections that come afterwards, without a restart, and those that are open keep the pair they began with. A pair that does not fit yet, such as a certificate whose key is still being written, changes nothing, and is said once. `--https` without a certificate or a key, or on the port of plain HTTP, does not open, and says what is missing. `./dev` answers plain HTTP only.
 

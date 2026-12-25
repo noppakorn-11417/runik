@@ -109,6 +109,10 @@ add_data :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_
 	mix_table(&app.fingerprint, name, row_type)
 }
 
+// add_token does nothing in here: a handler gets who is calling, and nothing of the token.
+@(private)
+add_token :: proc(app: ^App, caller: typeid, life: string, loc: runtime.Source_Code_Location) {}
+
 @(private)
 add_index :: proc(app: ^App, row_type: typeid, fields: []string, is_unique: bool, taken: typeid, status: int, loc: runtime.Source_Code_Location) {
 	mix_fields(&app.fingerprint, "unique" if is_unique else "index", row_type, fields)
@@ -130,6 +134,9 @@ perform :: proc(r: ^Route, now: Time) {
 		if fields.types[i].id == Time {
 			(^Time)(&caps[fields.offsets[i]])^ = now
 		}
+	}
+	if r.caller != nil {
+		runtime.mem_copy_non_overlapping(&caps[r.caller_at], answer(byte, {verb = .Caller}), type_info_of(r.caller).size)
 	}
 	input: rawptr
 	if r.input != nil {

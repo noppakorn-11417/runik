@@ -11,6 +11,7 @@ import {
   getMinLengthAsNumeric,
   getMinValueAsNumeric,
   getMinValueForScalar,
+  getSourceLocation,
   isArrayModelType,
   isNullType,
   isRecordModelType,
@@ -18,7 +19,7 @@ import {
   isTemplateInstance,
   isVoidType,
 } from "@typespec/compiler";
-import { getAllHttpServices } from "@typespec/http";
+import { getAllHttpServices, getAuthentication, getAuthenticationForOperation } from "@typespec/http";
 import { KEYWORDS, isPlain, snake, typeName } from "./names.js";
 
 const SCALARS = {
@@ -56,19 +57,22 @@ const INSTEAD = {
 // The decorators whose meaning the framework or the OpenAPI document keeps.
 const DOCS = ["@doc", "@summary", "@docFromCommentDecorator"];
 const KNOWN = {
-  Namespace: [...DOCS, "@service", "@route", "@server", "@tag", "@database"],
-  Interface: [...DOCS, "@route", "@tag"],
+  Namespace: [...DOCS, "@service", "@route", "@server", "@tag", "@database", "@useAuth"],
+  Interface: [...DOCS, "@route", "@tag", "@useAuth"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@useAuth",
   ],
-  Model: [...DOCS, "@table", "@data", "@index"],
+  Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
   EnumMember: DOCS,
   Scalar: DOCS,
   ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
 };
-const LATER = ["@owner", "@calls", "@useAuth", "@secret"];
+const LATER = ["@owner", "@calls", "@secret"];
+
+// What PASETO keeps for itself in a token.
+const TAKEN_CLAIMS = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"];
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const BODILESS = ["get", "delete", "head"];
@@ -95,6 +99,8 @@ export function readContract(program, lib) {
   const uniques = program.stateMap(lib.stateKeys.uniques);
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
+  const tokens = program.stateMap(lib.stateKeys.tokens);
+  const holdsCaller = program.stateMap(lib.stateKeys.holds);
   const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
@@ -158,6 +164,10 @@ export function readContract(program, lib) {
           return "int";
         }
         if (models.has(type)) return models.get(type);
+        if (holdsCaller.has(type)) {
+          contradict(target, `a token is a whole answer, and nothing to keep: write ${holdsCaller.get(type).name} for what is in it`);
+          return "int";
+        }
         if (failures.has(type) || isFailure(type)) {
           contradict(target, "a failure is something to return, not something to keep");
           return "int";
@@ -251,6 +261,18 @@ export function readContract(program, lib) {
     return fields;
   };
 
+  // TypeSpec has things in the order in which it came by them, and what the @useAuth of the namespace names comes
+  // before the rest. Here they are as they stand in the contract: the ids of the first table begin with 1 in a story.
+  const files = [...program.sourceFiles.keys()];
+  const place = (type) => {
+    const { file, pos } = getSourceLocation(type);
+    return [files.indexOf(file.path), pos];
+  };
+  const asWritten = (types) => [...types]
+    .map((type) => ({ type, at: place(type) }))
+    .sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1])
+    .map(({ type }) => type);
+
   // Names first, because models refer to each other in any order.
   const bodies = new Set(operations.map(({ parameters }) => parameters.body?.type));
   const scalars = new Map();
@@ -261,21 +283,21 @@ export function readContract(program, lib) {
   const visit = (space) => {
     namespaces.push(space);
     checkDecorators(space);
-    for (const type of space.enums.values()) enums.set(type, claim(typeName(type.name), type));
-    for (const type of space.models.values()) {
+    for (const type of asWritten(space.enums.values())) enums.set(type, claim(typeName(type.name), type));
+    for (const type of asWritten(space.models.values())) {
       if (isTemplateDeclaration(type)) continue;
       if (type.sourceModel && isFailure(type.sourceModel)) failures.set(type, claim(typeName(type.name), type));
       else models.set(type, claim(typeName(type.name), type));
       if ((tableNames.has(type) || dataNames.has(type)) && models.has(type)) claim(`${models.get(type)}_Id`, type);
     }
     for (const type of space.unions.values()) refuse(type, "the framework has no unions: use an enum for a choice of words");
-    for (const type of space.scalars.values()) scalars.set(type, claim(typeName(type.name), type));
+    for (const type of asWritten(space.scalars.values())) scalars.set(type, claim(typeName(type.name), type));
     for (const type of space.interfaces.values()) if (!isTemplateDeclaration(type)) checkDecorators(type);
     for (const child of space.namespaces.values()) visit(child);
   };
   visit(namespace);
 
-  const contract = { package: snake(namespace.name), namespace, scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
+  const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
 
   // A type of its own for a number or a text, so that a price is not a count.
   for (const [type, name] of scalars) {
@@ -321,6 +343,11 @@ export function readContract(program, lib) {
     contract.failures.push({ name, status, docs: docs(type) });
   }
 
+  const token = readToken();
+  for (const target of [...namespaces, ...namespaces.flatMap((space) => [...space.interfaces.values()]), ...operations.map((http) => http.operation)]) {
+    checkAuthentication(target);
+  }
+
   // A model of @data is a table to an operation, and one that no database has.
   const tables = new Map();
   const inFiles = new Set(dataNames.keys());
@@ -332,8 +359,8 @@ export function readContract(program, lib) {
       refuse(type, "a table belongs in the namespace of the service");
       continue;
     }
-    // now and sql are fields of the caps of an operation, next to its tables.
-    if (!isPlain(table) || KEYWORDS.has(table) || ["now", "sql", "wait"].includes(table)) refuse(type, `${table} cannot be the name of a table`);
+    // These are fields of the caps of an operation, next to its tables.
+    if (!isPlain(table) || KEYWORDS.has(table) || ["now", "sql", "wait", "caller", "operation", "passwords"].includes(table)) refuse(type, `${table} cannot be the name of a table`);
     if ([...tables.values()].includes(table)) contradict(type, `two models are stored in the table ${table}`);
     const id = type.properties.get("id");
     if (!id || id.optional || !isId(id.type)) {
@@ -378,6 +405,54 @@ export function readContract(program, lib) {
     seen.add(type);
     if (isArrayModelType(type)) return holds(type.indexer.value, isWanted, seen);
     return [...type.properties.values()].some((property) => holds(property.type, isWanted, seen));
+  }
+
+  // What the callers of the app have. Everything else only says how that travels.
+  function readToken() {
+    const [first, ...others] = asWritten(tokens.keys()).filter((type) => models.has(type));
+    for (const type of [...tokens.keys()].filter((type) => !models.has(type))) refuse(type, "a token belongs in the namespace of the service");
+    if (first === undefined) return undefined;
+    for (const type of others) contradict(type, `an app has one kind of token, and that is ${first.name}`);
+    const life = tokens.get(first);
+    if (!/^[1-9][0-9]{0,4}[dhms]$/.test(life)) contradict(first, `${JSON.stringify(life)} is not how long a token lives, which looks like 30d, 12h, 15m or 90s`);
+    for (const property of first.properties.values()) {
+      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || isBytes(property.type)) {
+        refuse(property, "a field of a token is one number, text, bool, enum, time or id");
+      }
+      if (TAKEN_CLAIMS.includes(property.name)) contradict(property, `PASETO keeps the names ${TAKEN_CLAIMS.join(", ")} for itself: choose another one for ${property.name}`);
+    }
+    if (tableNames.has(first) || dataNames.has(first)) contradict(first, "a token is no row of a table: give it a model of its own, with the id of the row in it");
+    if (getAuthentication(program, namespace) === undefined) {
+      contradict(first, `say who may call, so that nobody forgets it: @useAuth(Bearer<${first.name}>) on the namespace, and @useAuth(NoAuth) on what is open to everybody`);
+    }
+    contract.token = { model: models.get(first), life };
+    return first;
+  }
+
+  // What a @useAuth says has to be something that the framework can look at.
+  function checkAuthentication(target) {
+    const said = target.decorators?.find(({ definition }) => definition?.name === "@useAuth");
+    const authentication = said && getAuthentication(program, target);
+    if (!authentication) return;
+    const at = said.node ?? target;
+    for (const { schemes } of authentication.options) {
+      if (schemes.length > 1) refuse(at, "a caller has one token: write Bearer<Session> alone");
+      for (const { type, model } of schemes) {
+        if (type === "noAuth") {
+          if (authentication.options.length > 1) refuse(at, "an operation that works with and without a login is planned, and not there yet");
+        } else if (!holdsCaller.has(model)) {
+          refuse(at, `the framework cannot do ${model.name}: use Bearer<...> with the model that has @token, or NoAuth`);
+        } else if (holdsCaller.get(model) !== token) {
+          contradict(at, `${holdsCaller.get(model).name} is not what a token holds: put @token("30d") on the model that is`);
+        }
+      }
+    }
+  }
+
+  // The ways that the token of the caller may come, by the names of their models. None when everybody may call.
+  function readCarriers(op) {
+    const schemes = (getAuthenticationForOperation(program, op)?.options ?? []).flatMap((option) => option.schemes);
+    return [...new Set(schemes.filter(({ model }) => holdsCaller.has(model)).map(({ model }) => model.name))];
   }
 
   function isUnknown(type) {
@@ -452,6 +527,7 @@ export function readContract(program, lib) {
       input: readInput(http),
       page,
       waits: waits.has(op),
+      takes: readCarriers(op),
       ...answers,
     };
   }
@@ -544,12 +620,18 @@ export function readContract(program, lib) {
     const errors = [];
     const taken = [];
     const answers = [];
+    let gives;
     const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
     for (const type of parts) {
       if (failures.has(type)) (ours.includes(failures.get(type)) ? taken : errors).push(failures.get(type));
       else if (isFailure(type)) refuse(op, "give this failure a name, as in: model NotFound is Failure<404, \"not_found\">");
-      else answers.push(type);
+      else if (holdsCaller.has(type)) {
+        // The handler returns who somebody is now, and the framework makes the token.
+        gives = type.name;
+        answers.push(holdsCaller.get(type));
+        if (holdsCaller.get(type) !== token) contradict(op, `${holdsCaller.get(type).name} is not what a token holds: put @token("30d") on the model that is`);
+      } else answers.push(type);
     }
     for (const { failure, table } of uniquesWith("Create")) {
       if (!taken.includes(failure)) contradict(op, `to add a row to ${table} can fail with ${failure}: say so in what it answers`);
@@ -558,7 +640,8 @@ export function readContract(program, lib) {
       contradict(op, answers.length === 0 ? "say what it answers when it succeeds: a model, a list, or void" : "it answers with one thing when it succeeds");
       return { data: "", errors, taken };
     }
+    if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken };
+    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, gives };
   }
 }
