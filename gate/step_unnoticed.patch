@@ -1,0 +1,11 @@
+An operation could do without one of its steps, and no story would notice.
+
+expect: test FAILED
+shows: no story notices when `few` does not run before GET /count/:upto
+
+--- a/tools/mistakes/all_of_odin/stories/count.tsv
++++ b/tools/mistakes/all_of_odin/stories/count.tsv
+@@ -2,3 +2 @@
+ 2026-12-23T09:00:00Z	-	GET /count/:upto	{"upto":3}	200	{"count":3}	-
+-# A step looks at the number before the handler does.
+-2026-12-23T09:00:01Z	-	GET /count/:upto	{"upto":4}	409	{"error":"closed","message":"that is too many"}	-

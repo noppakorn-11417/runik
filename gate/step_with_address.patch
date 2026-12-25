@@ -1,0 +1,18 @@
+A request can get to a step.
+
+expect: test FAILED
+shows: a_step_has_no_address
+
+--- a/runik/routes.odin
++++ b/runik/routes.odin
+@@ -427,9 +427,7 @@
+ // note_parts reads the path and the tags of the input once, so that no request does.
+ @(private = "file")
+ note_parts :: proc(r: ^Route) {
+-	if !r.is_step {
+-		r.parts = strings.split(r.path, "/")
+-	}
++	r.parts = strings.split(r.path, "/")
+ 	for part in r.parts {
+ 		r.shape = r.shape << 1 | u64(strings.has_prefix(part, ":"))
+ 	}

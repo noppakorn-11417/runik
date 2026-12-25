@@ -12,6 +12,7 @@ import {
   getMinValueAsNumeric,
   getMinValueForScalar,
   getSourceLocation,
+  getTypeName,
   isArrayModelType,
   isNullType,
   isRecordModelType,
@@ -57,12 +58,15 @@ const INSTEAD = {
 // The decorators whose meaning the framework or the OpenAPI document keeps.
 const DOCS = ["@doc", "@summary", "@docFromCommentDecorator"];
 const KNOWN = {
-  Namespace: [...DOCS, "@service", "@route", "@server", "@tag", "@database", "@useAuth"],
-  Interface: [...DOCS, "@route", "@tag", "@useAuth"],
+  Namespace: [...DOCS, "@service", "@route", "@server", "@tag", "@database", "@useAuth", "@before", "@after"],
+  Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@useAuth",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@useAuth", "@before", "@after",
   ],
+  // An operation with @step, and its parameters.
+  Step: [...DOCS, "@step", "@reads", "@creates", "@updates", "@deletes", "@useAuth"],
+  StepParameter: [...DOCS, "@answer"],
   Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
   EnumMember: DOCS,
@@ -70,6 +74,9 @@ const KNOWN = {
   ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
 };
 const LATER = ["@owner", "@calls", "@secret"];
+
+// The fields that the caps of an operation have besides its tables and what its steps give.
+const OF_CAPS = ["now", "sql", "wait", "caller", "operation", "passwords"];
 
 // What PASETO keeps for itself in a token.
 const TAKEN_CLAIMS = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"];
@@ -101,6 +108,10 @@ export function readContract(program, lib) {
   const waits = program.stateSet(lib.stateKeys.waits);
   const tokens = program.stateMap(lib.stateKeys.tokens);
   const holdsCaller = program.stateMap(lib.stateKeys.holds);
+  const stepOps = program.stateSet(lib.stateKeys.steps);
+  const runBefore = program.stateMap(lib.stateKeys.before);
+  const runAfter = program.stateMap(lib.stateKeys.after);
+  const wantAnswer = program.stateSet(lib.stateKeys.answers);
   const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
@@ -113,11 +124,14 @@ export function readContract(program, lib) {
 
   const docs = (type) => getDoc(program, type)?.trim().split("\n").map((line) => line.trim()) ?? [];
 
-  const checkDecorators = (type) => {
+  const checkDecorators = (type, kind = type.kind) => {
     for (const { definition, decorator, node } of type.decorators ?? []) {
       const name = definition?.name ?? `@${decorator.name.replace(/^\$/, "")}`;
-      if (KNOWN[type.kind]?.includes(name)) continue;
-      if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
+      if (KNOWN[kind]?.includes(name)) continue;
+      if (kind === "Step") contradict(node ?? type, `a step cannot have ${name}: it is a part of the operations that name it`);
+      else if (kind === "StepParameter") contradict(node ?? type, `a parameter of a step cannot have ${name}: it comes from the input of an operation, and that says it`);
+      else if (name === "@answer") contradict(node ?? type, "@answer belongs on a parameter of a step");
+      else if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
       else refuse(node ?? type, LATER.includes(name) ? `${name} is planned, and not there yet` : `the framework cannot do ${name}`);
     }
   };
@@ -232,8 +246,8 @@ export function readContract(program, lib) {
     return text;
   };
 
-  const readField = (property, { wire = property.name, isInput = false } = {}) => {
-    checkDecorators(property);
+  const readField = (property, { wire = property.name, isInput = false, kind = property.kind } = {}) => {
+    checkDecorators(property, kind);
     let name = snake(property.name);
     if (KEYWORDS.has(name)) name += "_";
     if (!isPlain(name)) refuse(property, `${property.name} cannot be the name of a field: use letters and digits`);
@@ -297,7 +311,7 @@ export function readContract(program, lib) {
   };
   visit(namespace);
 
-  const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], operations: [] };
+  const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], steps: [], operations: [] };
 
   // A type of its own for a number or a text, so that a price is not a count.
   for (const [type, name] of scalars) {
@@ -360,7 +374,7 @@ export function readContract(program, lib) {
       continue;
     }
     // These are fields of the caps of an operation, next to its tables.
-    if (!isPlain(table) || KEYWORDS.has(table) || ["now", "sql", "wait", "caller", "operation", "passwords"].includes(table)) refuse(type, `${table} cannot be the name of a table`);
+    if (!isPlain(table) || KEYWORDS.has(table) || OF_CAPS.includes(table)) refuse(type, `${table} cannot be the name of a table`);
     if ([...tables.values()].includes(table)) contradict(type, `two models are stored in the table ${table}`);
     const id = type.properties.get("id");
     if (!id || id.optional || !isId(id.type)) {
@@ -392,10 +406,11 @@ export function readContract(program, lib) {
     }
   }
 
-  for (const http of operations) {
-    const operation = readOperation(http);
-    contract.operations.push(operation);
-  }
+  // Steps first, because an operation has to fit the ones that run around it.
+  const steps = new Map();
+  for (const http of operations.filter(({ operation }) => stepOps.has(operation))) steps.set(http.operation, readStep(http));
+  contract.steps = [...steps.values()];
+  for (const http of operations.filter(({ operation }) => !stepOps.has(operation))) contract.operations.push(readOperation(http));
   return contract;
 
   // Whether a type is one that `isWanted` knows, or has one inside, in a list or a model.
@@ -495,13 +510,90 @@ export function readContract(program, lib) {
     return found;
   }
 
+  // The names of an operation in the generated file: its type and its handler.
+  function readNames(op) {
+    const name = claim(typeName(`${op.interface?.name ?? op.namespace.name}_${op.name}`), op);
+    return { name, handler: claim(name.toLowerCase(), op) };
+  }
+
+  // A step is an operation that no client can call. What it takes comes from the input of whatever it runs for.
+  function readStep(http) {
+    const op = http.operation;
+    checkDecorators(op, "Step");
+    const field = snake(op.name);
+    if (!isPlain(field) || !/^[A-Za-z][A-Za-z0-9]*$/.test(op.name) || KEYWORDS.has(field) || OF_CAPS.includes(field)) refuse(op, `${op.name} cannot be the name of a step: a handler finds what it gives in caps.${field}`);
+    if ([...tables.values()].includes(field)) contradict(op, `the step ${op.name} has the name of a table, and a handler could have both in its caps`);
+    if ([...steps.values()].some((step) => step.field === field)) contradict(op, `two steps are called ${op.name}`);
+    const input = [...op.parameters.properties.values()].map((property) => {
+      if (property.defaultValue !== undefined) refuse(property, "a parameter of a step has no default: the operation says what is there when a client leaves it out");
+      const isAnswer = wantAnswer.has(property);
+      if (isAnswer && property.optional) refuse(property, "the answer is always there");
+      return { ...readField(property, { isInput: true, kind: "StepParameter" }), from: isAnswer ? "answer" : undefined, said: getTypeName(property.type) };
+    });
+    const caps = readCaps(op);
+    const answers = readAnswers(op, caps);
+    if (answers.gives !== undefined) contradict(op, `a step gives no token to the client: return ${answers.data} itself`);
+    return {
+      ...readNames(op),
+      step: op.name,
+      field,
+      pattern: `step ${op.name}`,
+      path: http.path,
+      docs: docs(op),
+      caps,
+      gifts: [],
+      input,
+      waits: false,
+      takes: readCarriers(op),
+      ...answers,
+    };
+  }
+
+  // The steps that run around an operation: those before it from the outside to the inside, and those after it the
+  // other way.
+  function readSteps(op) {
+    const places = [op];
+    if (op.interface) places.push(op.interface);
+    for (let space = (op.interface ?? op).namespace; space !== undefined; space = space.namespace) places.push(space);
+    const seen = new Set();
+    const read = (said, targets) => targets.flatMap((target) => said.get(target) ?? []).filter(({ step, at }) => {
+      if (!steps.has(step)) contradict(at, `${step.name} is no step: put @step on it`);
+      else if (seen.has(step)) contradict(op, `the step ${step.name} runs twice here`);
+      else return seen.add(step);
+      return false;
+    }).map(({ step }) => steps.get(step));
+    return { before: read(runBefore, places.toReversed()), after: read(runAfter, places) };
+  }
+
+  // Whether the steps around an operation can run there.
+  function checkSteps(op, verb, { before, after, input, takes, data, failures: named }) {
+    for (const step of [...before, ...after]) {
+      const isBefore = before.includes(step);
+      for (const { wire, type, from, said } of step.input) {
+        const own = input.find((field) => field.wire === wire);
+        if (from === "answer") {
+          if (isBefore) contradict(op, `the step ${step.step} wants the answer, and it runs before there is one`);
+          else if (type !== data) contradict(op, `the step ${step.step} wants the answer as ${said}, and that is not what it is here`);
+        } else if (own?.type !== type) {
+          contradict(op, `the step ${step.step} wants ${wire}: ${said}, and ${own === undefined ? "this operation has no such input" : "here it has another type"}`);
+        }
+      }
+      for (const failure of [...step.errors, ...step.taken]) {
+        if (!named.includes(failure)) contradict(op, `the step ${step.step} can fail with ${failure}: say so in what the operation answers`);
+      }
+      if (step.takes.length > 0 && takes.length === 0) contradict(op, `the step ${step.step} looks at who is calling, and everybody may call this operation`);
+      const may = step.caps.flatMap(({ rights }) => rights);
+      if (verb === "get" && isBefore && may.some((right) => right !== "Read")) contradict(op, `before the handler of a GET nothing may change, and the step ${step.step} may write`);
+      if (verb === "get" && !isBefore && may.some((right) => !["Read", "Create"].includes(right))) contradict(op, `after the handler of a GET a step may read and add rows, and the step ${step.step} may do more`);
+      if (waits.has(op) && isBefore && step.caps.some((cap) => !cap.data)) contradict(op, `@waits has to come before the first question to the database, and the step ${step.step} asks it before the handler runs`);
+    }
+  }
+
   function readOperation(http) {
     const op = http.operation;
     checkDecorators(op);
     const verb = http.verb;
-    const name = claim(typeName(`${op.interface?.name ?? op.namespace.name}_${op.name}`), op);
-    const handler = name.toLowerCase();
-    claim(handler, op);
+    const { name, handler } = readNames(op);
 
     for (const segment of http.path.split("/")) {
       if (/[{}]/.test(segment) && !/^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(segment)) {
@@ -512,7 +604,11 @@ export function readContract(program, lib) {
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
 
     const caps = readCaps(op, verb);
-    const answers = readAnswers(op, caps);
+    const { before, after } = readSteps(op);
+    const answers = readAnswers(op, caps, [...before, ...after].flatMap((step) => [...step.errors, ...step.taken]));
+    const input = readInput(http);
+    const takes = readCarriers(op);
+    checkSteps(op, verb, { before, after, input, takes, ...answers });
     const page = pages.get(op);
     if (page !== undefined) {
       if (!/^pages\/[A-Za-z0-9_-]+\.html$/.test(page)) contradict(op, 'a page is a file in the folder pages, as in @page("pages/note.html")');
@@ -524,10 +620,13 @@ export function readContract(program, lib) {
       pattern: `${verb.toUpperCase()} ${http.path.replace(/\{([^}]+)\}/g, ":$1")}`,
       docs: docs(op),
       caps,
-      input: readInput(http),
+      gifts: before.filter((step) => step.data !== "").map((step) => ({ name: step.field, type: step.data })),
+      before,
+      after,
+      input,
       page,
       waits: waits.has(op),
-      takes: readCarriers(op),
+      takes,
       ...answers,
     };
   }
@@ -607,9 +706,9 @@ export function readContract(program, lib) {
     return fields;
   }
 
-  // `errors` are the failures that the handler returns. `taken` are those that the framework finds itself,
-  // when a value that has to be unique is there already.
-  function readAnswers(op, caps) {
+  // `failures` are all that the contract names. `errors` are those that the handler returns. `taken` are those that the
+  // framework finds itself, when a value that has to be unique is there already. The others are of the steps.
+  function readAnswers(op, caps, ofSteps = []) {
     const parts = [];
     const flatten = (type) => {
       if (type.kind === "Union" && type.name === undefined) for (const variant of type.variants.values()) flatten(variant.type);
@@ -617,6 +716,7 @@ export function readContract(program, lib) {
     };
     flatten(op.returnType);
 
+    const named = [];
     const errors = [];
     const taken = [];
     const answers = [];
@@ -624,8 +724,12 @@ export function readContract(program, lib) {
     const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
     for (const type of parts) {
-      if (failures.has(type)) (ours.includes(failures.get(type)) ? taken : errors).push(failures.get(type));
-      else if (isFailure(type)) refuse(op, "give this failure a name, as in: model NotFound is Failure<404, \"not_found\">");
+      if (failures.has(type)) {
+        const failure = failures.get(type);
+        named.push(failure);
+        if (ours.includes(failure)) taken.push(failure);
+        else if (!ofSteps.includes(failure)) errors.push(failure);
+      } else if (isFailure(type)) refuse(op, "give this failure a name, as in: model NotFound is Failure<404, \"not_found\">");
       else if (holdsCaller.has(type)) {
         // The handler returns who somebody is now, and the framework makes the token.
         gives = type.name;
@@ -638,10 +742,10 @@ export function readContract(program, lib) {
     }
     if (answers.length !== 1) {
       contradict(op, answers.length === 0 ? "say what it answers when it succeeds: a model, a list, or void" : "it answers with one thing when it succeeds");
-      return { data: "", errors, taken };
+      return { data: "", errors, taken, failures: named };
     }
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, gives };
+    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives };
   }
 }

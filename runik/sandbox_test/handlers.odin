@@ -133,6 +133,96 @@ say_who :: proc(caps: ^Say_Who_Caps) -> []Visitor {
 	return visitors
 }
 
+// The three that run for POST /around: a step, the handler and another step. Each has one right that the others do not
+// have, asks for rows, and writes a line. All of them change what they were given, which must not reach another one.
+First_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	caller:    Visitor,
+	things:    runik.Cap(Thing, runik.Id, {.Read}, First_Error),
+}
+First_Request :: struct {
+	number: i64,
+}
+First_Error :: union {
+	Refused,
+}
+Middle_Caps :: struct {
+	now:    runik.Time,
+	caller: Visitor,
+	first:  Thing,
+	things: runik.Cap(Thing, runik.Id, {.Create}, runik.No_Failure),
+}
+Around_Request :: struct {
+	number: i64,
+	words:  []string,
+}
+Last_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	things:    runik.Cap(Thing, runik.Id, {.Read, .Update}, Last_Error),
+}
+Last_Request :: struct {
+	words:  []string,
+	thing:  Thing `from:"answer"`,
+	number: i64,
+}
+Last_Error :: union {
+	Refused,
+}
+
+// The numbers that make a turn end early.
+REFUSES_FIRST :: 1
+REFUSES_LAST :: 2
+CRASHES_LAST :: 3
+
+first :: proc(caps: ^First_Caps, input: First_Request) -> (thing: Thing, err: First_Error) {
+	found := len(runik.find(&caps.things))
+	if input.number == REFUSES_FIRST {
+		return {}, Refused{"the first step refuses"}
+	}
+	thing = {name = caps.caller.name, size = rand.float64(), tags = make([]string, 1)}
+	thing.tags[0] = fmt.aprintf("of %d", found)
+	log.infof("%s for %s, %v", caps.operation, caps.caller.name, thing.size)
+	return
+}
+
+middle :: proc(caps: ^Middle_Caps, input: Around_Request) -> Thing {
+	input.words[0] = "changed"
+	thing := caps.first
+	thing.name = fmt.aprintf("%s, %s, %d", thing.name, input.words[1], dig(int(input.number)))
+	thing.id = runik.create(&caps.things, thing).id
+	log.infof("%d words, %v", len(input.words), thing.size)
+	return thing
+}
+
+last :: proc(caps: ^Last_Caps, input: Last_Request) -> Last_Error {
+	log.infof("%s, %v, %v", caps.operation, input.words, input.thing.size)
+	kept, _ := runik.read(&caps.things, input.thing.id)
+	input.thing.tags[0] = "changed"
+	kept.size, kept.tags = nil, input.words
+	runik.update(&caps.things, kept)
+	switch input.number {
+	case REFUSES_LAST:
+		return Refused{"the last step refuses"}
+	case CRASHES_LAST:
+		kept.name = input.words[input.number]
+	}
+	return nil
+}
+
+// spoil runs after reorder and turns around what it was given, which is no concern of the client.
+Spoil_Caps :: struct {
+	now: runik.Time,
+}
+Spoil_Request :: struct {
+	document: runik.Json `from:"answer"`,
+}
+
+spoil :: proc(caps: ^Spoil_Caps, input: Spoil_Request) {
+	reorder_lists(input.document, 0)
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -144,6 +234,11 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /pause", Pause, pause)
 	runik.route(app, "POST /json", Reorder, reorder)
 	runik.route(app, "GET /me", Say_Who, say_who, takes = {.Bearer})
+	runik.step(app, "step first", type_of(first), first)
+	runik.step(app, "step last", type_of(last), last)
+	runik.route(app, "POST /around", type_of(middle), middle, takes = {.Bearer}, before = {"first"}, after = {"last"})
+	runik.step(app, "step spoil", type_of(spoil), spoil)
+	runik.route(app, "POST /json/kept", Reorder, reorder, after = {"spoil"})
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

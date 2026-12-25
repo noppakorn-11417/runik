@@ -76,6 +76,29 @@ model Bearer<Caller extends {}> is TypeSpec.Http.BearerAuth;
 /** What is in a token that travels like this. Only for the models above. */
 extern dec holds(target: Model, caller: Model);
 
+/**
+ * An operation without an address, that runs before or after the operations that name it, as a part of their turn. It
+ * has rights and failures of its own, and a handler like any other. Its parameters come from the input of the
+ * operation, by name and type. What it returns is in the caps of the handler, in a field with its name.
+ */
+extern dec step(target: Operation);
+
+/**
+ * These steps run before the handler, in this order: `@before(member)`. Each can end the request with a failure, which
+ * the operation has to name. On an interface or a namespace this holds for all of its operations: first come the steps
+ * of the namespace, then those of the interface, then those of the operation.
+ */
+extern dec before(target: Operation | Interface | Namespace, ...steps: Operation[]);
+
+/**
+ * These steps run in this order when the handler has succeeded, and before anything is saved: when one of them fails,
+ * nothing is. First come those of the operation, then those of the interface, then those of the namespace.
+ */
+extern dec after(target: Operation | Interface | Namespace, ...steps: Operation[]);
+
+/** On a parameter of a step that runs after the handler: it is what the operation answers. */
+extern dec answer(target: ModelProperty);
+
 /** Whose row this is. Not supported yet. */
 extern dec owner(target: ModelProperty);
 

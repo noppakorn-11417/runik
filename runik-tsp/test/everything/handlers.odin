@@ -3,6 +3,8 @@
 package everything
 
 import runik "../../../runik"
+import "core:fmt"
+import "core:log"
 
 orders_create :: proc(caps: ^Orders_Create_Caps, input: Orders_Create_Request) -> Order {
 	return runik.create(&caps.orders, Order{placed_at = caps.now, lines = input.lines, customer = input.customer, post_code = input.post_code})
@@ -114,4 +116,30 @@ customers_rename :: proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_R
 	customer.name = input.name
 	runik.update(&caps.customers, customer)
 	return
+}
+
+everything_in_good_standing :: proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (customer: Customer, err: Everything_In_Good_Standing_Error) {
+	for order in runik.find(&caps.orders, "state", Order_State.paying) {
+		if order.customer == input.customer {
+			return {}, Owes_Us{"pay first"}
+		}
+	}
+	return runik.read(&caps.customers, input.customer, Owes_Us{"no such customer"})
+}
+
+everything_small_numbers :: proc(caps: ^Everything_Small_Numbers_Caps, input: Everything_Small_Numbers_Request) -> Everything_Small_Numbers_Error {
+	return Not_Found{"no such order"} if input.id > 1000 else nil
+}
+
+everything_keep_look :: proc(caps: ^Everything_Keep_Look_Caps, input: Everything_Keep_Look_Request) {
+	runik.create(&caps.looks, Look{order = input.id, line = fmt.aprintf("%s, %s, %d", caps.operation, input.seen.name, i64(caps.caller.customer))})
+}
+
+customer_orders_read :: proc(caps: ^Customer_Orders_Read_Caps, input: Customer_Orders_Read_Request) -> Named_Order {
+	order, found := runik.read(&caps.orders, input.id)
+	return {id = order.id, state = order.state, lines = order.lines, name = caps.in_good_standing.name if found else ""}
+}
+
+admin_note_admin :: proc(caps: ^Admin_Note_Admin_Caps) {
+	log.infof("%s at %d", caps.operation, i64(caps.now))
 }

@@ -106,26 +106,68 @@ add_index :: proc(app: ^App, row_type: typeid, names: []string, is_unique: bool,
 add_route :: proc(app: ^App, route: Route) {
 	r := route
 	r.number = len(app.routes)
+	defer append(&app.routes, r)
 	mix_route(&app.fingerprint, &r)
-	space := strings.index_byte(r.pattern, ' ')
-	if space < 1 || !strings.has_prefix(r.pattern[space + 1:], "/") {
-		complain(app, r.loc, `%q: a pattern looks like "GET /notes/:id"`, r.pattern)
-		delete(r.failures)
+	if r.is_step {
+		if !strings.has_prefix(r.pattern, STEP) || strings.contains_any(r.pattern[len(STEP):], " /\t") || r.pattern == STEP {
+			complain(app, r.loc, `%q: the pattern of a step looks like "step member"`, r.pattern)
+			return
+		}
+		if step_named(app.routes[:], r.pattern[len(STEP):]) != nil {
+			complain(app, r.loc, "%s: there is another step with this name", r.pattern)
+			return
+		}
+	} else {
+		space := strings.index_byte(r.pattern, ' ')
+		if space < 1 || !strings.has_prefix(r.pattern[space + 1:], "/") {
+			complain(app, r.loc, `%q: a pattern looks like "GET /notes/:id"`, r.pattern)
+			return
+		}
+		r.method = r.pattern[:space]
+		r.path = r.pattern[space + 1:]
+	}
+	if lost := find_gifts(&r, app.routes[:]); lost != "" {
+		complain(app, r.loc, "%s: the contract has no step %s above it, or its caps have no field for what that step returns", r.pattern, lost)
 		return
 	}
-	r.method = r.pattern[:space]
-	r.path = r.pattern[space + 1:]
+	for steps, i in ([][dynamic]string{r.before, r.after}) {
+		for name, j in steps {
+			step := step_named(app.routes[:], name)
+			switch {
+			case step == nil:
+				complain(app, r.loc, "%s: the contract has no step %s above it", r.pattern, name)
+				return
+			case slice.contains(steps[:j], name) || i == 1 && slice.contains(r.before[:], name):
+				complain(app, r.loc, "%s: it has the step %s twice", r.pattern, name)
+			case step.caller != nil && r.caller == nil:
+				complain(app, r.loc, "%s: its step %s needs a caller, and everybody may call it", r.pattern, name)
+			case step.waits:
+				complain(app, r.loc, "%s: its step %s waits, and only a handler may do that", r.pattern, name)
+			}
+			// A turn is one transaction, whoever of them asks.
+			r.writes ||= step.writes
+			r.stores ||= step.stores
+		}
+	}
 
 	switch {
 	case r.caller != nil && r.caller != app.token.type:
 		complain(app, r.loc, "%s: its caller is a %v, and that is not what the tokens of this app hold: say so with runik.token", r.pattern, r.caller)
-	case (r.caller != nil) != (r.takes != {}):
+	case !r.is_step && (r.caller != nil) != (r.takes != {}):
 		complain(app, r.loc, "%s: an operation that knows its caller says where the token comes from, and no other one does", r.pattern)
 	case r.gives != .None && (r.data == nil || r.data != app.token.type):
 		complain(app, r.loc, "%s: it gives out a token, so it has to return what one holds", r.pattern)
 	}
 	fields := runtime.type_info_base(type_info_of(r.caps)).variant.(^runtime.Type_Info_Struct)
-	for i in 0 ..< fields.field_count {
+	of_caps: for i in 0 ..< fields.field_count {
+		for gift in r.gifts {
+			if gift.field == int(i) {
+				continue of_caps // a step fills it in
+			}
+		}
+		if r.is_step && r.knows_operation && fields.names[i] == "operation" {
+			continue
+		}
 		if fields.types[i].id == Time {
 			append(&r.grants, Grant{at = fields.offsets[i]})
 			continue
@@ -208,12 +250,60 @@ add_route :: proc(app: ^App, route: Route) {
 	if app.problem == "" {
 		note_parts(&r)
 	}
+	if r.is_step {
+		return
+	}
 	for earlier in app.routes {
-		if collide(earlier, r) {
+		if !earlier.is_step && collide(earlier, r) {
 			complain(app, r.loc, "%s matches the same requests as %s", r.pattern, earlier.pattern)
 		}
 	}
-	append(&app.routes, r)
+}
+
+// order_parts writes down what a turn of every operation runs, and where each step gets its input from. It points at
+// the routes, so it comes after the last one.
+@(private)
+order_parts :: proc(app: ^App) {
+	for &r in app.routes {
+		order := make([dynamic]Part, 0, len(r.before) + 1 + len(r.after))
+		for name, i in r.before {
+			append(&order, Part{route = step_named(app.routes[:], name), keeps = i})
+		}
+		append(&order, Part{route = &r, keeps = len(r.before) if len(r.after) > 0 else -1})
+		for name in r.after {
+			append(&order, Part{route = step_named(app.routes[:], name), keeps = -1})
+		}
+		r.order = order[:]
+		for &part, i in r.order {
+			if part.route != &r {
+				feed(app, &r, &part, is_after = i > len(r.before))
+			}
+		}
+	}
+}
+
+// feed finds every field of the input of a step in the input of an operation, by its name and its type.
+@(private = "file")
+feed :: proc(app: ^App, r: ^Route, part: ^Part, is_after: bool) {
+	fields := runtime.type_info_base(request_type(part.route)).variant.(^runtime.Type_Info_Struct)
+	given := runtime.type_info_base(request_type(r)).variant.(^runtime.Type_Info_Struct)
+	part.feeds = make([]Feed, fields.field_count)
+	for &f, i in part.feeds {
+		f = {to = fields.offsets[i], size = fields.types[i].size}
+		if part.route.fields[i].place == "answer" {
+			f.is_answer = true
+			if !is_after || r.data != fields.types[i].id {
+				complain(app, r.loc, "%s: %s wants its answer as a %v, and that is not what it has when the step runs", r.pattern, part.route.pattern, fields.types[i].id)
+			}
+			continue
+		}
+		at := field_named(given, part.route.fields[i].name)
+		if at < 0 || given.types[at].id != fields.types[i].id {
+			complain(app, r.loc, "%s: %s wants a %s, and its input has none, or one of another type", r.pattern, part.route.pattern, part.route.fields[i].name)
+			continue
+		}
+		f.from = given.offsets[at]
+	}
 }
 
 @(private = "file")
@@ -337,7 +427,9 @@ json_name :: proc(t: ^runtime.Type_Info_Struct, #any_int i: int) -> string {
 // note_parts reads the path and the tags of the input once, so that no request does.
 @(private = "file")
 note_parts :: proc(r: ^Route) {
-	r.parts = strings.split(r.path, "/")
+	if !r.is_step {
+		r.parts = strings.split(r.path, "/")
+	}
 	for part in r.parts {
 		r.shape = r.shape << 1 | u64(strings.has_prefix(part, ":"))
 	}

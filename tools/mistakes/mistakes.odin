@@ -13,6 +13,11 @@
 //
 //	shop/queries/orders.sql	14	orders.sql	`limit $5` is left out
 //
+// The steps come last: each operation does without each of its steps once. Nothing in the copy changes for that,
+// because the program leaves the step out. <dir>/left_out.tsv tells it which one each number means:
+//
+//	teams/contract.gen.odin	58	team_notes_list	`member` does not run before GET /teams/:team/notes
+//
 // Lines of the copy have the same numbers as in the app. Not made are mistakes that another one covers: who
 // notices that a condition is always true and that it is always false also notices that it is turned around.
 // Nor are mistakes in what a handler writes with core:log, which is no part of any answer, or in runik.wait,
@@ -110,8 +115,61 @@ main :: proc() {
 		}
 	}
 	add_queries(&c, app, dir)
+	add_steps(&c, files[:], dir)
 	copy_pages(app, dir)
 	print_mistakes(c.mistakes[:])
+}
+
+// add_steps reads in the generated contract which steps run around each operation.
+add_steps :: proc(c: ^Copy, files: []^ast.File, dir: string) {
+	left_out := strings.builder_make()
+	for file in files {
+		if !strings.has_suffix(file.fullpath, "/contract.gen.odin") {
+			continue
+		}
+		c.file, c.source = file.fullpath, file.src
+		for decl in file.decls {
+			value, is_value := decl.derived.(^ast.Value_Decl)
+			if !is_value || len(value.values) != 1 {
+				continue
+			}
+			procedure, is_proc := value.values[0].derived.(^ast.Proc_Lit)
+			if !is_proc || procedure.body == nil {
+				continue
+			}
+			for stmt in procedure.body.derived.(^ast.Block_Stmt).stmts {
+				if line, is_line := stmt.derived.(^ast.Expr_Stmt); is_line {
+					if call, is_call := line.expr.derived.(^ast.Call_Expr); is_call && len(call.args) > 4 {
+						add_steps_of(c, call, &left_out)
+					}
+				}
+			}
+		}
+	}
+	if err := os.write_entire_file(fmt.aprintf("%s/left_out.tsv", dir), left_out.buf[:]); err != nil {
+		fail("cannot write to %s: %v", dir, err)
+	}
+}
+
+// add_steps_of reads `before = {"member"}` in runik.route(app, "GET /notes", Notes_List, notes_list, before = {"member"}).
+add_steps_of :: proc(c: ^Copy, call: ^ast.Call_Expr, left_out: ^strings.Builder) {
+	pattern := strings.trim(text_of(c, call.args[1]), `"`)
+	for arg in call.args[4:] {
+		named, is_named := arg.derived.(^ast.Field_Value)
+		if !is_named {
+			continue
+		}
+		when_it_runs := text_of(c, named.field)
+		steps, is_list := named.value.derived.(^ast.Comp_Lit)
+		if !is_list || (when_it_runs != "before" && when_it_runs != "after") {
+			continue
+		}
+		for step in steps.elems {
+			name := strings.trim(text_of(c, step), `"`)
+			append(&c.mistakes, Mistake{c.file, call.pos.line, text_of(c, call.args[3]), fmt.aprintf("`%s` does not run %s %s", name, when_it_runs, pattern)})
+			fmt.sbprintfln(left_out, "%d\t%s\t%s", len(c.mistakes), pattern, name)
+		}
+	}
 }
 
 // copy_pages gives the copy the pages of the app as they are: a story shows each of them whole.
