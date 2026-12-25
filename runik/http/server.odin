@@ -12,7 +12,8 @@
 //     connection. In server.odin.
 //   - The port is opened by `listen_tcp` of server.odin, and options are b32: see there what core:net does with a
 //     bool. Without that, one start of sixteen on Linux had no TCP_NODELAY, or found its port taken.
-//   - A Host that cannot be the name of a host gets a 400, and the opening of HTTP/2 a 505 instead of a 501. In
+//   - A Host that cannot be the name of a host gets a 400, and the opening of HTTP/2 a 505 instead of a 501.
+//     An absolute-form target (`http://` or `https://`) is turned into its origin-form and replaces `Host`. In
 //     server.odin and http.odin.
 //   - All requests of a thread together may hold `Options.memory`, see `_has_room` in server.odin and `Thread.held` in
 //     arena.odin. What they do not need any more goes back to the system, but for 64 MB. A body takes about as much
@@ -1386,6 +1387,9 @@ _on_headers :: proc(c: ^Connection) {
 		_invalid_request(c, .Bad_Request)
 		return
 	}
+	if !_normalize_absolute_target(c) {
+		return
+	}
 
 	c.res._state = .Handling
 	budget_reset(&c.req.budget, &_td.s.opts.body_limits)
@@ -1470,6 +1474,55 @@ _validate_headers :: proc(c: ^Connection) -> bool {
 	}
 
 	c.req.has_consumed_body = te_n == 0 && clen == 0
+	return true
+}
+
+// _normalize_absolute_target turns an absolute-form target (`http://host/path`) into its origin-form (`/path`,
+// or `/` when empty) and replaces the Host header with its authority (RFC 9112 §3.2.2).
+@(private="file")
+_normalize_absolute_target :: proc(c: ^Connection) -> bool {
+	target := c.req.line.target
+	rest: string
+	switch {
+	case len(target) >= 7 && _headers_eq(target[:7], "http://"):
+		rest = target[7:]
+	case len(target) >= 8 && _headers_eq(target[:8], "https://"):
+		rest = target[8:]
+	case:
+		return true
+	}
+
+	end := len(rest)
+	for b, i in transmute([]byte)rest {
+		if b == '/' || b == '?' {
+			end = i
+			break
+		}
+	}
+	authority, tail := rest[:end], rest[end:]
+	if len(authority) == 0 || !_host_is_valid(authority) {
+		_invalid_request(c, .Bad_Request)
+		return false
+	}
+	if alloc_err := headers_set(&c.req.headers, .Host, authority); alloc_err != nil {
+		_invalid_request(c, .Internal_Server_Error)
+		return false
+	}
+	switch {
+	case len(tail) == 0:
+		c.req.line.target = "/"
+	case tail[0] == '?':
+		buf, alloc_err := make([]byte, 1 + len(tail), transaction_allocator(c))
+		if alloc_err != nil {
+			_invalid_request(c, .Internal_Server_Error)
+			return false
+		}
+		buf[0] = '/'
+		copy(buf[1:], tail)
+		c.req.line.target = string(buf)
+	case:
+		c.req.line.target = tail
+	}
 	return true
 }
 

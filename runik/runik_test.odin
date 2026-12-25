@@ -1816,3 +1816,57 @@ an_encoder_that_fails_says_so :: proc(t: ^testing.T) {
 	encoders.region = nil
 	forget_encoders()
 }
+
+// RFC 9112 3.2.2: a server accepts the absolute-form of a target, takes the host from it instead of Host,
+// and turns an empty path into "/".
+@(test)
+absolute_form_target_replaces_host :: proc(t: ^testing.T) {
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, handlers = {http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			host, _ := http.headers_get(ctx.req.headers, .Host)
+			http.respond_plain(ctx, fmt.tprintf("%s|%s", host, ctx.req.line.target))
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+		free_all(context.temp_allocator)
+	}
+
+	Case :: struct {
+		raw, status, body: string,
+	}
+	for c in ([]Case {
+			{"GET http://other:8080/hello?x=1 HTTP/1.1\r\nHost: ignored\r\nConnection: close\r\n\r\n", "HTTP/1.1 200", "other:8080|/hello?x=1"},
+			{"GET HTTPS://other/hello HTTP/1.1\r\nHost: ignored\r\nConnection: close\r\n\r\n", "HTTP/1.1 200", "other|/hello"},
+			{"GET http://other HTTP/1.1\r\nHost: ignored\r\nConnection: close\r\n\r\n", "HTTP/1.1 200", "other|/"},
+			{"GET http://other?x=1 HTTP/1.1\r\nHost: ignored\r\nConnection: close\r\n\r\n", "HTTP/1.1 200", "other|/?x=1"},
+			{"GET http://other/path HTTP/1.0\r\nConnection: close\r\n\r\n", "HTTP/1.1 200", "other|/path"},
+			{"GET http:///path HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", "HTTP/1.1 400", ""},
+			{"GET http://u@a/path HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", "HTTP/1.1 400", ""},
+			{"GET http://a/path HTTP/1.1\r\nConnection: close\r\n\r\n", "HTTP/1.1 400", ""},
+		}) {
+		answer := exchange(port, c.raw)
+		_, _, body := strings.partition(answer, "\r\n\r\n")
+		testing.expectf(t, strings.has_prefix(answer, c.status), "%q got %q", c.raw, answer)
+		if c.body != "" {
+			testing.expectf(t, body == c.body, "%q body got %q, want %q", c.raw, body, c.body)
+		}
+	}
+}
