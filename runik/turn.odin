@@ -10,6 +10,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 
@@ -267,6 +268,7 @@ play :: proc(t: ^Turn) {
 			nbio.tick()
 		}
 	}
+	leave_thread()
 }
 
 // read_request finds the operation for a request and puts its input together. When there is none, or the
@@ -543,9 +545,31 @@ finished :: proc(t: ^Turn) {
 	if next.home == nbio.current_thread_event_loop() {
 		begin(next)
 	} else {
-		nbio.next_tick_poly(next, proc(_: ^nbio.Operation, next: ^Turn) {
+		hand_over(next.home, next, proc(_: ^nbio.Operation, next: ^Turn) {
 			begin(next)
-		}, l = next.home)
+		})
+	}
+}
+
+// How many threads are handing something to the event loop of another one at this moment.
+@(private = "file")
+handing_over: int
+
+// hand_over runs a call on the event loop of another thread. nbio puts it into the queue of that loop first, and then
+// wakes the loop. The other thread may find the call before it is woken, and a loop is gone when its thread ends. So
+// each of them does leave_thread before that.
+@(private)
+hand_over :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation, p: T)) {
+	sync.atomic_add(&handing_over, 1)
+	nbio.next_tick_poly(p, call, l = home)
+	sync.atomic_sub(&handing_over, 1)
+}
+
+// leave_thread is for a thread that had turns and may end now. It comes back when nobody wakes its event loop any more.
+// `play` does it, so this is only for whoever calls `start`.
+leave_thread :: proc() {
+	for sync.atomic_load(&handing_over) > 0 {
+		thread.yield()
 	}
 }
 

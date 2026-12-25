@@ -1,0 +1,15 @@
+A thread ends as soon as its turn is over, while another one still wakes its event loop. That loop is gone then.
+
+expect: test FAILED
+shows: runtime assertion: err == nil
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -268,7 +268,6 @@
+ 			nbio.tick()
+ 		}
+ 	}
+-	leave_thread()
+ }
+ 
+ // read_request finds the operation for a request and puts its input together. When there is none, or the

@@ -585,10 +585,10 @@ when DEV {
 		dev.parked = make([dynamic]^Parked, runtime.heap_allocator())
 		sync.unlock(&dev.lock)
 		for p in parked {
-			nbio.next_tick_poly(p, proc(_: ^nbio.Operation, p: ^Parked) {
+			hand_over(p.loop, p, proc(_: ^nbio.Operation, p: ^Parked) {
 				context.temp_allocator = http.temp_allocator(p.ctx)
 				answer(p.front, p.ctx)
-			}, l = p.loop)
+			})
 		}
 		delete(parked)
 
