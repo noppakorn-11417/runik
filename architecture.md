@@ -42,7 +42,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
 | HTTP/1.1 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
-| The frames of WebSockets, for which there is no server yet | [runik/ws/](runik/ws) |
+| WebSockets: who is connected and what waits for them, and their frames. No contract can ask for one yet | [runik/live/](runik/live), [runik/ws/](runik/ws) |
 | Event loops, timers and sockets | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 
@@ -51,6 +51,8 @@ An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](
 `words.odin`, `question.odin` and `contract.odin` are compiled twice: into the program, and into the module that runs in the sandbox. `guest.odin` is only in the module, and every other file only in the program.
 
 The server is a copy of Odin's own `core:http/server` with a few changes, which stand at the top of [server.odin](runik/http/server.odin). The copy goes when Odin has them.
+
+[live](runik/live) takes over the connection of a request that wants a WebSocket, and keeps it on its thread. It knows what came and what waits to go out, but not what a message means: a procedure of the `Address` gets each one, and the next comes when that says so. [ws](runik/ws) finds the messages in the bytes. It does no I/O and takes no memory. For the server such a connection still counts: when it spreads new ones over the threads, for the memory that a thread may hold, and when the thread ends.
 
 ## A turn
 

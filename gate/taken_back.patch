@@ -1,0 +1,18 @@
+The socket is closed as soon as everything was sent, while the client still sends. The kernel then takes back what the
+client has not read yet.
+
+expect: test FAILED
+first: runik/live
+shows: and not the message of 100000 bytes
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -181,7 +181,7 @@
+ 	if .Gone in c.flags {
+ 		return
+ 	}
+-	if .Silent in c.flags || net.shutdown(c.socket, .Send) != nil {
++	if true || net.shutdown(c.socket, .Send) != nil {
+ 		close(c)
+ 		return
+ 	}
