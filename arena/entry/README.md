@@ -25,6 +25,7 @@ These files are the app `arena` of the framework's repository, where stories say
 - **HTTPS:** OpenSSL 3 of the distribution, with TLS 1.2 and 1.3, on the same event loops as the plain port.
 - Postgres is reached through the asynchronous calls of libpq. A query is prepared once for each connection, and each request runs its own. `DATABASE_CONNECTIONS` is the framework's setting for all connections of the app together, and the image takes it from `DATABASE_MAX_CONN`.
 - Every value in the page is escaped by the framework. There is no way to switch that off.
+- **With many clients** a request is read, checked and answered as with one. What changes is who gets in: all requests together may hold half of the memory of the container, and who needs more gets 503. A thread with 512 connections or more takes in everybody who waits for it at once, and it closes the connection of a client right after it refused it.
 
 ## Where it is not the documented way
 
