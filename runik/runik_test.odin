@@ -13,6 +13,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -911,9 +912,9 @@ the_server_does_not_repeat_itself :: proc(t: ^testing.T) {
 	testing.expect_value(t, said(here, at(24)), [2]int{0, 0})
 }
 
-// A server of one thread holds 64 MB of what clients send and no more. Whoever goes beyond that hears 503, everybody
-// else is answered, and when the large requests are over there is room again. A body is one piece of memory, however it
-// comes: a body in chunks of one byte took fifty times its size.
+// The requests of a thread hold as much memory as they may and no more, 64 MB here, and large ones half of that. Whoever
+// goes beyond hears 503, everybody else is answered, and when the large requests are over there is room again. A body
+// is one piece of memory, however it comes: a body in chunks of one byte took fifty times its size.
 @(test)
 clients_cannot_take_all_the_memory :: proc(t: ^testing.T) {
 	Running :: struct {
@@ -922,7 +923,7 @@ clients_cannot_take_all_the_memory :: proc(t: ^testing.T) {
 	}
 	@(static) running: Running
 	thread_of_server := thread.create_and_start(proc() {
-		server := http.server_make({port = 0, thread_count = 1, handlers = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+		server := http.server_make({port = 0, thread_count = 1, memory = 64 * mem.Megabyte, handlers = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
 			pieces, size := 0, 0
 			for iterator := http.body_parser_iterator(ctx); true; {
 				piece, _ := http.body_parser_iter(&iterator) or_break
@@ -960,21 +961,148 @@ clients_cannot_take_all_the_memory :: proc(t: ^testing.T) {
 		net.send_tcp(socket, body[1:])
 		return socket
 	}
-	holding: [dynamic; 6]net.TCP_Socket
-	for _ in 0 ..< 6 {
+	holding: [dynamic; 7]net.TCP_Socket
+	for _ in 0 ..< 7 {
 		append(&holding, hold(port, body))
 	}
-	seventh := hold(port, body)
-	testing.expectf(t, strings.has_prefix(rest_of(seventh), "HTTP/1.1 503 "), "a seventh body of 10 MB has to be refused")
 	testing.expect(t, strings.has_suffix(exchange(port, fmt.tprintf(small, "1\r\nA\r\n")), "1 pieces of 1"), "a small request has to be answered while there is no room for large ones")
+	answered := 0
 	for socket in holding {
 		net.send_tcp(socket, body[:1])
 		answer := rest_of(socket)
-		testing.expectf(t, strings.has_suffix(answer, fmt.tprintf(" of %d", LARGE)), "%q", answer)
+		answered += int(strings.has_suffix(answer, fmt.tprintf(" of %d", LARGE)))
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 200 ") || strings.has_prefix(answer, "HTTP/1.1 503 "), "%q", answer)
 	}
+	testing.expectf(t, answered >= 1 && answered <= 4, "%d bodies of 10 MB had room, and large ones get half of 64 MB", answered)
 	again := hold(port, body)
 	net.send_tcp(again, body[:1])
 	testing.expect(t, strings.has_prefix(rest_of(again), "HTTP/1.1 200 "), "there has to be room again")
+}
+
+// A connection takes memory too, so a thread has no more of them than fit. The others are closed at once.
+@(test)
+connections_do_not_take_all_the_memory :: proc(t: ^testing.T) {
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, memory = mem.Megabyte, handlers = {http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			http.respond_plain(ctx, "here")
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+
+	REQUEST :: "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+	clients: [dynamic; 200]net.TCP_Socket
+	answered := 0
+	for _ in 0 ..< 200 {
+		socket, err := net.dial_tcp(net.IP4_Loopback, port)
+		fmt.assertf(err == nil, "%v", err)
+		append(&clients, socket)
+		answer: [512]byte
+		_, _ = net.send_tcp(socket, transmute([]byte)string(REQUEST))
+		n, _ := net.recv_tcp(socket, answer[:])
+		answered += int(n > 0)
+	}
+	testing.expectf(t, answered > 100 && answered < 140, "%d of 200 clients were answered, and 1 MB has room for 128", answered)
+	for socket in clients {
+		net.close(socket)
+	}
+	for try in 0 ..< 100 { // it takes a moment to hear that they are gone
+		if strings.has_suffix(exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), "here") {
+			break
+		}
+		testing.expect(t, try < 99, "there has to be room again")
+		time.sleep(20 * time.Millisecond)
+	}
+}
+
+// With so many clients a thread takes in all that wait at the door at once, ends with them without waiting for their end,
+// and has more to start in a round than fits into the ring of io_uring. Each of them gets its answers, whole and in order.
+@(test)
+many_clients_on_one_thread :: proc(t: ^testing.T) {
+	files: posix.rlimit
+	posix.getrlimit(.NOFILE, &files)
+	if files.rlim_cur < 8192 {
+		files.rlim_cur = min(8192, files.rlim_max)
+		posix.setrlimit(.NOFILE, &files)
+	}
+
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({port = 0, thread_count = 1, handlers = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+			if ctx.req.line.target == "/slow" {
+				time.sleep(200 * time.Millisecond) // and nobody is let in meanwhile
+			}
+			http.respond_plain(ctx, fmt.tprintf("%s was here", ctx.req.line.target))
+		})}}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+
+	CLIENTS :: 1500
+	clients: [dynamic; CLIENTS]net.TCP_Socket
+	slow: net.TCP_Socket
+	for i in 0 ..< CLIENTS {
+		socket, err := net.dial_tcp(net.IP4_Loopback, port)
+		fmt.assertf(err == nil, "%v", err)
+		append(&clients, socket)
+		if i == CLIENTS - 400 { // the others wait at the door
+			slow, err = net.dial_tcp(net.IP4_Loopback, port)
+			fmt.assertf(err == nil, "%v", err)
+			net.send_tcp(slow, transmute([]byte)string("GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+		}
+	}
+	testing.expect(t, strings.has_suffix(rest_of(slow), "/slow was here"))
+	// All of them ask at once, for two answers on one connection. The header of the first one comes in two pieces, and is
+	// longer than what a waiting connection has room for.
+	pad := strings.repeat("p", 3000, context.temp_allocator)
+	for socket, i in clients {
+		net.send_tcp(socket, transmute([]byte)fmt.tprintf("GET /%d/first HTTP/1.1\r\nHost: x\r\nX-Pad: %s", i, pad))
+	}
+	for socket, i in clients {
+		net.send_tcp(socket, transmute([]byte)fmt.tprintf("\r\n\r\nGET /%d/second HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", i))
+	}
+	wrong := 0
+	for socket, i in clients {
+		answers := rest_of(socket)
+		first := strings.index(answers, fmt.tprintf("/%d/first was here", i))
+		wrong += int(first < 0 || !strings.has_suffix(answers[max(first, 0):], fmt.tprintf("/%d/second was here", i)))
+	}
+	testing.expectf(t, wrong == 0, "%d of %d clients did not get their two answers", wrong, CLIENTS)
 }
 
 // With --https the same threads answer HTTPS on a second port, with the same handlers. The certificate is made

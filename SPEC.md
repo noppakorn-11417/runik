@@ -42,8 +42,10 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 ## What a client may send
 
-- The first line and the header of a request can be up to 64 KB, and a body up to 10 MB. More gets 414, 431 or 413.
-- A body is in memory until the request is answered. So all requests of a thread together may hold 64 MB of what their clients sent, and whoever sends more gets 503. The first 16 KB of each request do not count, so small ones are answered meanwhile. The log says when it happens.
+- The first line and the header of a request can be up to 16 KB, and a body up to 10 MB. More gets 414, 431 or 413.
+- What a request takes is in memory until it is answered: what came, what the handler makes of it, and the answer. All requests together may hold half of the memory of the machine, or of the container, and each thread has an equal part of that. Whoever needs more gets 503, and a client that does not even fit as a connection is closed. A request that takes more than 8 KB only gets the first half of a part, so small ones are answered meanwhile. The log says when it happens.
+- The kernel holds what a client sent and the app has not read yet, up to about 128 KB for each connection. That comes on top, and Runik does not limit it. In a container of 256 MB, 2,048 clients that each sent 1 MB as fast as they could had the app killed. So put a proxy that limits connections in front of a small one.
+- A thread with 512 connections or more closes the connection of a client right after it refused it. Who still sends then may find it closed before reading why.
 - Whoever sends slowly is cut off: a header and a body have 20 seconds each, and one more for each 500 bytes that come. A header has 40 at most.
 - A `Host` that cannot be the name of a host gets 400, and so does a request without one, or with two.
 

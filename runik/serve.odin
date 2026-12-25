@@ -6,8 +6,11 @@ import http "http"
 import "core:mem"
 import "core:nbio"
 import "core:net"
+import "core:os"
+@(require) import "core:strconv" // on Linux
 import "core:strings"
 import "core:sync"
+import "core:sys/info"
 import "core:thread"
 import "core:time"
 import tls "https"
@@ -17,6 +20,36 @@ import tls "https"
 Https :: struct {
 	port:             Maybe(int),
 	certificate, key: string,
+}
+
+// memory_of_machine is what this program could take: the memory of the machine, or less where its container or service
+// has a limit.
+@(private)
+memory_of_machine :: proc() -> int {
+	total, _, _, _, ok := info.ram_stats()
+	least := int(total) if ok else mem.Gigabyte
+	when ODIN_OS == .Linux {
+		limit :: proc(path: ..string) -> int {
+			text, _ := os.read_entire_file(strings.concatenate(path, context.temp_allocator), context.temp_allocator)
+			bytes, is_number := strconv.parse_int(strings.trim_space(string(text))) // "max" is none
+			return bytes if is_number else max(int)
+		}
+		least = min(least, limit("/sys/fs/cgroup/memory/memory.limit_in_bytes")) // of cgroup v1
+		groups, _ := os.read_entire_file("/proc/self/cgroup", context.temp_allocator)
+		rest := string(groups)
+		for line in strings.split_lines_iterator(&rest) {
+			// In cgroup v2 a limit holds for every group below it, so all of them on the way up count.
+			group := strings.trim_prefix(line, "0::")
+			for len(group) < len(line) {
+				least = min(least, limit("/sys/fs/cgroup", group, "/memory.max"))
+				if group == "" {
+					break
+				}
+				group = group[:strings.last_index_byte(group, '/')]
+			}
+		}
+	}
+	return least
 }
 
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
@@ -39,11 +72,14 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 	}
 	// The threads of the server start with this context, so what core:http/server warns about comes out.
 	context.logger = {log_of_server, nil, .Debug, {}}
+	// A record has its lines in the order in which things happened, so one thread brings them.
+	threads := 1 if app.tries else app.threads if app.threads > 0 else os.get_processor_core_count()
 	server := http.server_make({
 		address              = address,
 		port                 = port,
-		// A record has its lines in the order in which things happened, so one thread brings them.
-		thread_count         = 1 if app.tries else app.threads,
+		thread_count         = threads,
+		memory               = memory_of_machine() / 2 / threads,
+		request_limits       = {max_size = 16 * mem.Kilobyte},
 		handlers             = {http.body_parser, http.handler(&front, answer)},
 		thread_initializer   = gather,
 		thread_deinitializer = proc() {

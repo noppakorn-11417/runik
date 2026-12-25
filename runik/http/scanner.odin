@@ -437,6 +437,9 @@ _scanner_prepare_recv_buf :: proc(s: ^Scanner) -> bool {
 	buf_left := s.write_head - s.read_head
 	cap      := int(s.scan.buf_cap)
 	want     := _arena_grow_size(cap > 0 ? len(s.buf) : buf_left)
+	if cap == 0 {
+		want = max(want, buf_left < 2048 ? 2048 : _BODY_BUF_SIZE) // a header should not take a tick for each doubling
+	}
 	new_size := _scanner_buf_size(buf_left + _MULTIPLIER, max(want, min(cap, _BODY_BUF_SIZE)), cap)
 	if !needs_space && new_size <= len(s.buf) {
 		return true
@@ -522,6 +525,7 @@ _scanner_pump :: proc(s: ^Scanner) {
 	return
 
 	scanner_on_recv :: proc(op: ^nbio.Operation, s: ^Scanner) {
+		_submit_early(op.l)
 		s.c.curr_recv = nil
 		err: nbio.TCP_Recv_Error
 		if op.recv.err != nil {
@@ -580,7 +584,7 @@ _scanner_on_received :: proc(s: ^Scanner, received: int, err: nbio.TCP_Recv_Erro
 	budget_update(&s.c.req.budget, received, dur)
 
 	s.write_head += received
-	if !_has_room(s.c, received) {
+	if !_has_room(s.c) {
 		_invalid_request(s.c, .Service_Unavailable)
 		return
 	}

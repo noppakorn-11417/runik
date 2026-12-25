@@ -1,0 +1,21 @@
+#+build !linux
+#+vet explicit-allocators
+package http_server
+
+import "core:nbio"
+
+@(private)
+_submit_early :: proc(_: ^nbio.Event_Loop) {}
+
+@(private)
+_waiting_at_door :: proc(_: nbio.TCP_Socket) -> int {
+	return 0
+}
+
+@(private)
+_accept_now :: proc(_: nbio.TCP_Socket) -> (client: nbio.TCP_Socket, remote: nbio.Endpoint, ok: bool) {
+	return
+}
+
+@(private)
+_give_memory_back :: proc() {}

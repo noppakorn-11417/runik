@@ -266,6 +266,7 @@ _Arena_Block :: struct {
 	using base: mem.Arena,
 	last: rawptr,
 	prev: ^_Arena_Block,
+	is_held: bool, // it counts in `Thread.held`
 }
 
 @(private)
@@ -289,7 +290,9 @@ MAX_POOLED_BLOCK_SIZE :: 1 << (SHIFT + BUCKETS - 1)
 @(private)
 ARENA_TRIM_INTERVAL     :: 15 // Seconds between free_arenas idle-decay trims.
 @(private)
-MAX_ARENA_TRIM_PER_TICK :: 64 // Cap blocks freed per trim to avoid event-loop stalls.
+MAX_ARENA_TRIM_PER_TICK :: 16 * mem.Megabyte // Cap bytes freed per trim to avoid event-loop stalls.
+@(private)
+MAX_POOLED              :: 64 * mem.Megabyte // Cap bytes in free_arenas: what many clients made a thread take goes back.
 
 /*
 Returns a size `>= size` (at least `MULTIPLIER`) that makes full use of the block it ends up in when
@@ -399,10 +402,11 @@ _arena_block_acquire :: proc(backing: mem.Allocator, size: int = 0, align := mem
 	}
 	needed     := max(ARENA_SIZE, overhead + size)
 	alloc_size := needed
+	is_ours    := _td != nil && _arena_backing_allocator(_td.s) == backing
 
 	if needed <= MAX_POOLED_BLOCK_SIZE {
 		bucket := _bucket_for(needed)
-		if _td != nil && _arena_backing_allocator(_td.s) == backing {
+		if is_ours {
 			b := &_td.free_arenas[bucket]
 			if free_arena := b.head; free_arena != nil {
 				assert(b.count > 0)
@@ -411,6 +415,9 @@ _arena_block_acquire :: proc(backing: mem.Allocator, size: int = 0, align := mem
 				if b.count < b.min_count {
 					b.min_count = b.count
 				}
+				_td.pooled -= len(free_arena.data)
+				_td.held   += len(free_arena.data)
+				free_arena.is_held = true
 				return _arena_block_reset(free_arena), nil
 			}
 		}
@@ -426,6 +433,10 @@ _arena_block_acquire :: proc(backing: mem.Allocator, size: int = 0, align := mem
 			data   = data,
 			offset = size_of(_Arena_Block),
 		},
+		is_held = is_ours,
+	}
+	if is_ours {
+		_td.held += len(data)
 	}
 
 	return arena, nil
@@ -437,7 +448,13 @@ _arena_block_release :: proc(backing: mem.Allocator, arena: ^_Arena_Block) {
 	if backing.procedure == nil {
 		backing = context.allocator
 	}
-	if len(arena.data) <= MAX_POOLED_BLOCK_SIZE && _td != nil && _arena_backing_allocator(_td.s) == backing {
+	if arena.is_held && _td != nil {
+		_td.held -= len(arena.data)
+		arena.is_held = false
+	}
+	if len(arena.data) <= MAX_POOLED_BLOCK_SIZE && _td != nil && _arena_backing_allocator(_td.s) == backing &&
+	   _td.pooled + len(arena.data) <= _most_pooled() {
+		_td.pooled += len(arena.data)
 		sanitizer.address_poison(arena.data[size_of(_Arena_Block):])
 
 		bucket := _bucket_to_put(uint(len(arena.data)))
@@ -448,6 +465,9 @@ _arena_block_release :: proc(backing: mem.Allocator, arena: ^_Arena_Block) {
 		return
 	}
 
+	if _td != nil {
+		_td.freed += len(arena.data)
+	}
 	_arena_block_free(arena, backing)
 }
 
@@ -471,26 +491,31 @@ _server_thread_free_arenas_destroy :: proc(t: ^Thread) {
 		}
 		b = {}
 	}
+	t.pooled = 0
 }
 
 _server_thread_free_arenas_trim :: proc(t: ^Thread) {
 	backing := _arena_backing_allocator(t.s)
-	budget := u32(MAX_ARENA_TRIM_PER_TICK)
+	budget := MAX_ARENA_TRIM_PER_TICK
 	// Walk largest buckets first so big idle blocks are reclaimed before small ones.
 	#reverse for &b in t.free_arenas {
-		if b.min_count > 0 && budget > 0 {
-			to_free := min((b.min_count + 1) / 2, budget)
-			for _ in 0 ..< to_free {
-				if b.head == nil { break }
-				block := b.head
-				b.head = block.prev
-				b.count -= 1
-				budget -= 1
-				_arena_block_free(block, backing)
-			}
+		for _ in 0 ..< (b.min_count + 1) / 2 {
+			if b.head == nil || budget <= 0 { break }
+			block := b.head
+			b.head = block.prev
+			b.count -= 1
+			budget   -= len(block.data)
+			t.pooled -= len(block.data)
+			t.freed  += len(block.data)
+			_arena_block_free(block, backing)
 		}
 		b.min_count = b.count
 	}
+}
+
+@(private)
+_most_pooled :: proc() -> int {
+	return min(MAX_POOLED, _td.s.opts.memory / 4)
 }
 
 @(private="file")
