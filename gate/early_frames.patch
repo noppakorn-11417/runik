@@ -1,0 +1,17 @@
+A client sends its first messages together with the request for a WebSocket, and nobody reads them.
+
+expect: test FAILED
+first: runik/live
+shows: and not the message of 5 bytes
+
+--- a/runik/live/upgrade.odin
++++ b/runik/live/upgrade.odin
+@@ -112,7 +112,7 @@
+ 	c.heard = c.opened
+ 
+ 	// What came with the request is read before anything else.
+-	if len(early) > 0 {
++	if len(early) > 1 << 30 {
+ 		memory, lend_err := http.lend(ws.HEADROOM + len(early) + 256)
+ 		if lend_err != nil {
+ 			close(c)

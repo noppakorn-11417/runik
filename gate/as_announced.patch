@@ -1,0 +1,17 @@
+A client that announces a large message gets the memory for it before it has sent it.
+
+expect: test FAILED
+first: runik/live
+shows: are kept for each client that has sent 100 bytes
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -125,7 +125,7 @@
+ 	}
+ 	if ws.drained(d) || c.flags & {.Leaving, .Over} != {} {
+ 		give_back(c)
+-	} else if d.buf == worker.shared && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
++	} else if d.buf == worker.shared && !move_to_own(c, int(ws.wanted(d))) {
+ 		give_back(c)
+ 		close(c)
+ 	}

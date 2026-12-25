@@ -1,0 +1,371 @@
+// Package live keeps the WebSockets of an app: who is connected, what came from whom, and what waits to go out. What a
+// message means it does not know, that is up to an `Address`.
+//
+//	upgrade.odin     a request asks for a WebSocket and gets it
+//	connection.odin  its messages, one after the other, and how it ends
+//	direct.odin      how the bytes travel: recv and send of the socket, while nbio only waits
+//
+// A connection stays on the thread that its request came to, and everything here is called on that thread.
+package live
+
+import "base:intrinsics"
+import "base:runtime"
+import "base:sanitizer"
+import "core:mem"
+import "core:nbio"
+import "core:time"
+
+import http "../http"
+import "../ws"
+
+// Address is one address of the app where WebSockets are. All of its connections share it.
+Address :: struct {
+	// Somebody is connected, and may be sent something. nil when that is nothing special.
+	on_open:    proc(c: ^Connection),
+	// A message came. `payload` is lent until this returns. The next message of this connection comes after `go_on`,
+	// which is called in here, or later when the answer has to wait for something.
+	on_message: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8),
+	// The connection is over, also one that never opened. Nobody may look at it any more when this has returned.
+	on_end:     proc(c: ^Connection),
+}
+
+// A longer message ends the connection with 1009. Autobahn sends up to 16 MB, so it needs a build with another limit.
+MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
+MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
+IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
+AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
+
+Flag :: enum u8 {
+	Used,       // somebody has this place
+	Opening,    // its 101 is on its way, and the socket still belongs to the server
+	Busy,       // its last message has no answer yet
+	Must_Leave, // it leaves as soon as that answer is there
+	Full,       // it does not take what it is sent, so nothing of it is read
+	Due,        // it stands in the line for the next tick
+	Leaving,    // nothing of it is read any more: a close frame waits or has gone, or the client has ended its half
+	Silent,     // the client has ended its half
+	Gone,       // all that waited has gone, and what still comes is thrown away
+	Over,       // it ends in the next tick, or when its last message is answered
+}
+
+// Connection is one WebSocket, or a free place for one. Its first two fields say which.
+Connection :: struct #align (64) {
+	next:     ^Connection, // of the free places
+	flags:    bit_set[Flag; u16],
+	code:     u16,             // of its close frame, once that is known
+	received: u32,             // messages
+	sent:     u32,
+	socket:   nbio.TCP_Socket,
+	address:  ^Address,
+	data:     rawptr,          // of whoever opened it
+	reading:  ^nbio.Operation, // waits until something came
+	writing:  ^nbio.Operation, // waits until the client took something
+	codec:    ws.Decoder,      // what came and was not read. Without a buffer when that is nothing
+	out:      Out,             // what waits to go out
+	heard:    i64,             // when something came the last time
+	opened:   i64,
+}
+#assert(size_of(Connection) <= 192)
+
+Out :: struct {
+	data:       [^]u8,
+	cap:        u32,
+	start, end: u32,
+}
+
+@(private)
+Worker :: struct {
+	places:       [dynamic][]Connection,
+	free:         ^Connection,
+	open:         int,
+	shared:       [^]u8,                // what all connections receive into
+	line, passed: [dynamic]^Connection, // those that go on in the next tick
+	is_due:       bool,                 // that tick was asked for
+	is_closing:   bool,                 // nobody new gets in
+	last_call:    ^nbio.Operation,
+	current:      ^Connection,          // whose messages are read at the moment
+}
+
+@(private, thread_local)
+worker: Worker
+
+@(private)
+PLACES :: 256 // so many more when there is none
+
+@(private)
+take_place :: proc(address: ^Address, data: rawptr) -> ^Connection {
+	w := &worker
+	if w.free == nil {
+		places, err := mem.make_aligned([]Connection, PLACES, align_of(Connection), runtime.heap_allocator())
+		if err != nil {
+			return nil
+		}
+		w.places.allocator = runtime.heap_allocator()
+		append(&w.places, places)
+		#reverse for &c in places {
+			give_place(&c)
+		}
+	}
+	c := w.free
+	w.free = c.next
+	sanitizer.address_unpoison(rawptr(c), size_of(Connection))
+	c^ = {
+		flags   = {.Used, .Opening},
+		address = address,
+		data    = data,
+	}
+	w.open += 1
+	return c
+}
+
+// give_place makes a place free for somebody else. With AddressSanitizer whoever still looks at it is caught.
+@(private)
+give_place :: proc(c: ^Connection) {
+	c.flags = {}
+	c.next = worker.free
+	worker.free = c
+	behind := offset_of(Connection, code)
+	sanitizer.address_poison(rawptr(uintptr(c) + behind), size_of(Connection) - int(behind))
+}
+
+// read goes through the messages that came, gives each of them to the address, and sends what that answered.
+@(private)
+read :: proc(c: ^Connection) {
+	worker.current = c
+	messages: for count := 0; c.flags & {.Busy, .Leaving, .Over} == {}; {
+		if .Must_Leave in c.flags {
+			say_goodbye(c, c.code)
+			break
+		}
+		if waiting(c) >= AT_ONCE {
+			flush(c)
+			if waiting(c) >= MOST_WAITING {
+				c.flags += {.Full}
+				break
+			}
+		}
+		if count == IN_A_ROW {
+			go_on_later(c)
+			break
+		}
+		event := ws.next(&c.codec, MOST_IN_MESSAGE)
+		switch event.kind {
+		case .More:
+			break messages
+		case .Message:
+			count += 1
+			c.received += 1
+			c.flags += {.Busy}
+			c.address.on_message(c, event.opcode, event.payload)
+		case .Ping:
+			put(c, .Pong, event.payload)
+		case .Pong:
+		case .Close, .Failed:
+			say_goodbye(c, event.code)
+		}
+	}
+	worker.current = nil
+	put_away(c)
+	flush(c)
+	wait(c)
+}
+
+// hold keeps the next message back until `go_on`, as while a message has no answer.
+hold :: proc(c: ^Connection) {
+	c.flags += {.Busy}
+}
+
+// go_on says that the last message is done with, so the next one may come.
+go_on :: proc(c: ^Connection) {
+	assert(.Busy in c.flags)
+	c.flags -= {.Busy}
+	if worker.current != c {
+		// Whoever calls this has something else to finish, such as the turns that the database has answered with this one.
+		go_on_later(c)
+	}
+}
+
+// go_on_later brings a connection back in the next tick.
+@(private)
+go_on_later :: proc(c: ^Connection) {
+	w := &worker
+	if .Due in c.flags {
+		return
+	}
+	c.flags += {.Due}
+	w.line.allocator = runtime.heap_allocator()
+	append(&w.line, c)
+	if w.is_due {
+		return
+	}
+	w.is_due = true
+	nbio.next_tick(proc(_: ^nbio.Operation) {
+		w := &worker
+		w.is_due = false
+		w.line, w.passed = w.passed, w.line
+		for c in w.passed {
+			c.flags -= {.Due}
+			switch {
+			case .Over not_in c.flags: read(c)
+			case .Busy not_in c.flags: end(c)
+			}
+		}
+		clear(&w.passed)
+	})
+}
+
+// send sends a message. When the connection is about to end, nobody hears it.
+send :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+	if c.flags & {.Leaving, .Over} != {} {
+		return
+	}
+	put(c, opcode, payload)
+	c.sent += 1
+	if worker.current != c {
+		flush(c)
+	}
+}
+
+// waiting is what the client has not taken yet, in bytes.
+@(private)
+waiting :: proc(c: ^Connection) -> int {
+	return int(c.out.end - c.out.start)
+}
+
+// put writes a frame behind what waits.
+@(private)
+put :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+	header := ws.header_size(len(payload))
+	space, ok := make_room_to_send(c, header + len(payload))
+	if !ok {
+		close(c)
+		return
+	}
+	ws.put_header(space, opcode, len(payload))
+	intrinsics.mem_copy(space[header:], raw_data(payload), len(payload))
+	c.out.end += u32(header + len(payload))
+}
+
+@(private)
+make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
+	o := &c.out
+	used := waiting(c)
+	if int(o.cap - o.end) >= n {
+		return o.data[int(o.end):], true
+	}
+	if used + n <= int(o.cap) && used <= int(o.start) {
+		intrinsics.mem_copy_non_overlapping(o.data, o.data[int(o.start):], used)
+	} else {
+		if used + n > int(max(i32)) {
+			return
+		}
+		memory, err := http.lend(max(used + n, min(2 * int(o.cap), MOST_WAITING)))
+		if err != nil {
+			return
+		}
+		intrinsics.mem_copy_non_overlapping(raw_data(memory), o.data[int(o.start):], used)
+		http.take_back(o.data)
+		o.data = raw_data(memory)
+		o.cap = u32(len(memory))
+	}
+	o.start, o.end = 0, u32(used)
+	return o.data[used:], true
+}
+
+// leave ends a connection in good order: the close frame goes out behind everything that waits. When a message has no
+// answer yet, that comes first.
+leave :: proc(c: ^Connection, code: u16) {
+	if c.flags & {.Must_Leave, .Leaving, .Over} != {} {
+		return
+	}
+	if c.flags & {.Busy, .Opening} != {} || worker.current == c {
+		c.code = code
+		c.flags += {.Must_Leave}
+		return
+	}
+	say_goodbye(c, code)
+	put_away(c)
+	flush(c)
+}
+
+@(private)
+say_goodbye :: proc(c: ^Connection, code: u16) {
+	payload := [2]u8{u8(code >> 8), u8(code)}
+	put(c, .Close, payload[:] if code != 0 else nil)
+	c.code = code
+	c.flags += {.Leaving}
+	c.flags -= {.Must_Leave}
+}
+
+// close ends a connection at once. Whoever called this may still look at it, so its place is free in the next tick at
+// the earliest, and not before its last message is answered.
+close :: proc(c: ^Connection) {
+	if .Over in c.flags {
+		return
+	}
+	c.flags += {.Over}
+	nbio.remove(c.reading)
+	nbio.remove(c.writing)
+	c.reading, c.writing = nil, nil
+	go_on_later(c)
+}
+
+@(private)
+end :: proc(c: ^Connection) {
+	give_back(c)
+	http.take_back(c.out.data)
+	if .Opening not_in c.flags {
+		nbio.close(c.socket)
+		http.connection_over()
+	}
+	if c.address.on_end != nil {
+		c.address.on_end(c)
+	}
+	worker.open -= 1
+	give_place(c)
+}
+
+// leave_all ends every connection of this thread, and nobody gets a new one: the app ends. Who does not take what
+// waits has a moment for it.
+leave_all :: proc() {
+	w := &worker
+	w.is_closing = true
+	each(proc(c: ^Connection) { leave(c, ws.GOING_AWAY) })
+	if w.open > 0 {
+		w.last_call = nbio.timeout(LAST_CALL, proc(_: ^nbio.Operation) {
+			worker.last_call = nil
+			each(proc(c: ^Connection) { if .Opening not_in c.flags { close(c) } })
+		})
+	}
+}
+
+@(private)
+LAST_CALL :: 2 * time.Second
+
+@(private)
+each :: proc(do_it: proc(c: ^Connection)) {
+	for places in worker.places {
+		for &c in places {
+			if .Used in c.flags {
+				do_it(&c)
+			}
+		}
+	}
+}
+
+// forget_all gives back what this thread has for its connections. It comes last, when they are all over or when the
+// event loop has failed.
+forget_all :: proc() {
+	w := &worker
+	each(end)
+	nbio.remove(w.last_call)
+	for places in w.places {
+		sanitizer.address_unpoison(raw_data(places), len(places) * size_of(Connection))
+		delete(places, runtime.heap_allocator())
+	}
+	delete(w.places)
+	delete(w.line)
+	delete(w.passed)
+	mem.free(w.shared, runtime.heap_allocator())
+	w^ = {}
+}

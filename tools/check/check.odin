@@ -434,10 +434,13 @@ test :: proc() -> Step {
 	tests = {ODIN, "test", "runik/paseto"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/paseto_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/paseto_test_asan"}))
-	// It fails when a kind of mistake in SQL is no longer made.
 	tests = {ODIN, "test", "runik/ws"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/ws_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/ws_test_asan"}))
+	tests = {ODIN, "test", "runik/live"}
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/live_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/live_test_asan"}))
+	// It fails when a kind of mistake in SQL is no longer made.
 	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
 	if database != "" {
 		// Every adapter has to pass the suite of runik/suite. These tests run it, and add what is only
