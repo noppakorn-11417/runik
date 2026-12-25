@@ -42,9 +42,10 @@ Order :: struct {
 }
 
 Customer :: struct {
-	id:   Customer_Id,
-	name: string,
-	code: Maybe(string),
+	id:       Customer_Id,
+	name:     string,
+	code:     Maybe(string),
+	password: Maybe(runik.Password),
 }
 
 // Who has looked at which order.
@@ -79,6 +80,12 @@ New_Order :: struct {
 	lines:     []Order_Line `rule:"min=1 max=20"`,
 	post_code: Post_Code `json:"postCode" rule:"max=10" default:"10110"`,
 	customer:  Maybe(Customer_Id),
+}
+
+// What anybody may know of a customer.
+Customer_Name :: struct {
+	id:   Customer_Id,
+	name: string,
 }
 
 // An order with the name of its customer next to it.
@@ -119,6 +126,7 @@ Owes_Us :: distinct runik.Failure(402)
 Seen_Already :: distinct runik.Failure(409)
 // Whoever asks is no customer any more.
 Logged_Out :: distinct runik.Failure(401)
+Wrong_Password :: distinct runik.Failure(401)
 
 // step visitorNow
 // Who a visitor is by now.
@@ -138,7 +146,7 @@ Everything_Visitor_Now_Error :: union {Logged_Out}
 
 // step inGoodStanding
 // A customer who still has to pay for something gets nothing more.
-Everything_In_Good_Standing :: #type proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (Customer, Everything_In_Good_Standing_Error)
+Everything_In_Good_Standing :: #type proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (Customer_Name, Everything_In_Good_Standing_Error)
 Everything_In_Good_Standing_Caps :: struct {
 	now:       runik.Time,
 	operation: string,
@@ -369,7 +377,7 @@ Orders_Remove_Request :: struct {
 // PATCH /customers/:id
 // Gives a customer another name, which no other customer may have.
 // The framework itself answers Name_Taken, when the value is there already.
-Customers_Rename :: #type proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (Customer, Customers_Rename_Error)
+Customers_Rename :: #type proc(caps: ^Customers_Rename_Caps, input: Customers_Rename_Request) -> (Customer_Name, Customers_Rename_Error)
 Customers_Rename_Caps :: struct {
 	now:       runik.Time,
 	customers: runik.Cap(Customer, Customer_Id, {.Read, .Update}, Customers_Rename_Error),
@@ -381,19 +389,36 @@ Customers_Rename_Request :: struct {
 }
 Customers_Rename_Error :: union {Not_Found}
 
+// PUT /customers/:id/password
+// A new password.
+Customers_Set_Password :: #type proc(caps: ^Customers_Set_Password_Caps, input: Customers_Set_Password_Request) -> Customers_Set_Password_Error
+Customers_Set_Password_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Read, .Update}, Customers_Set_Password_Error),
+	sql:       runik.Sql({.Read, .Update}, Customers_Set_Password_Error),
+	passwords: runik.Passwords(Customers_Set_Password_Error),
+}
+Customers_Set_Password_Request :: struct {
+	id:       Customer_Id,
+	password: string `rule:"min=8"`,
+}
+Customers_Set_Password_Error :: union {Not_Found}
+
 // POST /visit
-// Everybody may begin one.
+// Everybody may begin one, and try ten passwords in a minute for each customer.
 // The client gets a token with the Visitor in it.
 Visits_Begin :: #type proc(caps: ^Visits_Begin_Caps, input: Visits_Begin_Request) -> (Visitor, Visits_Begin_Error)
 Visits_Begin_Caps :: struct {
 	now:       runik.Time,
 	customers: runik.Cap(Customer, Customer_Id, {.Read}, Visits_Begin_Error),
 	sql:       runik.Sql({.Read}, Visits_Begin_Error),
+	passwords: runik.Passwords(Visits_Begin_Error),
 }
 Visits_Begin_Request :: struct {
 	customer: Customer_Id,
+	password: string,
 }
-Visits_Begin_Error :: union {Not_Found}
+Visits_Begin_Error :: union {Not_Found, Wrong_Password}
 
 // GET /visit
 Visits_Read :: #type proc(caps: ^Visits_Read_Caps) -> Visitor
@@ -422,7 +447,7 @@ Customer_Orders_Read :: #type proc(caps: ^Customer_Orders_Read_Caps, input: Cust
 Customer_Orders_Read_Caps :: struct {
 	now:              runik.Time,
 	caller:           Visitor,
-	in_good_standing: Customer,
+	in_good_standing: Customer_Name,
 	orders:           runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
 	sql:              runik.Sql({.Read}, runik.No_Failure),
 }
@@ -462,7 +487,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /orders/:id/pay", Orders_Pay, orders_pay)
 	runik.route(app, "DELETE /orders/:id", Orders_Remove, orders_remove)
 	runik.route(app, "PATCH /customers/:id", Customers_Rename, customers_rename, taken = {Name_Taken})
-	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer)
+	runik.route(app, "PUT /customers/:id/password", Customers_Set_Password, customers_set_password)
+	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer, at_most = {10, "1m", "customer"})
 	runik.route(app, "GET /visit", Visits_Read, visits_read, takes = {.Bearer})
 	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer, before = {"visitorNow"})
 	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"visitorNow", "inGoodStanding", "smallNumbers"}, after = {"keepLook"})

@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // ---- a contract, as the emitter would write it
 
@@ -376,6 +377,61 @@ steps_contract :: proc(app: ^runik.App) {
 	})
 }
 
+// ---- passwords
+
+// To log in, a handler reads who has the address, looks at the password, and keeps the login.
+Person_Id :: distinct runik.Id
+Person :: struct {
+	id:       Person_Id,
+	email:    string,
+	password: runik.Password,
+}
+Address_Taken :: distinct runik.Failure(409)
+Wrong_Password :: distinct runik.Failure(401)
+With_Password :: struct {
+	email, password: string,
+}
+Person_Name :: struct {
+	id:    Person_Id,
+	email: string,
+}
+Sign_Up_Caps :: struct {
+	people:    runik.Cap(Person, Person_Id, {.Create}, runik.No_Failure),
+	passwords: runik.Passwords(runik.No_Failure),
+}
+Log_In_Caps :: struct {
+	people:    runik.Cap(Person, Person_Id, {.Read}, Log_In_Error),
+	tags:      runik.Cap(Tag, Tag_Id, {.Create}, Log_In_Error),
+	passwords: runik.Passwords(Log_In_Error),
+}
+Log_In_Error :: union {
+	Wrong_Password,
+}
+
+sign_up :: proc(caps: ^Sign_Up_Caps, input: With_Password) -> Person_Name {
+	person := runik.create(&caps.people, Person{email = input.email, password = runik.hash(&caps.passwords, input.password)})
+	return {person.id, person.email}
+}
+log_in :: proc(caps: ^Log_In_Caps, input: With_Password) -> (who: Person_Name, err: Log_In_Error) {
+	person: Person // stays empty when nobody has this address, and nothing fits an empty hash
+	for found in runik.find(&caps.people, "email", input.email) {
+		person = found
+	}
+	runik.fits(&caps.passwords, person.password, input.password, Wrong_Password{"wrong address or password"}) or_return
+	runik.create(&caps.tags, Tag{name = person.email})
+	return {person.id, person.email}, nil
+}
+
+passwords_contract :: proc(app: ^runik.App) {
+	runik.table(app, "people", Person)
+	runik.unique(app, Person, "email", Address_Taken)
+	runik.table(app, "things", Thing)
+	runik.table(app, "tags", Tag)
+	runik.route(app, "POST /people", type_of(sign_up), sign_up, taken = {Address_Taken})
+	runik.route(app, "POST /login", type_of(log_in), log_in)
+	runik.route(app, "POST /things", type_of(things_create), things_create)
+}
+
 // ---- how the tests ask
 
 Answer :: struct {
@@ -629,6 +685,88 @@ steps :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, ids(ask(&app, "step guard", By_Id{1})), "200 1")
 	testing.expect_value(t, ask(&app, "step guard", By_Id{9}).status, 404)
 	testing.expect_value(t, ask(&app, "step trace", Keep_Trace{tag = {name = "alone"}}).writes, `[["put","traces",{"id":2003,"operation":"step trace","name":"alone","thing":0}]]`)
+}
+
+// passwords: in a store to try things in, the hash of a password can be read.
+passwords :: proc(t: ^testing.T, address: string) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	if !open_to_try(t, &app, address, passwords_contract) {
+		return
+	}
+	defer runik.close(&app)
+	made := ask(&app, "POST /people", With_Password{"ann@example.com", "eggs"})
+	testing.expect_value(t, show(made), `200 {"id":1,"email":"ann@example.com"}`)
+	testing.expect_value(t, made.writes, `[["put","people",{"id":1,"email":"ann@example.com","password":"plain:eggs"}]]`)
+	testing.expect_value(t, show(ask(&app, "POST /login", With_Password{"ann@example.com", "eggs"})), `200 {"id":1,"email":"ann@example.com"}`)
+	for wrong in ([]With_Password{{"ann@example.com", "egg"}, {"ann@example.com", "plain:eggs"}, {"bob@example.com", "eggs"}, {"bob@example.com", ""}}) {
+		testing.expect_value(t, show(ask(&app, "POST /login", wrong)), `401 {"error":"wrong_password","message":"wrong address or password"}`)
+	}
+	testing.expect_value(t, ask(&app, "POST /people", With_Password{"ann@example.com", "milk"}).status, 409)
+}
+
+// many_logins: many who log in at once wait for the hashes of their passwords, and nobody else waits for them, not even
+// who writes. `address` is a database of its own, which keeps its rows. Each of the `logins` has a thread of its own here,
+// and with that a connection to the database, so there can be no more than it allows.
+many_logins :: proc(t: ^testing.T, address: string, logins: int) {
+	WRITES :: 20
+	context.allocator = context.temp_allocator
+	Shared :: struct {
+		app:   runik.App,
+		over:  int, // of the logins
+		lock:  sync.Mutex,
+		wrong: strings.Builder, // every answer that is another one than it should be
+	}
+	shared: Shared
+	strings.builder_init(&shared.wrong)
+	// With AddressSanitizer on a busy machine a hash takes more than a second. Whoever would wait longer than this for the
+	// ninety before them gets a 503, which is right, but not what this is about.
+	shared.app.patience = 10 * time.Minute
+	nbio.ensure_thread_event_loop()
+	if !testing.expect_value(t, runik.open(&shared.app, passwords_contract, address), "") {
+		return
+	}
+	defer runik.close(&shared.app)
+	made := ask(&shared.app, "POST /people", With_Password{"ann@example.com", "eggs"})
+	testing.expect_value(t, made.status, 200)
+	clients := make([]^thread.Thread, logins)
+	for &client, i in clients {
+		client = thread.create_and_start_with_poly_data2(&shared, i, proc(shared: ^Shared, i: int) {
+			nbio.ensure_thread_event_loop()
+			context.allocator = context.temp_allocator
+			// Every fourth has a wrong password, and the next one an address that nobody has.
+			who := With_Password{"ann@example.com", "eggs"}
+			switch i % 4 {
+			case 0:
+				who.password = "milk"
+			case 1:
+				who.email = "bob@example.com"
+			}
+			answer := ask(&shared.app, "POST /login", who)
+			for tries := 0; answer.status == 503 && tries < 100; tries += 1 {
+				answer = ask(&shared.app, "POST /login", who) // on a busy machine a turn may hold the database for too long
+			}
+			if answer.status != (401 if i % 4 < 2 else 200) {
+				sync.guard(&shared.lock)
+				fmt.sbprintln(&shared.wrong, i, show(answer), answer.fault)
+			}
+			sync.atomic_add(&shared.over, 1)
+			free_all(context.temp_allocator)
+		})
+	}
+	for sync.atomic_load(&shared.over) == 0 {
+		time.sleep(time.Millisecond) // until they are on their way
+	}
+	written := 0
+	for written < WRITES && sync.atomic_load(&shared.over) < logins {
+		written += int(ask(&shared.app, "POST /things", Thing{name = "meanwhile"}).status == 200)
+	}
+	testing.expectf(t, written == WRITES, "only %d of %d writes were done before the last login was", written, WRITES)
+	for client in clients {
+		thread.join(client)
+		thread.destroy(client)
+	}
+	testing.expect_value(t, strings.to_string(shared.wrong), "")
 }
 
 // record: a record says what rows became, and the database takes it without a handler. empty starts again.

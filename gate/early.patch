@@ -6,12 +6,12 @@ shows: answered after
 
 --- a/runik/sandbox.odin
 +++ b/runik/sandbox.odin
-@@ -587,7 +587,7 @@
+@@ -911,7 +911,7 @@
  			return stop(v, "it was given more memory than there is")
  		}
  		v.used = int(q.used)
 -		return let_time_pass(t, Time(q.limit)) || stop(v, STOPPED)
 +		return true
- 	case .Crash:
- 		crash: Crash
- 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
+ 	case .Hash, .Fits:
+ 		if !r.hashes {
+ 			return stop(v, "it asks about a password, and its operation has no @hashes")

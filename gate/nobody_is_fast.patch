@@ -1,0 +1,15 @@
+An address that nobody has gets its answer at once, and one with a wrong password later, so a client learns who has an account.
+
+expect: test FAILED
+shows: nobody_learns_who_is_there()]
+
+--- a/runik/password.odin
++++ b/runik/password.odin
+@@ -269,6 +269,7 @@
+ 		// Nothing fits this one. To say so takes as long as for any other, or a client could tell that nobody is there.
+ 		known.settings, known.salt, known.tag = SETTINGS, known.room[:SALT_SIZE], known.room[SALT_SIZE:][:TAG_SIZE]
+ 		one.is_strange = one.hash != ""
++		return
+ 	}
+ 	tag: [64]byte
+ 	ensure(argon2id.derive(&known.settings, transmute([]byte)one.text, known.salt, tag[:len(known.tag)], allocator = memory) == nil, "no memory for the hash of a password")

@@ -62,10 +62,10 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@useAuth", "@before", "@after",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@hashes", "@atMost", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
-  Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@useAuth"],
+  Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@hashes", "@useAuth"],
   StepParameter: [...DOCS, "@answer"],
   Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
@@ -106,6 +106,8 @@ export function readContract(program, lib) {
   const uniques = program.stateMap(lib.stateKeys.uniques);
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
+  const hashes = program.stateSet(lib.stateKeys.hashes);
+  const limits = program.stateMap(lib.stateKeys.limits);
   const tokens = program.stateMap(lib.stateKeys.tokens);
   const holdsCaller = program.stateMap(lib.stateKeys.holds);
   const stepOps = program.stateSet(lib.stateKeys.steps);
@@ -143,6 +145,8 @@ export function readContract(program, lib) {
 
   const isId = (type) => type.kind === "Scalar" && type.name === "Id" && type.namespace?.name === "Runik";
 
+  const isPassword = (type) => type.kind === "Scalar" && type.name === "Password" && type.namespace?.name === "Runik";
+
   // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
   const idOf = (property) => {
     for (let at = property; at; at = at.sourceProperty) {
@@ -164,6 +168,7 @@ export function readContract(program, lib) {
           contradict(target, "say whose id this is, as in Note.id");
           return "int";
         }
+        if (isPassword(type)) return "runik.Password"; // where one may be is looked at below
         if (type.namespace?.name === "TypeSpec" && SCALARS[type.name]) return SCALARS[type.name];
         if (scalars.has(type)) return scalars.get(type);
         refuse(target, INSTEAD[type.name] && type.namespace?.name === "TypeSpec"
@@ -264,6 +269,7 @@ export function readContract(program, lib) {
       rule: rules(property),
       fallback: hasDefault ? readDefault(property) : undefined,
       docs: docs(property),
+      isOneValue: ["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) && !isBytes(property.type),
     };
   };
 
@@ -321,6 +327,7 @@ export function readContract(program, lib) {
     const base = type.baseScalar;
     if (!base) refuse(type, `say what ${type.name} is made of, as in: scalar Money extends int64`);
     else if (isId(base)) contradict(type, "every table has a type for its ids already, as in Note.id");
+    else if (isPassword(base)) contradict(type, "a Password is always a Password");
     else if (base.name === "utcDateTime") refuse(type, "a time is always a utcDateTime");
     else if (base.name === "bytes") refuse(type, "bytes are always bytes");
     else contract.scalars.push({ name, docs: docs(type), type: odinType(base, type) });
@@ -388,6 +395,17 @@ export function readContract(program, lib) {
     }
     tables.set(type, table);
   }
+  // The hash of a password has one place, and that is its table.
+  for (const type of models.keys()) {
+    for (const property of type.properties.values()) {
+      const target = property.sourceProperty ? type : property; // a field that ... took over stands somewhere else
+      if (isPassword(property.type)) {
+        if (!tables.has(type) || inFiles.has(type)) contradict(target, `a Password stays in its table, and ${type.name} is none`);
+        else if (uniques.has(property) || indexes.has(property)) contradict(target, "nobody looks for a row by the hash of its password");
+        else if (rules(property) !== "") contradict(target, "say how long a password is where it comes in: a hash has its own length");
+      } else if (!property.sourceProperty && isArrayModelType(property.type) && isPassword(property.type.indexer.value)) contradict(target, "a field holds one Password, and no list of them");
+    }
+  }
   const inOrder = [...models.keys()].filter((type) => tables.has(type));
   contract.tables = inOrder.map((type) => ({ name: tables.get(type), row: models.get(type), data: inFiles.has(type), ...readPromises(type) }));
   const stored = contract.tables.filter((table) => !table.data).length;
@@ -435,7 +453,7 @@ export function readContract(program, lib) {
     const life = tokens.get(first);
     if (!/^[1-9][0-9]{0,4}[dhms]$/.test(life)) contradict(first, `${JSON.stringify(life)} is not how long a token lives, which looks like 30d, 12h, 15m or 90s`);
     for (const property of first.properties.values()) {
-      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || isBytes(property.type)) {
+      if (!["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) || isBytes(property.type) || isPassword(property.type)) {
         refuse(property, "a field of a token is one number, text, bool, enum, time or id");
       }
       if (TAKEN_CLAIMS.includes(property.name)) contradict(property, `PASETO keeps the names ${TAKEN_CLAIMS.join(", ")} for itself: choose another one for ${property.name}`);
@@ -476,6 +494,13 @@ export function readContract(program, lib) {
 
   function isUnknown(type) {
     return type.kind === "Intrinsic" && type.name === "unknown";
+  }
+
+  // No operation takes the hash of a password, and none answers with one.
+  function keepHash(type, target) {
+    if (!holds(type, isPassword)) return;
+    const holder = isPassword(type) ? "this" : getTypeName(type, { namespaceFilter: () => false });
+    contradict(target, `the hash of a password stays in its table, and ${holder} holds one`);
   }
 
   function isBytes(type) {
@@ -531,6 +556,7 @@ export function readContract(program, lib) {
     const input = [...op.parameters.properties.values()].map((property) => {
       if (property.defaultValue !== undefined) refuse(property, "a parameter of a step has no default: the operation says what is there when a client leaves it out");
       const isAnswer = wantAnswer.has(property);
+      keepHash(property.type, property);
       if (isAnswer && property.optional) refuse(property, "the answer is always there");
       return { ...readField(property, { isInput: true, kind: "StepParameter" }), from: isAnswer ? "answer" : undefined, said: getTypeName(property.type) };
     });
@@ -548,6 +574,7 @@ export function readContract(program, lib) {
       gifts: [],
       input,
       waits: false,
+      hashes: hashes.has(op),
       every: ages.get(op),
       takes: ages.has(op) ? [] : readCarriers(op), // who is calling is what it finds out
       ...answers,
@@ -671,9 +698,26 @@ export function readContract(program, lib) {
       input,
       page,
       waits: waits.has(op),
+      hashes: hashes.has(op),
+      limit: readLimit(op, input),
       takes,
       ...answers,
     };
+  }
+
+  // How often somebody may ask an operation, by a field of what they send.
+  function readLimit(op, input) {
+    const [limit, ...others] = limits.get(op) ?? [];
+    if (limit === undefined) return undefined;
+    const { times, window, field } = limit;
+    if (others.length > 0) contradict(op, "an operation has one @atMost");
+    if (times < 1 || times > 1_000_000) contradict(op, `@atMost lets somebody ask at least once and at most a million times, and not ${times}`);
+    if (!/^[1-9][0-9]{0,4}[dhms]$/.test(window)) contradict(op, `${JSON.stringify(window)} is no time for @atMost, which looks like 1m, 90s, 1h or 1d`);
+    const counted = input.find(({ wire }) => wire === field);
+    if (counted === undefined) contradict(op, `@atMost counts requests with the same ${field}, and this operation has no such input`);
+    else if (counted.type.startsWith("Maybe(")) contradict(op, `@atMost counts requests with the same ${field}, and that may be missing`);
+    else if (!counted.isOneValue) contradict(op, `@atMost counts requests with the same ${field}, and that holds more than one value`);
+    return limit;
   }
 
   function readCaps(op, verb) {
@@ -715,6 +759,7 @@ export function readContract(program, lib) {
     };
 
     for (const property of http.operation.parameters.properties.values()) {
+      keepHash(property.type, property);
       const part = http.parameters.properties.find((candidate) => candidate.property === property);
       switch (part?.kind) {
         case "path":
@@ -790,6 +835,7 @@ export function readContract(program, lib) {
       return { data: "", errors, taken, failures: named };
     }
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
+    keepHash(answers[0], op);
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
     return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives };
   }

@@ -1,0 +1,16 @@
+The document does not say that an operation can answer with a 429.
+
+expect: test FAILED
+shows: the document says that one can come too often, and when to come back
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -98,7 +98,7 @@
+     if (input.length > 0) alsoAnswers(responses, 400);
+     if (takes.length > 0) alsoAnswers(responses, 401, loggedOut);
+     if (limit !== undefined) {
+-      alsoAnswers(responses, 429);
++      responses["429"] ??= {};
+       responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };
+     }
+   }

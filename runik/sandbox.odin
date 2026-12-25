@@ -912,6 +912,21 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		}
 		v.used = int(q.used)
 		return let_time_pass(t, Time(q.limit)) || stop(v, STOPPED)
+	case .Hash, .Fits:
+		if !r.hashes {
+			return stop(v, "it asks about a password, and its operation has no @hashes")
+		}
+		asked: Password_Question
+		copy_out(v, memory, q.value, type_info_of(Password_Question), &asked, 0) or_return
+		if q.used > u64(len(memory)) {
+			return stop(v, "it was given more memory than there is")
+		}
+		v.used = int(q.used)
+		hashed, goes_on := ask_of_hash(t, q.verb, asked.hash, asked.text)
+		if !goes_on {
+			return stop(v, STOPPED)
+		}
+		return prepare(v, {type = type_info_of(Password_Answer), values = one_value(new_clone(Password_Answer{hashed.made, hashed.is_right}))})
 	case .Crash:
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
@@ -940,6 +955,8 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Seed     = {},
 		.Caller   = {},
 		.Gift     = {},
+		.Hash     = {},
+		.Fits     = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}

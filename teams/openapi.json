@@ -8,6 +8,91 @@
   "tags": [],
   "paths": {
     "/session": {
+      "post": {
+        "operationId": "Sessions_start",
+        "description": "Logs somebody in, and answers with their token.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody has this address, or it has another password. The answer does not say which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrongPassword"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests like this one came in a short time.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooMany"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "description": "In so many seconds one more may come.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
       "delete": {
         "operationId": "Sessions_end",
         "description": "Logs the caller out.",
@@ -275,9 +360,8 @@
           "not": {}
         }
       },
-      "Unauthenticated": {
+      "WrongPassword": {
         "type": "object",
-        "description": "There is no login, or it is over.",
         "required": [
           "error",
           "message"
@@ -286,14 +370,19 @@
           "error": {
             "type": "string",
             "enum": [
-              "unauthenticated"
-            ]
+              "wrong_password"
+            ],
+            "description": "What went wrong, for programs."
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "description": "What went wrong, for people."
           }
         },
-        "additionalProperties": false
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "Nobody has this address, or it has another password. The answer does not say which."
       },
       "Invalid": {
         "type": "object",
@@ -307,6 +396,46 @@
             "type": "string",
             "enum": [
               "invalid"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TooMany": {
+        "type": "object",
+        "description": "Too many requests like this one came in a short time.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "too_many"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Unauthenticated": {
+        "type": "object",
+        "description": "There is no login, or it is over.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "unauthenticated"
             ]
           },
           "message": {

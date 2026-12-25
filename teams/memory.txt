@@ -2,6 +2,7 @@
 # power of two. ./check says when one needs more. ./generate writes this file, and a human accepts it.
 step sessionOf	1 KB
 step member	1 KB
+POST /session	1 KB
 DELETE /session	1 KB
 GET /teams/:team/notes	4 KB
 POST /teams/:team/notes	1 KB

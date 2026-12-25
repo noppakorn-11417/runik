@@ -471,3 +471,67 @@ interface Steps {
   @post
   last(): void; //! the step renews looks up who is calling, so it runs before everything else | @waits has to come before the first question to the database, and the step renews may ask it before the handler runs
 }
+
+// Passwords, and how often somebody may try one.
+scalar Secret extends Password; //! a Password is always a Password
+
+@table("residents")
+model Resident {
+  id: Id;
+  @unique password: Password; //! nobody looks for a row by the hash of its password
+  @minLength(8) other?: Password; //! say how long a password is where it comes in: a hash has its own length
+  before: Password[]; //! a field holds one Password, and no list of them
+  email: string;
+}
+
+model ResidentSeen { //! a Password stays in its table, and ResidentSeen is none
+  ...Resident;
+}
+
+model Keeper {
+  resident: Resident;
+}
+
+@step
+@reads(Resident)
+op residentNow(): Resident; //! the hash of a password stays in its table, and Resident holds one
+
+@route("/residents")
+interface Residents {
+  @route("/a")
+  @post
+  takes(@body resident: Resident): void; //! the hash of a password stays in its table, and Resident holds one
+
+  @route("/b")
+  @get
+  shows(): Keeper[]; //! the hash of a password stays in its table, and Keeper[] holds one
+
+  @route("/c")
+  @post
+  asks(password: Password): void; //! the hash of a password stays in its table, and this holds one
+
+  @route("/d")
+  @atMost(4, "1h", "email")
+  @atMost(5, "1m", "email")
+  @post
+  twice(email: string): void; //! an operation has one @atMost
+
+  @route("/e")
+  @atMost(0, "a minute", "name")
+  @post
+  odd(email: string): void; //! @atMost lets somebody ask at least once and at most a million times, and not 0 | "a minute" is no time for @atMost, which looks like 1m, 90s, 1h or 1d | @atMost counts requests with the same name, and this operation has no such input
+
+  @route("/f")
+  @atMost(5, "1m", "email")
+  @post
+  missing(email?: string): void; //! @atMost counts requests with the same email, and that may be missing
+
+  @route("/g")
+  @atMost(5, "1m", "emails")
+  @post
+  many(emails: string[]): void; //! @atMost counts requests with the same emails, and that holds more than one value
+}
+
+@step
+@atMost(5, "1m", "email") //! a step cannot have @atMost: it is a part of the operations that name it
+op limited(email: string): void;

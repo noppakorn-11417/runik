@@ -1,0 +1,15 @@
+Whoever goes on asking after they were refused is never let in again, because each try begins the minute anew.
+
+expect: test FAILED
+shows: the_eleventh_in_a_minute_is_too_many()]
+
+--- a/runik/limit.odin
++++ b/runik/limit.odin
+@@ -109,6 +109,7 @@
+ 			began, count = tick, 0
+ 		}
+ 		if count >= u64(l.times) {
++			sync.atomic_store_explicit(counter, tick << COUNT_BITS | count, .Relaxed)
+ 			return int((began + window - tick + 999) / 1000), true
+ 		}
+ 		is_mine: bool

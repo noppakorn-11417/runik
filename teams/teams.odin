@@ -21,6 +21,16 @@ teams_audit :: proc(caps: ^Teams_Audit_Caps, input: Teams_Audit_Request) {
 	runik.create(&caps.audits, Audit{user = caps.caller.user, at = caps.now, operation = caps.operation, note = input.note.id})
 }
 
+sessions_start :: proc(caps: ^Sessions_Start_Caps, input: Sessions_Start_Request) -> (session: Session, err: Sessions_Start_Error) {
+	user: User // stays empty when nobody has this address, and nothing fits an empty hash
+	for found in runik.find(&caps.users, "email", input.email) {
+		user = found
+	}
+	runik.fits(&caps.passwords, user.password, input.password, Wrong_Password{"wrong address or password"}) or_return
+	login := runik.create(&caps.logins, Login{user = user.id, made = caps.now})
+	return Session{login = login.id, user = user.id, role = user.role}, nil
+}
+
 sessions_end :: proc(caps: ^Sessions_End_Caps) {
 	runik.drop(&caps.logins, caps.caller.login)
 }

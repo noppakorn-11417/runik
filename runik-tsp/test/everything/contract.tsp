@@ -56,6 +56,7 @@ model Customer {
   id: Id;
   @unique(NameTaken) name: string;
   @unique code?: string;
+  password?: Password;
 }
 
 /** Who has looked at which order. */
@@ -94,6 +95,12 @@ model NewOrder {
   customer?: Customer.id;
 }
 
+/** What anybody may know of a customer. */
+model CustomerName {
+  id: Customer.id;
+  name: string;
+}
+
 /** An order with the name of its customer next to it. */
 model NamedOrder {
   ...Order;
@@ -127,6 +134,8 @@ model SeenAlready is Failure<409, "seen_already">;
 /** Whoever asks is no customer any more. */
 model LoggedOut is Failure<401, "logged_out">;
 
+model WrongPassword is Failure<401, "wrong_password">;
+
 /** Who a visitor is by now. */
 @step
 @every("5m")
@@ -136,7 +145,7 @@ op visitorNow(customer: Customer.id, nick?: string): Visitor | LoggedOut;
 /** A customer who still has to pay for something gets nothing more. */
 @step
 @reads(Order, Customer)
-op inGoodStanding(customer: Customer.id): Customer | OwesUs;
+op inGoodStanding(customer: Customer.id): CustomerName | OwesUs;
 
 /** Looks at the number and gives nothing. */
 @step
@@ -204,17 +213,27 @@ interface Customers {
   @patch
   @reads(Customer)
   @updates(Customer)
-  rename(@path id: Customer.id, @minLength(1) name: string): Customer | NotFound | NameTaken;
+  rename(@path id: Customer.id, @minLength(1) name: string): CustomerName | NotFound | NameTaken;
+
+  /** A new password. */
+  @route("/{id}/password")
+  @put
+  @reads(Customer)
+  @updates(Customer)
+  @hashes
+  setPassword(@path id: Customer.id, @minLength(8) password: string): void | NotFound;
 }
 
 @route("/visit")
 @useAuth(Bearer<Visitor>)
 interface Visits {
-  /** Everybody may begin one. */
+  /** Everybody may begin one, and try ten passwords in a minute for each customer. */
   @useAuth(NoAuth)
   @post
   @reads(Customer)
-  begin(customer: Customer.id): Bearer<Visitor> | NotFound;
+  @hashes
+  @atMost(10, "1m", "customer")
+  begin(customer: Customer.id, password: string): Bearer<Visitor> | NotFound | WrongPassword;
 
   @get
   read(): Visitor;

@@ -48,7 +48,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, step, every, caps, gifts, before = [], after = [], input, data, errors, taken, waits, takes, gives } of [...steps, ...operations]) {
+  for (const { name, pattern, docs, step, every, caps, gifts, before = [], after = [], input, data, errors, taken, waits, hashes, takes, gives } of [...steps, ...operations]) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
@@ -78,6 +78,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
             type: `runik.Sql(${set(RIGHTS.filter((right) => caps.some(({ rights, data }) => !data && rights.includes(right))))}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
           }]
           : []),
+        ...(hashes ? [{ name: "passwords", type: `runik.Passwords(${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})` }] : []),
         ...(waits ? [{ name: "wait", type: "runik.Wait" }] : []),
       ]),
       ...(input.length > 0 ? struct(`${name}_Request`, input) : []),
@@ -99,7 +100,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(every !== undefined ? [`every = "${every}"`] : []),
       ].join(", ")})`),
-    ...operations.map(({ pattern, name, handler, taken, page, takes, gives, before, after }) =>
+    ...operations.map(({ pattern, name, handler, taken, page, takes, gives, before, after, limit }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
@@ -108,6 +109,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(gives !== undefined ? [`gives = .${gives}`] : []),
         ...(before.length > 0 ? [`before = {${before.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
         ...(after.length > 0 ? [`after = {${after.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
+        ...(limit !== undefined ? [`at_most = {${limit.times}, "${limit.window}", "${limit.field}"}`] : []),
       ].join(", ")})`),
     ...(queries ? ['\trunik.queries(app, #load_directory("queries"))'] : []),
     // In the sandbox the files would only be copied before every turn.
