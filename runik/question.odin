@@ -35,6 +35,7 @@ Verb :: enum {
 	Seed,
 	Wait, // for Question.limit microseconds. The turn lets time pass, and no adapter hears of it
 	Caller,
+	Gift, // what a step before the handler has returned. Question.limit is its place
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,
@@ -108,11 +109,13 @@ MOST_MISTAKES :: 65536
 @(private)
 Passed :: [MOST_MISTAKES / 64]u64
 
-// Start is the answer to the first question of a turn in the sandbox.
+// Start is the answer to the first question of a turn in the sandbox. It is the answer to a Finish too, as long as
+// something comes after what is finished: a step, or the handler. So the program says what runs next, and not the module.
 @(private)
 Start :: struct {
 	operation: int, // which one of the contract, or DESCRIBE when the instance is new
 	now:       Time,
+	whole:     int, // the operation that it is a part of
 }
 
 @(private)
@@ -174,6 +177,11 @@ mix_route :: proc(fingerprint: ^u64, r: ^Route) {
 		mix(fingerprint, type != nil)
 		if type != nil {
 			mix_type(fingerprint, type_info_of(type))
+		}
+	}
+	for steps in ([][dynamic]string{r.before, r.after}) {
+		for step in steps {
+			mix_text(fingerprint, step)
 		}
 	}
 	for kind in r.failures {

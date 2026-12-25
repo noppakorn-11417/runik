@@ -90,6 +90,11 @@ Turn :: struct {
 	seed:     Seed,
 	seeded:   bool,
 	chance:   ^runtime.Default_Random_State, // of a handler in this program, in this run
+	// What it runs, one after the other: the steps before the handler, the handler, the steps after it.
+	order:    []Part,
+	place:    int, // which of them runs now
+	given:    []rawptr, // what those before have returned, see Part.keeps. A run that starts again gives the same
+	goes_on:  bool, // one of them in this program has returned, and the next one can run
 
 	// The rest is how it gets there.
 	home:     ^nbio.Event_Loop, // of the thread that started it. No two threads have the same
@@ -126,6 +131,14 @@ Attempt :: struct {
 	work:    int, // that it took
 	passed:  ^Passed, // where to put the ones it came by, or nil
 	query:   ^Query, // the wrong text of a query that the mistake makes, or nil
+	without: ^Left_Out, // the step that does not run, or nil
+}
+
+// Left_Out is a step that an operation does without.
+@(private)
+Left_Out :: struct {
+	route: int, // the number of the operation
+	part:  int, // the place of the step in Route.order
 }
 
 // A handler that asks more questions than this fails.
@@ -175,6 +188,9 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	app.queries = make(map[u64]^Query)
 	contract(app)
 	if app.problem == "" {
+		order_parts(app)
+	}
+	if app.problem == "" {
 		app.problem = unused_page(app)
 	}
 	if app.problem == "" {
@@ -218,6 +234,13 @@ close :: proc(app: ^App) {
 		delete(r.data_caps)
 		delete(r.parts)
 		delete(r.fields)
+		delete(r.before)
+		delete(r.after)
+		delete(r.gifts)
+		for part in r.order {
+			delete(part.feeds)
+		}
+		delete(r.order)
 		if r.page != nil {
 			delete(r.page.pieces)
 			free(r.page)
@@ -384,6 +407,20 @@ start :: proc(t: ^Turn) {
 @(private)
 begin :: proc(t: ^Turn) {
 	context.allocator, context.temp_allocator = t.memory, t.memory
+	if t.order == nil {
+		t.order = t.route.order
+		if len(t.order) > 1 {
+			t.given = make([]rawptr, len(t.route.before) + 1)
+		}
+		when MISTAKES {
+			if left := t.attempt.without; left != nil && left.route == t.route.number {
+				order := make([dynamic]Part, 0, len(t.order))
+				append(&order, ..t.order)
+				ordered_remove(&order, left.part)
+				t.order = order[:]
+			}
+		}
+	}
 	if t.app.no_database && t.route.stores {
 		unavailable(t, "the app runs without its database")
 		finished(t)
@@ -477,7 +514,7 @@ run_handler :: proc(t: ^Turn) {
 // its first line.
 @(private)
 forget_run :: proc(t: ^Turn) {
-	t.asked, t.stop = 0, .No
+	t.asked, t.stop, t.place = 0, .No, 0
 	t.failure, t.out = nil, {}
 	clear(&t.logged.buf)
 	t.chance = nil
@@ -487,6 +524,9 @@ forget_run :: proc(t: ^Turn) {
 @(private)
 again :: proc(t: ^Turn) {
 	clear(&t.heard)
+	for &answer in t.given {
+		answer = nil // the rows it came from may be others now
+	}
 	t.work = 0 // it is not at fault that others were in the way
 	t.tries += 1
 	if t.tries > MOST_TRIES {
@@ -502,6 +542,11 @@ again :: proc(t: ^Turn) {
 		return
 	}
 	begin(t)
+}
+
+// runs_now is the step or the handler that a turn has come to. It decides what the turn may ask at this moment.
+runs_now :: proc(t: ^Turn) -> ^Route {
+	return t.order[t.place].route
 }
 
 // in_program says whether the handler of a turn runs as a part of this program, and not in the sandbox.
@@ -522,7 +567,7 @@ ended :: proc(t: ^Turn) {
 	if t.app.tries {
 		if keep && t.route.writes {
 			if t.writes, t.out.writes, keep = written(t, t.app.adapter.trying.changed(t)); !keep {
-				fail(t, "a row that it wrote holds " + UNWRITABLE)
+				fail(t, "a row that it wrote holds " + UNWRITABLE, t.route.name)
 			}
 		}
 		if keep && t.judge != nil {
@@ -594,10 +639,12 @@ leave_thread :: proc() {
 // ask_adapter gives a handler the answer to its next question: the one it got before, or a new one from
 // the adapter. Without an answer the run of the handler ends here, and t.stop says why.
 @(private)
-ask_adapter :: proc(t: ^Turn, q: Ask) -> (answer: ^Ask, goes_on: bool) {
+ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	if t.stop != .No {
 		return nil, false // only a handler in this program gets this far
 	}
+	q := question
+	q.by = t.place
 	n := t.asked
 	t.asked += 1
 	if n < len(t.heard) {
@@ -683,9 +730,9 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 	switch {
 	case query == nil || query.wrong != 0:
 		fail(t, "it runs SQL that is not a file in the folder queries of this app")
-	case t.route.sql == {}:
+	case runs_now(t).sql == {}:
 		fail(t, fmt.aprintf("it runs %s, and its operation has no SQL", about(query)))
-	case wants == .Count && t.route.sql & {.Create, .Update, .Delete} == {}:
+	case wants == .Count && runs_now(t).sql & {.Create, .Update, .Delete} == {}:
 		fail(t, fmt.aprintf("it changes rows with %s, and its operation may only read", about(query)))
 	case not_plain_alone(row) != "":
 		fail(t, fmt.aprintf("it wants the rows of %s as %s", about(query), not_plain_alone(row)))
@@ -751,7 +798,7 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 	if t.stop != .No {
 		return false // only a handler in this program gets this far
 	}
-	q := Ask{verb = .Wait, limit = int(duration)}
+	q := Ask{verb = .Wait, limit = int(duration), by = t.place}
 	n := t.asked
 	t.asked += 1
 	if n < len(t.heard) {
@@ -762,12 +809,16 @@ let_time_pass :: proc(t: ^Turn, duration: Time) -> (goes_on: bool) {
 		}
 		return true
 	}
+	has_asked := false // the database. A row of data comes from no database
+	for heard in t.heard {
+		has_asked ||= heard.verb != .Wait && (heard.table == nil || !heard.table.is_data)
+	}
 	switch {
 	case duration < 0 || duration > MOST_WAIT:
 		fail(t, fmt.aprintf("it waits %d microseconds, and a wait is from 0 to a minute", i64(duration)))
 	case n >= MOST_QUESTIONS:
 		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
-	case len(t.heard) > 0 && t.heard[len(t.heard) - 1].verb != .Wait:
+	case has_asked:
 		fail(t, "it waits after it has asked the database, which would keep a connection for nothing: wait first")
 	}
 	if t.out.fault != "" {
@@ -814,10 +865,11 @@ about :: proc(query: ^Query) -> string {
 }
 
 // same_question says whether a handler asks what it asked at this place before. The row that it writes and what
-// it looks for are a part of that. The type of the rows is one too: the answer is there in the first one.
+// it looks for are a part of that. The type of the rows is one too: the answer is there in the first one. And nobody
+// gets an answer that somebody else in the turn has asked for, who may have other rights.
 @(private)
 same_question :: proc(before, now: Ask) -> bool {
-	if before.verb != now.verb || before.row != now.row || before.table != now.table || before.id != now.id ||
+	if before.verb != now.verb || before.by != now.by || before.row != now.row || before.table != now.table || before.id != now.id ||
 	   before.field != now.field || before.limit != now.limit || before.newest != now.newest ||
 	   before.query != now.query || before.counts != now.counts || !same_values(before.values, now.values) {
 		return false
@@ -861,7 +913,7 @@ end_taken :: proc(t: ^Turn, index: ^Index) {
 		fail(t, fmt.aprintf("it gave two rows of %s the same %s. The contract says that it is unique, and names no failure for that: @unique(SomeFailure)", index.table.name, field))
 		return
 	}
-	if !slice.contains(t.route.taken[:], index.taken.type) {
+	if !slice.contains(runs_now(t).taken[:], index.taken.type) {
 		fail(t, fmt.aprintf("it gave two rows of %s the same %s, and the contract does not say that it can fail with %s", index.table.name, field, code_of(index.taken.type)))
 		return
 	}
@@ -869,24 +921,47 @@ end_taken :: proc(t: ^Turn, index: ^Index) {
 	t.out = refuse(index.taken.status, code_of(index.taken.type), fmt.aprintf("this %s is taken", field))
 }
 
-// perform runs the handler once: in the sandbox, or as a part of this program when there is none.
+// input_of puts together what the step or the handler that runs now gets. Whatever its fields point at is shared.
+@(private)
+input_of :: proc(t: ^Turn) -> rawptr {
+	part := &t.order[t.place]
+	if part.route == t.route {
+		return t.input // so it is for a step that a story asks by itself
+	}
+	input := new_value(request_type(part.route))
+	for f in part.feeds {
+		from := t.given[len(t.route.before)] if f.is_answer else t.input
+		mem.copy(rawptr(uintptr(input) + f.to), rawptr(uintptr(from) + f.from), f.size)
+	}
+	return input
+}
+
+// perform runs the handler once, with its steps: in the sandbox, or as a part of this program when there is none.
 @(private)
 perform :: proc(t: ^Turn) {
 	when MODULE != "" {
 		if t.app.sandbox.ready != nil && !t.native {
-			perform_in_sandbox(t, t.input)
+			perform_in_sandbox(t)
 			return
 		}
 	}
 	t.blocks = true
 	above: int
 	t.frames = uintptr(&above)
-	caps := new_value(type_info_of(t.route.caps))
+	perform_in_program(t)
+}
+
+// caps_of fills in the caps of the step or the handler that runs now.
+@(private = "file")
+caps_of :: proc(t: ^Turn) -> rawptr {
+	r := runs_now(t)
+	type := type_info_of(r.caps)
+	caps := new_value(type)
 	Raw_Cap :: struct {
 		turn:  ^Turn,
 		table: ^Table,
 	}
-	for grant in t.route.grants {
+	for grant in r.grants {
 		at := uintptr(caps) + grant.at
 		switch {
 		case grant.is_sql || grant.waits:
@@ -897,13 +972,26 @@ perform :: proc(t: ^Turn) {
 			(^Raw_Cap)(at)^ = {t, grant.table}
 		}
 	}
-	for grant in t.route.data_caps {
+	for grant in r.data_caps {
 		(^Raw_Cap)(uintptr(caps) + grant.at)^ = {t, grant.table}
 	}
-	if t.route.caller != nil {
-		mem.copy(rawptr(uintptr(caps) + t.route.caller_at), t.caller, type_info_of(t.route.caller).size)
+	if r.caller != nil {
+		mem.copy(rawptr(uintptr(caps) + r.caller_at), t.caller, type_info_of(r.caller).size)
 	}
+	if r.knows_operation {
+		(^string)(uintptr(caps) + r.operation_at)^ = t.route.pattern
+	}
+	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+	for gift in r.gifts {
+		if t.given[gift.step] != nil { // a step that caught has left out gives nothing
+			mem.copy(rawptr(uintptr(caps) + fields.offsets[gift.field]), t.given[gift.step], fields.types[gift.field].size)
+		}
+	}
+	return caps
+}
 
+@(private = "file")
+perform_in_program :: proc(t: ^Turn) {
 	context.user_ptr = t
 	context.logger = {log_in_turn, t, .Debug, {}}
 	context.random_generator = {chance_in_turn, t}
@@ -923,16 +1011,28 @@ perform :: proc(t: ^Turn) {
 			fmt.eprintf("%s: ", t.at)
 		}
 		input, _ := to_json({t.input, request_type(t.route).id})
-		fmt.eprintfln("%s crashed on %s %s", t.route.name, t.route.pattern, input)
+		fmt.eprintfln("%s crashed on %s %s", runs_now(t).name, t.route.pattern, input)
 		if t.at != "" {
 			fmt.eprint(logged_lines(t.out.log))
 		}
 		runtime.default_assertion_failure_proc(prefix, message, loc)
 	}
-	t.route.call(t, caps, t.input)
+	for {
+		r := runs_now(t)
+		input := input_of(t)
+		if len(t.order) > 1 && r.input != nil {
+			// In the sandbox each of them gets a copy, and what one does with it is nothing to the next.
+			input = copy_of(input, type_info_of(r.input))
+		}
+		t.goes_on = false
+		r.call(t, r.handler, caps_of(t), input)
+		if !t.goes_on {
+			return
+		}
+	}
 }
 
-// finish receives the results of a handler in this program. What they point at still belongs to the turn.
+// finish receives the results of a handler in this program, or of a step. What they point at still belongs to the turn.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
 	data: rawptr
@@ -946,31 +1046,46 @@ finish :: proc(t: ^Turn, results: ..any) {
 			}
 		} else if data = result.data; t.stop == .No && dangles(data, type, t.frames) {
 			fail(t, DANGLING)
+		} else if keeps := t.order[t.place].keeps; t.stop == .No && keeps >= 0 {
+			t.given[keeps] = copy_of(data, type) // `results` is gone when somebody after this asks for it
 		}
 	}
-	conclude(t, data, failure, message)
+	t.goes_on = conclude(t, data, failure, message)
 }
 
 @(private)
 DANGLING :: "the response holds a slice of the handler's own stack; build it with make or append"
 
-// conclude turns what a handler returned into the outcome of the turn. `failure` counts the failures of the
-// operation from 1, and is 0 when it succeeded.
+// conclude takes what a handler or a step returned, and says whether something comes after it. After the last one, or
+// after one that failed, the turn has its outcome. `failure` counts its failures from 1, and is 0 when it succeeded.
+// What somebody after it asks for is in Turn.given already.
 @(private)
-conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) {
+conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) -> (goes_on: bool) {
 	if t.stop != .No || t.out.fault != "" {
-		return // it has its outcome, and the handler went on
+		return false // it has its outcome, and the handler went on
 	}
-	if t.asked < len(t.heard) {
+	is_last := failure > 0 || t.place == len(t.order) - 1
+	if t.asked < len(t.heard) && (is_last || t.heard[t.asked].by == t.place) {
 		fail(t, SOMETHING_ELSE) // or rather nothing: what it asked before may have changed a row
-		return
+		return false
 	}
 	if failure > 0 {
-		kind := t.route.failures[failure - 1]
+		kind := runs_now(t).failures[failure - 1]
 		t.failure = kind.type
 		t.out = refuse(kind.status, code_of(kind.type), message)
-		return
+		return false
 	}
+	if !is_last {
+		t.place += 1
+		return true
+	}
+	answer(t, data if runs_now(t) == t.route else t.given[len(t.route.before)])
+	return false
+}
+
+// answer writes what the operation has returned, for the client.
+@(private = "file")
+answer :: proc(t: ^Turn, data: rawptr) {
 	t.out.status = 204
 	if data == nil {
 		return
@@ -1080,13 +1195,14 @@ dangles_below :: proc(value: rawptr, type: ^runtime.Type_Info, frames: uintptr, 
 	return false
 }
 
-// fail turns the outcome into a 500, and nothing that the turn changed stays.
+// fail turns the outcome into a 500, and nothing that the turn changed stays. `handler` is who is at fault: the one that
+// runs now, or else its name is given.
 @(private)
-fail :: proc(t: ^Turn, fault: string) {
+fail :: proc(t: ^Turn, fault: string, handler := "") {
 	context.allocator = t.memory // a question that is asked again is in memory that does not last as long
 	t.failure = nil
 	t.out = refuse(500, "fault", "the handler failed")
-	t.out.fault = fmt.aprintf("%s: %s", t.route.name, fault)
+	t.out.fault = fmt.aprintf("%s: %s", handler if handler != "" else runs_now(t).name, fault)
 }
 
 @(private)

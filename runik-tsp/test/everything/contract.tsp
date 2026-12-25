@@ -58,6 +58,14 @@ model Customer {
   @unique code?: string;
 }
 
+/** Who has looked at which order. */
+@table("looks")
+model Look {
+  id: Id;
+  order: Order.id;
+  @unique(SeenAlready) line: string;
+}
+
 /** What the shop knows of whoever asks. */
 @token("12h")
 model Visitor {
@@ -111,6 +119,25 @@ model NotFound is Failure<404, "not_found">;
 model AlreadyPaid is Failure<409, "already_paid">;
 
 model NameTaken is Failure<409, "name_taken">;
+
+model OwesUs is Failure<402, "owes_us">;
+
+model SeenAlready is Failure<409, "seen_already">;
+
+/** A customer who still has to pay for something gets nothing more. */
+@step
+@reads(Order, Customer)
+op inGoodStanding(customer: Customer.id): Customer | OwesUs;
+
+/** Looks at the number and gives nothing. */
+@step
+op smallNumbers(id: Order.id): void | NotFound;
+
+/** Keeps who looked at an order. */
+@step
+@useAuth(Bearer<Visitor>)
+@creates(Look)
+op keepLook(id: Order.id, @answer seen: NamedOrder): void | SeenAlready;
 
 @route("/orders")
 interface Orders {
@@ -188,6 +215,18 @@ interface Visits {
   renew(nick?: string): Bearer<Visitor>;
 }
 
+@route("/customers/{customer}/orders/{id}")
+@before(inGoodStanding)
+@after(keepLook)
+@useAuth(Bearer<Visitor>)
+interface CustomerOrders {
+  /** What a GET answers can be kept too. */
+  @before(smallNumbers)
+  @get
+  @reads(Order)
+  read(@path customer: Customer.id, @path id: Order.id): NamedOrder | NotFound | OwesUs | SeenAlready;
+}
+
 /** Works on nothing but its input. */
 @route("/numbers")
 @post
@@ -218,7 +257,12 @@ op pick(...Anything): unknown;
 @post
 op keep(@body document: unknown): unknown;
 
+@after(noteAdmin)
 namespace Admin {
+  /** Writes a line of the log for everything here. */
+  @step
+  op noteAdmin(): void;
+
   /** Answers after a millisecond. */
   @route("/ping")
   @get

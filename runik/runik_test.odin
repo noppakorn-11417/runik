@@ -1392,6 +1392,10 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 	Adds :: struct {now: Time, items: Cap(Item, Item_Id, {.Create}, No_Failure)}
 	Taken :: distinct Failure(409)
 	Any_Row :: struct {id: Id, extra: Json}
+	Known :: struct {now: Time, caller: Who}
+	Who :: struct {user: i64}
+	Waits :: struct {now: Time, wait: Wait}
+	Judged :: struct {item: Item `from:"answer"`}
 
 	cases := []struct {
 		contract: proc(app: ^App),
@@ -1458,12 +1462,85 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 			route(app, "GET /search/:from", type_of(echo_search), echo_search)
 			route(app, "GET /search/:id", type_of(beyond_json), beyond_json)
 		}, "GET /search/:id matches the same requests as GET /search/:from"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None) {}
+			step(app, "first", type_of(s), s)
+		}, `"first": the pattern of a step looks like "step member"`},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None) {}
+			step(app, "step first", type_of(s), s)
+			step(app, "step first", type_of(s), s)
+		}, "step first: there is another step with this name"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None) {}
+			route(app, "GET /a", type_of(h), h, after = {"first"})
+		}, "GET /a: the contract has no step first above it"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None) -> Item {return {}}
+			h :: proc(caps: ^None) {}
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(h), h, before = {"first"})
+		}, "GET /a: the contract has no step first above it, or its caps have no field for what that step returns"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None) {}
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(s), s, before = {"first"}, after = {"first"})
+		}, "GET /a: it has the step first twice"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None, input: One(Id)) {}
+			h :: proc(caps: ^None, input: One(i64)) {}
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(h), h, before = {"first"})
+		}, "GET /a: step first wants a v, and its input has none, or one of another type"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^None, input: Judged) {}
+			h :: proc(caps: ^None) -> Item {return {}}
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(h), h, before = {"first"})
+		}, "GET /a: step first wants its answer as a Item, and that is not what it has when the step runs"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^Waits) {}
+			h :: proc(caps: ^None) {}
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(h), h, before = {"first"})
+		}, "GET /a: its step first waits, and only a handler may do that"},
+		{proc(app: ^App) {
+			s :: proc(caps: ^Known) {}
+			h :: proc(caps: ^None) {}
+			token(app, Who, "30d")
+			step(app, "step first", type_of(s), s)
+			route(app, "GET /a", type_of(h), h, after = {"first"})
+		}, "GET /a: its step first needs a caller, and everybody may call it"},
 	}
 	context.allocator = context.temp_allocator
 	for c in cases {
 		app: App
 		problem := open(&app, c.contract)
 		testing.expectf(t, strings.has_suffix(problem, c.problem), "expected %q, got %q", c.problem, problem)
+	}
+}
+
+// No request gets to a step. What it returns is in the field with its name, which Odin spells in its own way.
+@(test)
+a_step_has_no_address :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Step_Caps :: struct {now: Time, operation: string}
+	Caps :: struct {now: Time, the_last_one: string, first: string}
+	first :: proc(caps: ^Step_Caps) -> string {return fmt.aprintf("first of %s", caps.operation)}
+	last :: proc(caps: ^Step_Caps, input: One(int)) -> string {return fmt.aprintf("last of %d", input.v)}
+	both :: proc(caps: ^Caps, input: One(int)) -> string {return fmt.aprintf("%s, %s", caps.first, caps.the_last_one)}
+	app: App
+	testing.expect_value(t, open(&app, proc(app: ^App) {
+		step(app, "step theLastOne", type_of(last), last)
+		step(app, "step first", type_of(first), first)
+		route(app, "GET /both/:v", type_of(both), both, before = {"first", "theLastOne"})
+	}), "")
+	defer close(&app)
+	out, _ := call(&app, "GET", "/both/7", "")
+	testing.expect_value(t, out.page, "first of GET /both/:v, last of 7")
+	for request in ([][2]string{{"step", "first"}, {"GET", "first"}, {"", ""}, {"GET", ""}, {"GET", "/first"}, {"GET", "/-/first"}, {"GET", "step first"}}) {
+		out, _ = call(&app, request[0], request[1], "")
+		testing.expectf(t, out.status == 404, "%v gives %d %s", request, out.status, out.allow)
 	}
 }
 

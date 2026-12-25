@@ -15,7 +15,8 @@ import "core:time"
 // the handlers that has them all in it, counted from 1. This runs the stories on that copy, with one mistake
 // switched on at a time. The mistakes in queries come after those of the handlers. tools/mistakes writes each
 // wrong query into a file of its own, such as "0017 orders.sql", and while mistake 17 is on, the handlers get
-// that text when they ask for orders.sql.
+// that text when they ask for orders.sql. The last ones are the steps: each operation has to do without each of
+// its steps once, and left_out.tsv says which number means which.
 
 // The copy asks at every place whether a mistake is switched on, and the compiler makes it less fast. For
 // most requests it takes up to 5 times the work of the handler, and 31 times in a loop that only calculates.
@@ -58,6 +59,10 @@ Story :: struct {
 	passed: Passed, // the mistakes it comes by, so the only ones it can notice
 }
 
+// Every mistake that is a step left out, and nil for the others.
+@(private = "file")
+Without :: []^Left_Out
+
 @(private = "file")
 Trial :: struct {
 	contract: proc(app: ^App),
@@ -65,13 +70,15 @@ Trial :: struct {
 	stories:  []Story,
 	noticed:  []bool, // of each mistake
 	wrong:    []^Wrong_Text, // of each mistake, nil for one in a handler
+	without:  Without,
 	next:     int,
 	lost:     int, // a mistake that was tried while the database did not answer
 }
 
-// caught prints the number of every mistake that no story notices, and whether a story gets to it at all.
+// caught prints the number of every mistake that no story notices, and whether a story gets to it at all. `copy` is the
+// folder that tools/mistakes has written.
 @(private)
-caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_dir: string) -> (exit_code: int) {
+caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, copy: string) -> (exit_code: int) {
 	complain :: proc(format: string, args: ..any) -> int {
 		fmt.eprintfln(format, ..args)
 		return 1
@@ -81,7 +88,7 @@ caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_di
 		return complain("there are %d mistakes to try, and %d is the most", count, MOST_MISTAKES - 1)
 	}
 	problem: string
-	if wrong_texts, problem = read_wrong_texts(wrong_dir, count); problem != "" {
+	if wrong_texts, problem = read_wrong_texts(fmt.aprintf("%s/wrong_queries", copy), count); problem != "" {
 		return complain("%s", problem)
 	}
 	// Both copies of the handlers share one store on this thread, one after the other. This app has every
@@ -94,6 +101,10 @@ caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_di
 	defer close(&app)
 	for &w in wrong_texts {
 		w.refused = app.queries[hash.fnv64a(transmute([]byte)w.text)].refused
+	}
+	without: Without
+	if without, problem = read_left_out(&app, fmt.aprintf("%s/left_out.tsv", copy), count); problem != "" {
+		return complain("%s", problem)
 	}
 	wrong.memory = context.allocator
 	contract(&wrong)
@@ -118,7 +129,7 @@ caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_di
 	for file in files {
 		if strings.has_suffix(file.name, ".tsv") {
 			story: Story
-			if story, problem = rehearse(&app, &wrong.sandbox, fmt.aprintf("%s/%s", dir, file.name)); problem != "" {
+			if story, problem = rehearse(&app, &wrong.sandbox, fmt.aprintf("%s/%s", dir, file.name), without); problem != "" {
 				return complain("%s", problem)
 			}
 			append(&stories, story)
@@ -133,6 +144,7 @@ caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_di
 		stories  = stories[:],
 		noticed  = make([]bool, count + 1),
 		wrong    = make([]^Wrong_Text, count + 1),
+		without  = without,
 	}
 	for &w in wrong_texts {
 		trial.wrong[w.mistake] = &w
@@ -165,7 +177,7 @@ caught :: proc(contract: proc(app: ^App), module_path, count_text, dir, wrong_di
 // copy. The copy has to answer what the handlers do. Then it is known which mistakes the story comes by, and
 // how much more work the copy takes.
 @(private = "file")
-rehearse :: proc(app: ^App, wrong: ^Sandbox, path: string) -> (story: Story, problem: string) {
+rehearse :: proc(app: ^App, wrong: ^Sandbox, path: string, without: Without) -> (story: Story, problem: string) {
 	text, err := os.read_entire_file(path, context.allocator)
 	if err != nil {
 		return story, fmt.aprintf("cannot read %s: %v", path, err)
@@ -215,6 +227,12 @@ rehearse :: proc(app: ^App, wrong: ^Sandbox, path: string) -> (story: Story, pro
 					return story, fmt.aprintf("%s: the handler itself answers something else\n  expected  %s\n  got       %s", scene.at, scene.told.expected, got)
 				}
 				append(&work, first.attempt.work)
+				for left, mistake in without {
+					// It comes by every step that ran.
+					if left != nil && first.order != nil && left.route == first.route.number && left.part <= first.place {
+						story.passed[mistake / 64] |= 1 << uint(mistake % 64)
+					}
+				}
 				continue
 			}
 			scene := &scenes[scene_number]
@@ -311,7 +329,7 @@ try_mistakes :: proc(trial: ^Trial) {
 			}
 			// A session that waits in a transaction longer than the patience is ended as well, and then the
 			// database did not answer. That says as little about the mistake.
-			outcome, is_stopped := notices(&app, story, mistake, query)
+			outcome, is_stopped := notices(&app, story, mistake, query, trial.without[mistake])
 			if (outcome == .Other && is_stopped) || outcome == .Lost {
 				if !is_patient_open {
 					if problem := open_to_try(&patient, trial.contract, nil); problem != "" {
@@ -333,7 +351,7 @@ try_mistakes :: proc(trial: ^Trial) {
 					}
 					append(&queries, again)
 				}
-				outcome, _ = notices(&patient, story, mistake, again)
+				outcome, _ = notices(&patient, story, mistake, again, trial.without[mistake])
 			}
 			switch outcome {
 			case .Same:
@@ -353,7 +371,7 @@ try_mistakes :: proc(trial: ^Trial) {
 // story says, or a wrong write behind a "?" would be put right. It also says whether the request that came out
 // otherwise failed after the patience of the app, so that the database may have stopped one of its questions.
 @(private = "file")
-notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query) -> (outcome: Outcome, is_stopped: bool) {
+notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query, without: ^Left_Out) -> (outcome: Outcome, is_stopped: bool) {
 	if app.adapter != nil {
 		if problem := app.adapter.trying.empty(app); problem != "" {
 			panic(problem)
@@ -373,7 +391,7 @@ notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query) -> (outcom
 		}
 		told.route = &app.routes[told.route.number]
 		started := time.tick_now()
-		t, got := retell(app, &told, scene.at, attempt = {mistake = mistake, limit = scene.limit, query = query})
+		t, got := retell(app, &told, scene.at, attempt = {mistake = mistake, limit = scene.limit, query = query, without = without})
 		if t.out.status == 503 {
 			return .Lost, false // no story expects that
 		}
@@ -416,6 +434,34 @@ read_wrong_texts :: proc(dir: string, count: int) -> (texts: []Wrong_Text, probl
 		append(&list, Wrong_Text{mistake = number, name = name, text = string(text)})
 	}
 	return list[:], ""
+}
+
+// read_left_out reads which step each of the last mistakes leaves out: its number, the operation and the step, with tabs
+// between them.
+@(private = "file")
+read_left_out :: proc(app: ^App, path: string, count: int) -> (without: Without, problem: string) {
+	without = make(Without, count + 1)
+	text, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return without, fmt.aprintf("cannot read %s: %v", path, err)
+	}
+	rest := string(text)
+	next: for line in strings.split_lines_iterator(&rest) {
+		columns := strings.split(line, "\t")
+		number, ok := strconv.parse_int(columns[0], 10)
+		if ok && number > 0 && number <= count && len(columns) == 3 {
+			for &r in app.routes {
+				for part, i in r.order {
+					if r.pattern == columns[1] && part.route != &r && part.route.pattern[len(STEP):] == columns[2] {
+						without[number] = new_clone(Left_Out{r.number, i})
+						continue next
+					}
+				}
+			}
+		}
+		return without, fmt.aprintf("%s: the contract has no such step: %s", path, line)
+	}
+	return
 }
 
 // with_wrong_queries is the contract of the app, with every wrong query besides the right ones. Two mistakes

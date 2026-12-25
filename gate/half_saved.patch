@@ -1,0 +1,16 @@
+What a handler wrote is saved, although a step after it failed.
+
+expect: test FAILED
+shows: :steps()] after fails_late
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -559,7 +559,7 @@
+ 		finished(t)
+ 		return
+ 	}
+-	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500
++	keep := (t.failure == nil || t.place > len(t.route.before)) && t.out.fault == "" && t.out.status < 500
+ 	if t.app.tries {
+ 		if keep && t.route.writes {
+ 			if t.writes, t.out.writes, keep = written(t, t.app.adapter.trying.changed(t)); !keep {

@@ -187,6 +187,159 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "PATCH /tags", type_of(tags_rename), tags_rename)
 }
 
+// ---- steps
+
+// The handler that puts a tag on a thing has a step before it, which looks for the thing, and one after it, which
+// keeps a trace. Each of the three has rights that no other one has.
+Trace_Id :: distinct runik.Id
+Trace :: struct {
+	id:        Trace_Id,
+	operation: string,
+	name:      string,
+	thing:     Thing_Id,
+}
+Traced :: distinct runik.Failure(409)
+
+// Slip is what goes wrong in a turn with steps.
+Slip :: enum {
+	nothing,
+	fails_late, // the step after the handler fails
+	traced_twice, // and here with a value that has to be unique
+	handler_takes, // the handler reads with the caps of the step before it
+	step_takes, // the step after the handler writes with the caps of the handler
+	handler_asks, // the same two with SQL
+	step_asks,
+}
+Put_Tag :: struct {
+	id:   Thing_Id,
+	name: string,
+	slip: Slip,
+}
+Guard_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, Thing_Id, {.Read}, Guard_Error),
+	sql:    runik.Sql({.Read}, Guard_Error),
+}
+Guard_Error :: union {
+	Not_Found,
+}
+Tagged_Caps :: struct {
+	now:   runik.Time,
+	guard: Thing,
+	tags:  runik.Cap(Tag, Tag_Id, {.Read, .Create}, runik.No_Failure),
+	sql:   runik.Sql({.Read, .Create}, runik.No_Failure),
+}
+Trace_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	traces:    runik.Cap(Trace, Trace_Id, {.Read, .Create}, Trace_Error),
+	sql:       runik.Sql({.Read, .Create}, Trace_Error),
+}
+Trace_Error :: union {
+	Too_Late,
+}
+Keep_Trace :: struct {
+	slip: Slip,
+	tag:  Tag `from:"answer"`,
+}
+Look_Caps :: struct {
+	now:    runik.Time,
+	guard:  Thing,
+	things: runik.Cap(Thing, Thing_Id, {.Read}, runik.No_Failure),
+}
+Seen_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	traces:    runik.Cap(Trace, Trace_Id, {.Create}, runik.No_Failure),
+}
+Left_Caps :: struct {
+	now:    runik.Time,
+	tags:   runik.Cap(Tag, Tag_Id, {.Read}, runik.No_Failure),
+	traces: runik.Cap(Trace, Trace_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+Left :: struct {
+	tags, traces: i64,
+}
+
+THINGS_SQL :: "select count(*) from things"
+TAGS_SQL :: "select count(*) from tags"
+LEFT_SQL :: "select (select count(*) from tags) tags, (select count(*) from traces) traces"
+
+// What a step and a handler leave behind for the one after them. Outside the sandbox nothing of the framework keeps
+// them from that, so it is the database that has to say no.
+@(private = "file", thread_local)
+left_by_guard: ^Guard_Caps
+@(private = "file", thread_local)
+left_by_handler: ^Tagged_Caps
+
+guard :: proc(caps: ^Guard_Caps, input: By_Id) -> (thing: Thing, err: Guard_Error) {
+	left_by_guard = caps
+	things := runik.query(&caps.sql, THINGS_SQL, i64)
+	thing = runik.read(&caps.things, input.id, Not_Found{"no such thing"}) or_return
+	thing.order = fmt.aprintf("one of %d", things[0])
+	return
+}
+tagged :: proc(caps: ^Tagged_Caps, input: Put_Tag) -> Tag {
+	left_by_handler = caps
+	tag := runik.create(&caps.tags, Tag{name = input.name, thing = caps.guard.id})
+	#partial switch input.slip {
+	case .handler_takes:
+		for thing in runik.find(&left_by_guard.things) {
+			tag.name = thing.name
+		}
+	case .handler_asks:
+		for things in runik.query(&caps.sql, THINGS_SQL, i64) {
+			tag.name = fmt.aprint(things)
+		}
+	}
+	return tag
+}
+trace :: proc(caps: ^Trace_Caps, input: Keep_Trace) -> Trace_Error {
+	runik.create(&caps.traces, Trace{operation = caps.operation, name = input.tag.name, thing = input.tag.thing})
+	#partial switch input.slip {
+	case .fails_late:
+		return Too_Late{"kept, and then the step failed"}
+	case .traced_twice:
+		runik.create(&caps.traces, Trace{name = input.tag.name})
+	case .step_takes:
+		runik.create(&left_by_handler.tags, Tag{name = "taken"})
+	case .step_asks:
+		runik.query(&caps.sql, TAGS_SQL, i64)
+	}
+	return nil
+}
+look :: proc(caps: ^Look_Caps, input: By_Id) -> []Thing {
+	return runik.find(&caps.things, "name", caps.guard.name)
+}
+// seen keeps who looked at what. It returns something too, and nobody asks for that.
+seen :: proc(caps: ^Seen_Caps, input: By_Id) -> Trace {
+	return runik.create(&caps.traces, Trace{operation = caps.operation, name = fmt.aprintf("look %d", int(caps.now) % 1000), thing = input.id})
+}
+left :: proc(caps: ^Left_Caps) -> Left {
+	return runik.query(&caps.sql, LEFT_SQL, Left)[0]
+}
+
+steps_contract :: proc(app: ^runik.App) {
+	runik.table(app, "things", Thing)
+	runik.table(app, "tags", Tag)
+	runik.unique(app, Tag, "name", Name_Taken)
+	runik.table(app, "traces", Trace)
+	runik.unique(app, Trace, "name", Traced)
+	runik.step(app, "step guard", type_of(guard), guard)
+	runik.step(app, "step trace", type_of(trace), trace, taken = {Traced})
+	runik.step(app, "step seen", type_of(seen), seen, taken = {Traced})
+	runik.route(app, "POST /things", type_of(things_create), things_create)
+	runik.route(app, "POST /things/:id/tags", type_of(tagged), tagged, taken = {Name_Taken}, before = {"guard"}, after = {"trace"})
+	runik.route(app, "GET /things/:id", type_of(look), look, before = {"guard"}, after = {"seen"})
+	runik.route(app, "GET /left", type_of(left), left)
+	runik.queries(app, {
+		{name = "things.sql", data = transmute([]byte)string(THINGS_SQL)},
+		{name = "tags.sql", data = transmute([]byte)string(TAGS_SQL)},
+		{name = "left.sql", data = transmute([]byte)string(LEFT_SQL)},
+	})
+}
+
 // ---- how the tests ask
 
 Answer :: struct {
@@ -251,7 +404,7 @@ all :: proc(app: ^runik.App) -> string {
 }
 
 // open_to_try opens the contract on a store to try things in, at `address`.
-open_to_try :: proc(t: ^testing.T, app: ^runik.App, address: string, loc := #caller_location) -> bool {
+open_to_try :: proc(t: ^testing.T, app: ^runik.App, address: string, contract := contract, loc := #caller_location) -> bool {
 	nbio.ensure_thread_event_loop()
 	app.tries = true
 	return testing.expect_value(t, runik.open(app, contract, address), "", loc)
@@ -364,6 +517,70 @@ unique :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, show(renamed), "500 fault")
 	testing.expect(t, strings.contains(renamed.fault, "the contract does not say that it can fail with name_taken"), renamed.fault)
 	testing.expect_value(t, ask(&app, "PATCH /tags", Tag{name = "hot"}).status, 204)
+}
+
+// steps: the ones before and after a handler are a part of its turn, and nobody in it has the rights of another one.
+steps :: proc(t: ^testing.T, address: string) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	if !open_to_try(t, &app, address, steps_contract) {
+		return
+	}
+	defer runik.close(&app)
+	ask(&app, "POST /things", Thing{name = "cup"})
+	left := 0
+	expect_left :: proc(t: ^testing.T, app: ^runik.App, left: int, after: Slip, loc := #caller_location) {
+		now := ask(app, "GET /left")
+		testing.expectf(t, now.response == fmt.tprintf(`{{"tags":%d,"traces":%d}}`, left, left), "after %v: %s", after, now.response, loc = loc)
+	}
+
+	// The handler gets what the first step gives, and the last step what the handler gives. The client gets the latter.
+	right := ask(&app, "POST /things/:id/tags", Put_Tag{1, "hot", .nothing})
+	testing.expect_value(t, show(right), `200 {"id":1001,"name":"hot","thing":1}`)
+	testing.expect_value(t, right.writes, `[["put","tags",{"id":1001,"name":"hot","thing":1}],["put","traces",{"id":2001,"operation":"POST /things/:id/tags","name":"hot","thing":1}]]`)
+	left += 1
+	expect_left(t, &app, left, .nothing)
+
+	// A step before the handler ends the turn, and one after it takes back what the handler wrote.
+	refused := ask(&app, "POST /things/:id/tags", Put_Tag{9, "lost", .nothing})
+	testing.expect_value(t, show(refused), `404 {"error":"not_found","message":"no such thing"}`)
+	testing.expect_value(t, refused.writes, "")
+	expect_left(t, &app, left, .nothing)
+	late := ask(&app, "POST /things/:id/tags", Put_Tag{1, "late", .fails_late})
+	testing.expect_value(t, show(late), `409 {"error":"too_late","message":"kept, and then the step failed"}`)
+	expect_left(t, &app, left, .fails_late)
+	twice := ask(&app, "POST /things/:id/tags", Put_Tag{1, "twice", .traced_twice})
+	testing.expect_value(t, show(twice), `409 {"error":"traced","message":"this name is taken"}`)
+	expect_left(t, &app, left, .traced_twice)
+	taken := ask(&app, "POST /things/:id/tags", Put_Tag{1, "hot", .nothing})
+	testing.expect_value(t, show(taken), `409 {"error":"name_taken","message":"this name is taken"}`)
+	expect_left(t, &app, left, .nothing)
+
+	// What the database lets somebody do is what the contract says of who asks, and not of the turn.
+	beyond := []struct {
+		slip:       Slip,
+		who, table: string,
+	} {
+		{.handler_takes, "tagged: ", "things"},
+		{.step_takes, "trace: ", "tags"},
+		{.handler_asks, "tagged: ", "things"},
+		{.step_asks, "trace: ", "tags"},
+	}
+	for b in beyond {
+		stopped := ask(&app, "POST /things/:id/tags", Put_Tag{1, fmt.aprint(b.slip), b.slip})
+		testing.expectf(t, stopped.status == 500 && strings.has_prefix(stopped.fault, b.who) && strings.contains(stopped.fault, b.table), "%v: %d %s", b.slip, stopped.status, stopped.fault)
+		expect_left(t, &app, left, b.slip)
+	}
+
+	// After a GET a step may add rows too. What it returns is for nobody.
+	seen := ask(&app, "GET /things/:id", By_Id{1})
+	testing.expect_value(t, ids(seen), "200 1")
+	testing.expect_value(t, seen.writes, `[["put","traces",{"id":2002,"operation":"GET /things/:id","name":"look 0","thing":1}]]`)
+
+	// A step can be asked by itself. Then it is its own operation.
+	testing.expect_value(t, ids(ask(&app, "step guard", By_Id{1})), "200 1")
+	testing.expect_value(t, ask(&app, "step guard", By_Id{9}).status, 404)
+	testing.expect_value(t, ask(&app, "step trace", Keep_Trace{tag = {name = "alone"}}).writes, `[["put","traces",{"id":2003,"operation":"step trace","name":"alone","thing":0}]]`)
 }
 
 // record: a record says what rows became, and the database takes it without a handler. empty starts again.

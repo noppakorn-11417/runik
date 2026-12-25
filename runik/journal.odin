@@ -439,8 +439,14 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 		t, got := retell(app, &told, at, native, judge = as_told)
 		watch("")
 		if seen != nil && t.out.fault == "" && (t.failure != nil || t.out.status < 300) {
-			key := fmt.aprintf("%s %s", r.pattern, code_of(t.failure) if t.failure != nil else "ok")
-			seen[strings.clone(key, caller)] += 1
+			ends := code_of(t.failure) if t.failure != nil else "ok"
+			seen[strings.clone(fmt.aprintf("%s %s", r.pattern, ends), caller)] += 1
+			for part, i in t.order[:t.place + 1] {
+				// Its steps succeed or fail here too, whatever they belong to.
+				if part.route != r {
+					seen[strings.clone(fmt.aprintf("%s %s", part.route.pattern, ends if i == t.place else "ok"), caller)] += 1
+				}
+			}
 			if told.is_page {
 				seen[strings.clone(fmt.aprintf("%s page", r.pattern), caller)] += 1
 			}

@@ -1,0 +1,16 @@
+The OpenAPI document has steps in it, which no client can call.
+
+expect: test FAILED
+shows: the document has no step
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -63,7 +63,7 @@
+     "seal-object-schemas": true,
+   });
+   program.reportDiagnostics(diagnostics);
+-  if (contract.steps.length > 0) dropSteps(document, contract.steps);
++
+   addLimits(document);
+ 
+   // HTTP/1.1 does not tell a body that is empty from one that is not there, and an empty text or empty bytes

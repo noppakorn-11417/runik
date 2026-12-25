@@ -5,6 +5,7 @@ import "../../../runik"
 
 Order_Id :: distinct runik.Id
 Customer_Id :: distinct runik.Id
+Look_Id :: distinct runik.Id
 
 // An amount in satang, so that it is never a fraction.
 Money :: distinct i64
@@ -44,6 +45,13 @@ Customer :: struct {
 	id:   Customer_Id,
 	name: string,
 	code: Maybe(string),
+}
+
+// Who has looked at which order.
+Look :: struct {
+	id:    Look_Id,
+	order: Order_Id,
+	line:  string,
 }
 
 // What the shop knows of whoever asks.
@@ -107,6 +115,59 @@ Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
 Name_Taken :: distinct runik.Failure(409)
+Owes_Us :: distinct runik.Failure(402)
+Seen_Already :: distinct runik.Failure(409)
+
+// step inGoodStanding
+// A customer who still has to pay for something gets nothing more.
+Everything_In_Good_Standing :: #type proc(caps: ^Everything_In_Good_Standing_Caps, input: Everything_In_Good_Standing_Request) -> (Customer, Everything_In_Good_Standing_Error)
+Everything_In_Good_Standing_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	orders:    runik.Cap(Order, Order_Id, {.Read}, Everything_In_Good_Standing_Error),
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Everything_In_Good_Standing_Error),
+	sql:       runik.Sql({.Read}, Everything_In_Good_Standing_Error),
+}
+Everything_In_Good_Standing_Request :: struct {
+	customer: Customer_Id,
+}
+Everything_In_Good_Standing_Error :: union {Owes_Us}
+
+// step smallNumbers
+// Looks at the number and gives nothing.
+Everything_Small_Numbers :: #type proc(caps: ^Everything_Small_Numbers_Caps, input: Everything_Small_Numbers_Request) -> Everything_Small_Numbers_Error
+Everything_Small_Numbers_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+}
+Everything_Small_Numbers_Request :: struct {
+	id: Order_Id,
+}
+Everything_Small_Numbers_Error :: union {Not_Found}
+
+// step keepLook
+// Keeps who looked at an order.
+// The framework itself answers Seen_Already, when the value is there already.
+Everything_Keep_Look :: #type proc(caps: ^Everything_Keep_Look_Caps, input: Everything_Keep_Look_Request)
+Everything_Keep_Look_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	caller:    Visitor,
+	looks:     runik.Cap(Look, Look_Id, {.Create}, runik.No_Failure),
+	sql:       runik.Sql({.Create}, runik.No_Failure),
+}
+Everything_Keep_Look_Request :: struct {
+	id:   Order_Id,
+	seen: Named_Order `from:"answer"`,
+}
+
+// step noteAdmin
+// Writes a line of the log for everything here.
+Admin_Note_Admin :: #type proc(caps: ^Admin_Note_Admin_Caps)
+Admin_Note_Admin_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+}
 
 // POST /numbers
 // Works on nothing but its input.
@@ -182,6 +243,7 @@ Everything_Keep_Request :: struct {
 
 // GET /ping
 // Answers after a millisecond.
+// After it: noteAdmin.
 Admin_Ping :: #type proc(caps: ^Admin_Ping_Caps) -> Empty
 Admin_Ping_Caps :: struct {
 	now:  runik.Time,
@@ -334,6 +396,22 @@ Visits_Renew_Request :: struct {
 	nick: Maybe(string),
 }
 
+// GET /customers/:customer/orders/:id
+// What a GET answers can be kept too.
+// Before it: inGoodStanding, which can answer Owes_Us; smallNumbers, which can answer Not_Found. After it: keepLook, which can answer Seen_Already.
+Customer_Orders_Read :: #type proc(caps: ^Customer_Orders_Read_Caps, input: Customer_Orders_Read_Request) -> Named_Order
+Customer_Orders_Read_Caps :: struct {
+	now:              runik.Time,
+	caller:           Visitor,
+	in_good_standing: Customer,
+	orders:           runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
+	sql:              runik.Sql({.Read}, runik.No_Failure),
+}
+Customer_Orders_Read_Request :: struct {
+	customer: Customer_Id,
+	id:       Order_Id,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.token(app, Visitor, "12h")
@@ -343,13 +421,19 @@ contract :: proc(app: ^runik.App) {
 	runik.table(app, "customers", Customer)
 	runik.unique(app, Customer, "name", Name_Taken)
 	runik.unique(app, Customer, "code")
+	runik.table(app, "looks", Look)
+	runik.unique(app, Look, "line", Seen_Already)
+	runik.step(app, "step inGoodStanding", Everything_In_Good_Standing, everything_in_good_standing)
+	runik.step(app, "step smallNumbers", Everything_Small_Numbers, everything_small_numbers)
+	runik.step(app, "step keepLook", Everything_Keep_Look, everything_keep_look, taken = {Seen_Already})
+	runik.step(app, "step noteAdmin", Admin_Note_Admin, admin_note_admin)
 	runik.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
 	runik.route(app, "POST /add", Everything_Add_Three, everything_add_three)
 	runik.route(app, "POST /echo", Everything_Echo, everything_echo)
 	runik.route(app, "PUT /lines", Everything_Count_Lines, everything_count_lines)
 	runik.route(app, "POST /anything", Everything_Pick, everything_pick)
 	runik.route(app, "POST /keep", Everything_Keep, everything_keep)
-	runik.route(app, "GET /ping", Admin_Ping, admin_ping)
+	runik.route(app, "GET /ping", Admin_Ping, admin_ping, after = {"noteAdmin"})
 	runik.route(app, "POST /orders", Orders_Create, orders_create)
 	runik.route(app, "GET /orders", Orders_List, orders_list)
 	runik.route(app, "GET /orders/:id", Orders_Read, orders_read)
@@ -361,6 +445,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /visit", Visits_Begin, visits_begin, gives = .Bearer)
 	runik.route(app, "GET /visit", Visits_Read, visits_read, takes = {.Bearer})
 	runik.route(app, "PUT /visit", Visits_Renew, visits_renew, takes = {.Bearer}, gives = .Bearer)
+	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"inGoodStanding", "smallNumbers"}, after = {"keepLook"})
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))

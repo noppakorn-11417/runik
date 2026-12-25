@@ -1,0 +1,16 @@
+A step that looks at who is calling runs at an operation that is open to everybody.
+
+expect: test FAILED
+shows: the step knows looks at who is calling
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -581,7 +581,7 @@
+       for (const failure of [...step.errors, ...step.taken]) {
+         if (!named.includes(failure)) contradict(op, `the step ${step.step} can fail with ${failure}: say so in what the operation answers`);
+       }
+-      if (step.takes.length > 0 && takes.length === 0) contradict(op, `the step ${step.step} looks at who is calling, and everybody may call this operation`);
++      if (step.takes.length > 0 && takes.length > 1) contradict(op, `the step ${step.step} looks at who is calling, and everybody may call this operation`);
+       const may = step.caps.flatMap(({ rights }) => rights);
+       if (verb === "get" && isBefore && may.some((right) => right !== "Read")) contradict(op, `before the handler of a GET nothing may change, and the step ${step.step} may write`);
+       if (verb === "get" && !isBefore && may.some((right) => !["Read", "Create"].includes(right))) contradict(op, `after the handler of a GET a step may read and add rows, and the step ${step.step} may do more`);

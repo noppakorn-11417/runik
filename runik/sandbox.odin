@@ -106,7 +106,6 @@ Room :: struct {
 Visit :: struct {
 	start:   Start,
 	turn:    ^Turn, // nil when the module only describes its contract
-	input:   rawptr,
 	outside: runtime.Context,
 	scratch: Memory, // for answering one question, until the next one
 	memory:  wasmtime.Memory,
@@ -416,14 +415,14 @@ close_sandbox :: proc(s: ^Sandbox) {
 }
 
 @(private)
-perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
+perform_in_sandbox :: proc(t: ^Turn) {
 	s := &t.app.sandbox
 	all_of_it := sync.atomic_load_explicit(&t.route.deep, .Relaxed) || s.data_at <= SMALL_STACK
 	room, problem := enter(s)
 	strain: int
 	if problem == "" {
 		work := t.work
-		problem = run_turn(s, room, t, input, all_of_it)
+		problem = run_turn(s, room, t, all_of_it)
 		strain = room.visit.strain
 		if room.visit.is_deep && !all_of_it && !room.broken {
 			// It may have run out of the small stack. A handler that traps has kept nothing, so it runs again
@@ -433,7 +432,7 @@ perform_in_sandbox :: proc(t: ^Turn, input: rawptr) {
 			t.work = work
 			forget_run(t)
 			if room, problem = enter(s); problem == "" {
-				problem = run_turn(s, room, t, input, all_of_it = true)
+				problem = run_turn(s, room, t, all_of_it = true)
 				strain = room.visit.strain
 				if !room.visit.is_deep {
 					sync.atomic_store_explicit(&t.route.deep, true, .Relaxed)
@@ -462,12 +461,18 @@ my_place: int // in Sandbox.idle, counting from 1
 @(private = "file")
 places: int
 
-// run_turn lets the handler of a turn run once in a room, to its end or to a question that has to wait. Its stack
-// begins at SMALL_STACK or, with all_of_it, at the data of the module.
+// start_of tells the module what runs now, and for which operation.
 @(private = "file")
-run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, input: rawptr, all_of_it: bool) -> (problem: string) {
+start_of :: proc(t: ^Turn) -> Start {
+	return {operation = runs_now(t).number, now = t.now, whole = t.route.number}
+}
+
+// run_turn lets the handler of a turn run once in a room with its steps, to the end or to a question that has to wait.
+// The stack begins at SMALL_STACK or, with all_of_it, at the data of the module.
+@(private = "file")
+run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, all_of_it: bool) -> (problem: string) {
 	v := &room.visit
-	v.start, v.turn, v.input, v.outside = {t.route.number, t.now}, t, input, context
+	v.start, v.turn, v.outside = start_of(t), t, context
 	// A run that was stopped at a question has left the pointer down there, because nobody went back through
 	// the procedures it was in.
 	room.top = s.data_at if all_of_it else SMALL_STACK
@@ -835,14 +840,28 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		}
 	}
 
+	r := runs_now(t) // what it may do is what this one may, and not what the others around it may
 	#partial switch q.verb {
 	case .Input:
-		return prepare(v, {type = request_type(t.route), values = one_value(v.input)})
+		return prepare(v, {type = request_type(r), values = one_value(input_of(t))})
 	case .Caller:
-		if t.caller == nil {
-			return stop(v, "it asks who is calling, and everybody may call its operation")
+		if r.caller == nil {
+			return stop(v, "it asks who is calling, and its caps have no caller")
 		}
-		return prepare(v, {type = type_info_of(t.route.caller), values = one_value(t.caller)})
+		return prepare(v, {type = type_info_of(r.caller), values = one_value(t.caller)})
+	case .Gift:
+		for gift in r.gifts {
+			if gift.step != q.limit {
+				continue
+			}
+			type := runtime.type_info_base(type_info_of(r.caps)).variant.(^runtime.Type_Info_Struct).types[gift.field]
+			value := t.given[gift.step]
+			if value == nil {
+				value = new_value(type) // of a step that caught has left out
+			}
+			return prepare(v, {type = type, values = one_value(value)})
+		}
+		return stop(v, "it asks for what a step before it has returned, and there is no such step")
 	case .Finish:
 		done: Finish
 		copy_out(v, memory, q.value, type_info_of(Finish), &done, 0) or_return
@@ -850,20 +869,32 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			return stop(v, "it was given more memory than there is")
 		}
 		v.used = int(done.used)
-		if done.failure < 0 || done.failure > len(t.route.failures) {
+		if done.failure < 0 || done.failure > len(r.failures) {
 			return stop(v, "it failed in a way the contract does not have")
 		}
 		data: rawptr
-		if done.failure == 0 && t.route.data != nil {
-			type := type_info_of(t.route.data)
+		keeps := t.order[t.place].keeps
+		switch {
+		case done.failure > 0 || r.data == nil:
+		case keeps >= 0 && t.given[keeps] != nil:
+			// It has returned this in an earlier run. Another copy at every start could fill the memory of this side.
+			data = t.given[keeps]
+		case keeps >= 0 || r == t.route:
+			type := type_info_of(r.data)
 			data = new_value(type)
 			// A page and JSON are written in conclude, before the module goes on.
-			v.lends = t.route.page != nil || body_kind(type) == .Json
+			v.lends = keeps < 0 && (r.page != nil || body_kind(type) == .Json)
 			defer v.lends = false
 			copy_out(v, memory, done.data, type, data, done.frames) or_return
+			if keeps >= 0 {
+				t.given[keeps] = data
+			}
+		}
+		if conclude(t, data, done.failure, done.message) {
+			v.start = start_of(t)
+			return prepare(v, {type = type_info_of(Start), values = one_value(&v.start)})
 		}
 		v.is_done = true
-		conclude(t, data, done.failure, done.message)
 		t.needed = v.used - t.app.sandbox.heap_at
 		return true
 	case .Log:
@@ -873,7 +904,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	case .Seed:
 		return prepare(v, {type = type_info_of(Seed), values = one_value(seed_of(t))})
 	case .Wait:
-		if !t.route.waits {
+		if !r.waits {
 			return stop(v, "it waits, and its operation has no @waits")
 		}
 		if q.used > u64(len(memory)) {
@@ -908,16 +939,17 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Log      = {},
 		.Seed     = {},
 		.Caller   = {},
+		.Gift     = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}
 	table: ^Table
-	for grant in t.route.grants {
+	for grant in r.grants {
 		if q.table >= 0 && q.table < len(t.app.tables) && grant.table == t.app.tables[q.table] && NEEDS[q.verb] <= grant.rights {
 			table = grant.table
 		}
 	}
-	for grant in t.route.data_caps {
+	for grant in r.data_caps {
 		if q.table < 0 && -1 - q.table < len(t.app.data) && grant.table == t.app.data[-1 - q.table] && NEEDS[q.verb] <= grant.rights {
 			table = grant.table
 		}

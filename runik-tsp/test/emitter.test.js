@@ -116,6 +116,33 @@ test("the document says who has to log in, what a stranger hears, and that a tok
   assert.deepEqual(Object.keys(components.schemas).filter((name) => name.includes("Bearer")), [], "nothing is left of the model of TypeSpec");
 });
 
+test("the document has no step, and nothing that only a step has", async () => {
+  const { openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths, components } = JSON.parse(openApi);
+  assert.deepEqual(Object.keys(paths).filter((path) => path.includes("-/")), []);
+  assert.equal(components.schemas.Look, undefined, "only keepLook writes it");
+  assert.ok(components.schemas.Customer, "an operation answers with it too");
+  // Whoever reads an operation sees every way it can end, also those of its steps.
+  assert.deepEqual(Object.keys(paths["/customers/{customer}/orders/{id}"].get.responses).toSorted(), ["200", "400", "401", "402", "404", "409"]);
+});
+
+test("steps run from the outside to the inside and back, in the order in which they stand", async () => {
+  const { told, odin } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @before(a, b) @after(h) @after(i) namespace Order;
+    @step op a(): void; @step op b(): void; @step op c(): void; @step op d(): void; @step op e(): void;
+    @step op f(): void; @step op g(): void; @step op h(): void; @step op i(): void;
+    namespace Inner {
+      @before(c) @after(g) interface Places {
+        @before(d) @before(e) @after(f) @route("/x") @get x(): void;
+      }
+    }
+    @route("/y") @get op y(): void;`);
+  assert.deepEqual(told, []);
+  assert.match(odin, /"GET \/x", .*before = \{"a", "b", "c", "d", "e"\}, after = \{"f", "g", "h", "i"\}\)/);
+  assert.match(odin, /"GET \/y", .*before = \{"a", "b"\}, after = \{"h", "i"\}\)/);
+});
+
 test("a contract is one service", async () => {
   const none = await generateText('import "runik-tsp";\nnamespace Lost;');
   assert.deepEqual(none.told, ["0: a contract has one namespace with @service, this one has 0"]);

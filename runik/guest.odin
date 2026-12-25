@@ -25,8 +25,27 @@ App :: struct {
 	is_ready:    bool, // the contract has been read
 	tables:      [dynamic]typeid, // in the order of the contract
 	data:        [dynamic]typeid, // of @data, in that order too
-	routes:      [dynamic]Route, // in that order too
+	routes:      [dynamic]Operation, // in that order too
 	fingerprint: u64,
+	kept:        uintptr, // where the memory ends that the contract still needs
+}
+
+// Operation is what is needed in here of a Route. The host copies all of it back after every turn, so it is no more than
+// a turn looks at.
+@(private)
+Operation :: struct {
+	pattern:         string,
+	call:            proc(t: ^Turn, handler, caps, input: rawptr),
+	handler:         rawptr,
+	caps:            typeid,
+	input:           typeid,
+	data:            typeid,
+	caller:          typeid,
+	caller_at:       uintptr,
+	operation_at:    uintptr,
+	gifts:           []Gift,
+	is_step:         bool,
+	knows_operation: bool,
 }
 
 @(private)
@@ -34,7 +53,7 @@ this_app: App
 
 @(private)
 Turn :: struct {
-	route: ^Route,
+	next: ^Start, // what runs after this, nil when nothing does
 }
 
 // A Cap has room for this. In here nothing looks at it: a question says which table it is about.
@@ -44,7 +63,8 @@ Table :: struct {}
 @(private)
 Page :: struct {}
 
-// run is called once when an instance is new, to read the contract, and then once for every turn.
+// run is called once when an instance is new, to read the contract, and then once for every turn. A turn may have steps
+// before its handler and after it: the host says what comes next, until nothing is left.
 run :: proc "contextless" (contract: proc(app: ^App)) {
 	context = runtime.default_context()
 	context.allocator = {take_memory, nil}
@@ -57,12 +77,15 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	}
 	memory.end = uintptr(intrinsics.wasm_memory_size(0)) * PAGE // an earlier turn may have asked for more
 
-	start := answer(Start, {verb = .Start})^
+	start := answer(Start, {verb = .Start})
 	if start.operation != DESCRIBE {
-		perform(&this_app.routes[start.operation], start.now)
+		for start != nil {
+			start = perform(&this_app.routes[start.operation], start)
+		}
 		return
 	}
 	#force_no_inline runtime._startup_runtime()
+	this_app.kept = memory.free
 	contract(&this_app)
 	this_app.is_ready = true
 	described := Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(memory.free)}
@@ -101,12 +124,14 @@ when DEV {
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.tables, row_type)
 	mix_table(&app.fingerprint, name, row_type)
+	app.kept = memory.free
 }
 
 @(private)
 add_data :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.data, row_type)
 	mix_table(&app.fingerprint, name, row_type)
+	app.kept = memory.free
 }
 
 // add_token does nothing in here: a handler gets who is calling, and nothing of the token.
@@ -121,22 +146,53 @@ add_index :: proc(app: ^App, row_type: typeid, fields: []string, is_unique: bool
 @(private)
 add_route :: proc(app: ^App, route: Route) {
 	r := route
-	append(&app.routes, r)
+	find_gifts(&r, app.routes[:]) // the host has complained already when one is lost
 	mix_route(&app.fingerprint, &r)
+	gifts: [64]Gift
+	count := copy(gifts[:], r.gifts[:])
+	assert(count == len(r.gifts), "too many steps before an operation")
+	// What has been added to memory since the last one is the lists of this Route, and nobody needs those any more.
+	runtime.mem_zero(rawptr(app.kept), int(memory.free - app.kept))
+	memory.free = app.kept
+	append(&app.routes, Operation {
+		pattern         = r.pattern,
+		call            = r.call,
+		handler         = r.handler,
+		caps            = r.caps,
+		input           = r.input,
+		data            = r.data,
+		caller          = r.caller,
+		caller_at       = r.caller_at,
+		operation_at    = r.operation_at,
+		is_step         = r.is_step,
+		knows_operation = r.knows_operation,
+	})
+	if count > 0 {
+		o := &app.routes[len(app.routes) - 1]
+		o.gifts = make([]Gift, count)
+		copy(o.gifts, gifts[:count])
+	}
+	app.kept = memory.free
 }
 
 @(private)
-perform :: proc(r: ^Route, now: Time) {
+perform :: proc(r: ^Operation, start: ^Start) -> (next: ^Start) {
 	caps_type := type_info_of(r.caps)
 	caps, _ := runtime.mem_alloc(caps_type.size, caps_type.align)
 	fields := runtime.type_info_base(caps_type).variant.(^runtime.Type_Info_Struct)
 	for i in 0 ..< fields.field_count {
 		if fields.types[i].id == Time {
-			(^Time)(&caps[fields.offsets[i]])^ = now
+			(^Time)(&caps[fields.offsets[i]])^ = start.now
 		}
 	}
 	if r.caller != nil {
 		runtime.mem_copy_non_overlapping(&caps[r.caller_at], answer(byte, {verb = .Caller}), type_info_of(r.caller).size)
+	}
+	if r.knows_operation {
+		(^string)(&caps[r.operation_at])^ = this_app.routes[start.whole].pattern
+	}
+	for gift in r.gifts {
+		runtime.mem_copy_non_overlapping(&caps[fields.offsets[gift.field]], answer(byte, {verb = .Gift, limit = gift.step}), fields.types[gift.field].size)
 	}
 	input: rawptr
 	if r.input != nil {
@@ -145,11 +201,12 @@ perform :: proc(r: ^Route, now: Time) {
 	when MISTAKES {
 		switched_on = answer(int, {verb = .Mistake})^
 	}
-	t := Turn{r}
-	r.call(&t, raw_data(caps), input)
+	t: Turn
+	r.call(&t, r.handler, raw_data(caps), input)
+	return t.next
 }
 
-// finish hands over the results of the handler. What they point at is still in this memory.
+// finish hands over the results of the handler, or of a step. What they point at is still in this memory.
 @(private)
 finish :: proc(t: ^Turn, results: ..any) {
 	done := Finish {
@@ -166,7 +223,7 @@ finish :: proc(t: ^Turn, results: ..any) {
 	when MISTAKES {
 		ask_host(&Question{verb = .Passed, value = address_of(&passed)})
 	}
-	ask_host(&Question{verb = .Finish, value = address_of(&done)})
+	t.next = answer(Start, {verb = .Finish, value = address_of(&done)})
 }
 
 // tools/mistakes writes calls of these three into a copy of the handlers. A real handler cannot use them,

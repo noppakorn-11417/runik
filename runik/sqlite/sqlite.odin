@@ -820,7 +820,7 @@ changed :: proc(t: ^runik.Turn) -> []runik.Write {
 			id    = runik.Id(change.id),
 			row   = type_info_of(table.type),
 		}
-		step := ask_conn(h.conn, nil, 0, &q)
+		step := ask_conn(h.conn, nil, &q)
 		fmt.assertf(step == .Done, "a row that changed cannot be read: %s", q.problem)
 		if len(q.rows) > 0 {
 			writes[i].row = q.rows[0]

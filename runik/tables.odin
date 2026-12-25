@@ -103,7 +103,8 @@ rows_of :: proc($Row: typeid, answer: ^Ask) -> []Row {
 	rows := make([]Row, len(answer.rows))
 	for row, i in answer.rows {
 		rows[i] = (^Row)(row)^
-		own(&rows[i], type_info_of(Row))
+		left := MEMORY_LIMIT
+		own(&rows[i], type_info_of(Row), 0, &left)
 	}
 	return rows
 }
@@ -272,32 +273,38 @@ whole :: proc(value: rawptr, type: ^runtime.Type_Info) -> i64 {
 copy_of :: proc(value: rawptr, type: ^runtime.Type_Info) -> rawptr {
 	copied := new_value(type)
 	mem.copy(copied, value, type.size)
-	own(copied, type)
+	left := MEMORY_LIMIT
+	own(copied, type, 0, &left)
 	return copied
 }
 
-// own replaces everything a value points at with a copy from context.allocator.
+// own replaces everything a value points at with a copy from context.allocator. A list of a Json can be in itself. So
+// this goes no deeper than a Json may be and copies no more than a turn may hand over, as dangles_below does. Whoever
+// writes such a value refuses it.
 @(private)
-own :: proc(value: rawptr, type: ^runtime.Type_Info) {
+own :: proc(value: rawptr, type: ^runtime.Type_Info, depth: int, left: ^int) {
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String:
 		text := (^string)(value)
 		text^ = strings.clone(text^)
 	case ^runtime.Type_Info_Slice:
 		elements := (^runtime.Raw_Slice)(value)
+		if left^ -= elements.len * t.elem_size; left^ < 0 {
+			return
+		}
 		data, _ := mem.alloc(elements.len * t.elem_size, t.elem.align)
 		mem.copy(data, elements.data, elements.len * t.elem_size)
 		elements.data = data
 		for i in 0 ..< elements.len {
-			own(rawptr(uintptr(data) + uintptr(i * t.elem_size)), t.elem)
+			own(rawptr(uintptr(data) + uintptr(i * t.elem_size)), t.elem, depth, left)
 		}
 	case ^runtime.Type_Info_Union:
-		if has_value(value, type) {
-			own(value, t.variants[0])
+		if variant := variant_of(value, type); variant != nil && depth <= JSON_DEPTH {
+			own(value, variant, depth + 1, left)
 		}
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			own(rawptr(uintptr(value) + t.offsets[i]), t.types[i])
+			own(rawptr(uintptr(value) + t.offsets[i]), t.types[i], depth, left)
 		}
 	}
 }
