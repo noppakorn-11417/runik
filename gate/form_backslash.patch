@@ -1,0 +1,17 @@
+A backslash in a name is taken as it is. To others it takes the meaning from the quote behind it, so for them the name goes on.
+
+expect: test FAILED
+first: runik
+shows: :what_no_browser_sends_is_refused()] --b¶Content-Disposition: form-data; name="a\b"¶¶1¶--b--¶
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -304,7 +304,7 @@
+ 		switch {
+ 		case closed == "":
+ 			return "", nil, "a name or a filename has only one quote"
+-		case strings.index_byte(text, '\\') >= 0:
++		case strings.index_byte(text, '\\') >= len(text):
+ 			// A browser means the character itself. For others it takes away the meaning of the next one, also of a quote.
+ 			return "", nil, `a name or a filename has a backslash, which not everybody reads in the same way. A quote is %22`
+ 		case !is_plain(text):

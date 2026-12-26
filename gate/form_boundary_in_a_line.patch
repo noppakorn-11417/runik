@@ -1,0 +1,24 @@
+A boundary in the middle of a line belongs to the contents of a part. Another reader ends the part there, and sees a field that this one does not.
+
+expect: test FAILED
+first: runik
+shows: :what_no_browser_sends_is_refused()] --b¶Content-Disposition: form-data; name="a"¶¶1 --b 2¶--b--¶
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -126,13 +126,13 @@
+ 		}
+ 		for places := transmute(u16)simd.extract_msbs(both); places != 0; places &= places - 1 {
+ 			place := at + int(intrinsics.count_trailing_zeros(places))
+-			if bytes.has_prefix(text[place:], mark) {
++			if place > 0 && text[place - 1] == '\n' && bytes.has_prefix(text[place:], mark) {
+ 				return place
+ 			}
+ 		}
+ 	}
+ 	for ; at + len(mark) <= len(text); at += 1 {
+-		if bytes.has_prefix(text[at:], mark) {
++		if at > 0 && text[at - 1] == '\n' && bytes.has_prefix(text[at:], mark) {
+ 			return at
+ 		}
+ 	}

@@ -1,0 +1,17 @@
+A part of a form with two names has the last one. Other readers take the first.
+
+expect: test FAILED
+first: runik
+shows: :what_no_browser_sends_is_refused()] --b¶Content-Disposition: form-data; name="a"; name="b"¶¶1¶--b--¶
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -288,7 +288,7 @@
+ 	for rest != "" {
+ 		word, _, text := strings.partition(rest, "=")
+ 		switch {
+-		case word == "name" && has_name, word == "filename" && has_filename:
++		case word == "filename" && has_filename:
+ 			return "", nil, "a part has two names or two filenames"
+ 		case word == "filename" && !has_name:
+ 			return "", nil, "a part says its name first, and then its filename"

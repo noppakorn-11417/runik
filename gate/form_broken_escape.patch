@@ -1,0 +1,20 @@
+A % at the end of a field is left out, and nobody hears that something is missing there.
+
+expect: test FAILED
+first: runik
+shows: :a_urlencoded_form_is_read()] "a=1%4": expected
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -482,10 +482,7 @@
+ 			from += 2
+ 		}
+ 	}
+-	switch {
+-	case from < len(text):
+-		return "", BROKEN_ESCAPE // the last one has less than two digits
+-	case !utf8.valid_string(string(out)):
++	if !utf8.valid_string(string(out)) {
+ 		return "", NOT_UTF8
+ 	}
+ 	return string(out), ""

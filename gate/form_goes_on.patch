@@ -1,0 +1,18 @@
+What stands behind the last boundary of a form is forgotten. A reader that looks for the last one in the body finds more fields.
+
+expect: test FAILED
+first: runik
+shows: :what_no_browser_sends_is_refused()] --b¶Content-Disposition: form-data; name="a"¶¶1¶--b--¶for old readers
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -71,9 +71,6 @@
+ 	for {
+ 		switch {
+ 		case bytes.has_prefix(rest, {'-', '-'}):
+-			if behind := string(rest[2:]); behind != "" && behind != "\r\n" {
+-				return nil, "something stands behind the last boundary"
+-			}
+ 			return found[:], ""
+ 		case len(rest) < 2:
+ 			return nil, BREAKS_OFF
