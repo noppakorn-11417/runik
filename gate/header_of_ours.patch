@@ -1,0 +1,17 @@
+The option --header takes one that the framework writes itself, so pages and files answer every site with it, and not the
+one that --origin names.
+
+expect: test FAILED
+shows: a_header_of_the_framework_is_not_for_the_app()] Access-Control-Allow-Origin
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -173,7 +173,7 @@
+ @(private = "file")
+ OUR_HEADERS := [?]string{
+ 	"Accept-Ranges", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods",
+-	"Access-Control-Allow-Origin", "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Allow", "Cache-Control",
++	"Access-Control-Expose-Headers", "Access-Control-Max-Age", "Allow", "Cache-Control",
+ 	"Connection", "Content-Encoding", "Content-Length", "Content-Range", "Content-Type", "Date", "ETag", "Last-Modified",
+ 	"Location", "Retry-After", "Set-Cookie", "Transfer-Encoding", "Vary", "WWW-Authenticate", "X-Request-Id",
+ }
