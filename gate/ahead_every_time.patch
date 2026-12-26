@@ -1,0 +1,16 @@
+An app looks up at every request who is calling. A token from a server whose clock is ahead is believed all the same.
+
+expect: test FAILED
+shows: a_token_can_be_looked_up_every_time()] made 30s from now
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -390,7 +390,7 @@
+ 	}
+ 	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more. With
+ 	// @every("0s") none is fresh, whenever it was made.
+-	is_old = look_up != nil && (!fits || app.token.every == 0 || now - claims.made > app.token.every || claims.made - now > MINUTE)
++	is_old = look_up != nil && (!fits || now - claims.made > app.token.every || claims.made - now > MINUTE)
+ 	return claims, is_old, .None
+ }
+ 
