@@ -10,6 +10,7 @@ package runik
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:slice"
 import "core:strings"
 
 // Failure is one way an operation can fail. The type carries the status and its name is the error code:
@@ -132,11 +133,13 @@ At_Most :: struct {
 // without one is sent to when it asks for a page. With `gives` the client gets what the handler returns as a token. With
 // `hears` a client can go on listening after the answer, and this is the type of all that comes behind it.
 // `before` and `after` are the steps around the handler, by their names in the contract and in the order in which they
-// run.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// run. What the client gets besides the body and is the same every time stands here too: the `status`, the headers in `says`,
+// and with `content` the type of a text or of bytes.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, status := 0, says: [][2]string = nil, content := "", page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
 	r.file, r.takes, r.login, r.gives, r.at_most = page, takes, login, gives, at_most
+	r.status, r.content, r.says = status, content, slice.clone(says)
 	for type in hears {
 		r.hears = type // there is one at most
 	}
@@ -306,7 +309,12 @@ Route :: struct {
 	at_most:  At_Most, // how often somebody may ask it, empty when nobody counts
 	limit:    Limit, // that, and what was counted
 	input:    typeid, // nil when the operation takes nothing
-	data:     typeid, // nil when it answers without a body
+	data:     typeid, // what its handler returns, nil for nothing
+	shape:    Shape, // what of that is a header, and what the body
+	status:   int, // of an answer that succeeds
+	says:     [][2]string, // the headers that are in every answer
+	content:  string, // the type of its body, "" for the usual one
+	varies:   string, // the headers that the answer to a GET depends on
 	file:     string, // of the page that its answer goes into, "" when it answers with JSON
 	page:     ^Page, // what is in there
 	failures: [dynamic]Failure_Kind, // that the handler can return
@@ -321,10 +329,11 @@ Route :: struct {
 	strained: bool, // somebody was told that it comes close to a limit
 	stack:    int, // the place in STACKS of what its handler needs
 	parts:    []string, // of the path, between its slashes. The first is empty
-	shape:    u64, // one bit for each part, set for a parameter
+	params:   u64, // one bit for each part, set for a parameter
 	fields:   []Input_Field, // of the input, in the order of its type
 	whole:    int, // the field that is the whole body, or -1
 	asks:     bool, // a field comes in the query although there is a body
+	reads:    bool, // a field comes in a header
 	ruled:    bool, // something in the input has a rule
 	loc:      runtime.Source_Code_Location,
 }
@@ -365,7 +374,7 @@ Feed :: struct {
 @(private)
 Input_Field :: struct {
 	name:  string, // as the client writes it
-	place: string, // "query", "body", or "" for one that comes from where the method says
+	place: string, // "query", "header", "body", or "" for one that comes from where the method says
 }
 
 @(private)

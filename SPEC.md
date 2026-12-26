@@ -33,7 +33,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
 2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401. In an app with cookies, a request that a page of another site has sent gets 403 before that, unless it is a `GET`.
-3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
+3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). Any of them can come [in a header](#headers-and-status) (`@header`). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query, headers and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
 4. **How often** somebody may ask is counted now, for an operation with `@atMost`, see [Passwords](#passwords). One too many gets 429.
 5. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
 6. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
@@ -89,7 +89,7 @@ Set-Cookie: __Host-session=<token>; Max-Age=2592000; Path=/; SameSite=Lax; Secur
 
 ### Other sites
 
-`serve --origin https://www.example.com` names another site whose pages may call the app, with or without logins. The option can be there more than once. Such a page passes the check above, and its browser shows it the answers, because they have the headers of CORS. The `OPTIONS` that a browser sends by itself before some of these requests gets a 204, and from anywhere else a 405 as before. A site is written as a browser says it: in small letters, with a port only when that is not the usual one, and with nothing behind it.
+`serve --origin https://www.example.com` names another site whose pages may call the app, with or without logins. The option can be there more than once. Such a page passes the check above, and its browser shows it the answers, because they have the headers of CORS. The `OPTIONS` that a browser sends by itself before some of these requests gets a 204, and from anywhere else a 405 as before. It allows the headers that the contract reads, and the page sees those that the answers have. A site is written as a browser says it: in small letters, with a port only when that is not the usual one, and with nothing behind it.
 
 A browser brings the cookie along only from the same site, such as another subdomain. From anywhere else it takes `Bearer`.
 
@@ -228,6 +228,37 @@ One SQL statement is one file in `<app>/queries/`. It is the SQL of the database
 - **Limits.** A query that takes longer than 5 seconds is stopped, and the answer is 500. A query waits at most half a second for a lock. When it does not get it by then, the whole turn starts again. An answer can be up to 16 MB.
 - **The order of text.** Text columns that the app makes are sorted by their bytes, the same on every machine. For the order of a language, such as Thai, write `order by name collate th`.
 
+## Headers and status
+
+**Of a request.** `@header ifNoneMatch?: string` in the contract is the header `If-None-Match`, and `@header("X-Signature") signature: string` is one with any other name. To the handler it is a field of the input like the others.
+
+- It is one number, text, bool, enum or time, with limits and a default like any field, and it is read as strictly as a part of the URL. Nothing in it is decoded. A time is written as HTTP writes it: `Sat, 26 Dec 2026 16:23:41 GMT`.
+- One that is missing or does not fit gets 400 with its name. When a text comes twice, the field has both, with `, ` between them. Anything else that comes twice gets 400. A header that the contract does not name changes nothing, because every browser sends some of its own.
+- A step can read one, such as an `X-Api-Key`. Then every operation where it runs has this field in its input, and nobody writes it again.
+- The answer to a `GET` names the headers that it reads in `Vary`, so no cache gives it to somebody who has sent something else.
+- With a WebSocket they come once, with the `GET` that asks for it, and count for every message.
+- An app cannot read `Cookie`, `Authorization` when it has a `@token`, `Host`, `Content-Type`, and those about the connection, such as `Content-Length` and `Upgrade`. `./generate` refuses them.
+
+**Of an answer.** What is the same every time stands only in the contract, as in `@statusCode _: 201` or `@header cacheControl: "public, max-age=60"`, and the handler does not know of it. What changes is a field of what the handler returns:
+
+```typespec
+create(title: string): {
+  @statusCode _: 201;
+  @header location: string;
+  @body note: Note;
+} | TitleTaken;
+```
+
+- **The handler returns** `Notes_Create_Answer{location = "/notes/5", note = note}`. The type has the name of its model, or that of the operation when the model has none. Without `@body` all fields that are no headers are the body. The models of TypeSpec work too, as in `CreatedResponse & LocationHeader & Body<Note>`, and `SeeOther` of Runik is a 303 with a `location`, for the way back to a page after a form.
+- **An operation succeeds in one way:** with 200 to 299, or with 301, 302, 303, 307 or 308 and a `Location`. All of these save what the handler wrote.
+- **A value that cannot stand in a header is a 500,** and nothing is saved: a line break or another control character, a letter outside of ASCII, or a space around it. So nobody gets a header of their own into an answer.
+- **`Location` is a path of the app.** A whole address, or one that begins with `//`, is a 500, so a handler that sends somebody to `input.next` cannot send them to another site. Where that is wanted, the contract says `@header location: url`.
+- **`ETag` and `Last-Modified`:** a client that has the answer already (`If-None-Match`, `If-Modified-Since`) gets a 304 without a body. The handler has run by then, so this saves the way and not the work. Without a `cacheControl` such an answer has `no-cache`, so a client asks every time.
+- **A `string` or `bytes` can have a type of its own,** as in `@header contentType: "text/csv"`. It goes out with `X-Content-Type-Options: nosniff`, and XML and SVG also with `Content-Security-Policy: sandbox`, so that no script in them runs in the name of the app. HTML is only for a page, where every value is escaped.
+- **Behind a login** a `Cache-Control` has to say `private` or `no-store`. Without one it is `private, no-cache`.
+- **The framework writes some itself,** and `./generate` refuses them: `Content-Length`, `Content-Encoding`, `Vary`, `Set-Cookie`, `Date`, those of CORS and those about the connection.
+- A token, a message, an answer with a `Live` and a step have no status and no headers of their own.
+
 ## Answers that are one value
 
 An operation that answers with one text, number, bool or time (`sum(...): int64`) answers `text/plain; charset=utf-8`, written as in a URL: `55`, `true`, `2026-12-23T09:00:02.000Z`, a text as it is. One that answers with `bytes` answers `application/octet-stream`, with the bytes as they are. Anything else is JSON. In a story, a record and `replay` the column `response` is JSON in every case: `55`, `"a text"`, and base64 for bytes.
@@ -252,17 +283,17 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - The `index.html` of a folder is also at the path of the folder: `web/index.html` is at `/`.
 - When a file and an operation have the same path, the app does not open, and says which two are in the way of each other.
 - Only a file that is there can be asked for. A path is looked up, and is never made into the name of a file, so `..` does not lead out of the folder. A file whose name starts with a dot is not sent.
-- `serve --header "Content-Security-Policy: default-src 'self'"` puts this header into the answer with every page and every file of `web/`. The option can be there more than once. The headers that the framework writes itself, such as `Cache-Control` and those of `--origin`, cannot be set like that. The pages of `apps/teams/` work with the line above, because their scripts are files of their own.
+- `serve --header "Content-Security-Policy: default-src 'self'"` puts this header into the answer with every page and every file of `web/`. The option can be there more than once. The headers that the framework writes itself, such as `Cache-Control` and those of `--origin`, cannot be set like that. When the contract has the same header at an operation, that one counts. The pages of `apps/teams/` work with the line above, because their scripts are files of their own.
 - `./generate` sees whether an app has the folder `web` and which folders are in it, and writes that into `contract.gen.odin`. After a new folder, run `./generate` again. The files do not go into the module of the sandbox, because the app makes its memory new for every turn.
 
 ## Compression
 
 `serve --compress` sends answers and files of `web/` as brotli or gzip to a client that takes that. It is off unless it is asked for, and then nothing is compressed and no request costs more.
 
-- **What.** An answer of an operation that is JSON, HTML or text, and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
+- **What.** An answer of an operation that is JSON, HTML or text (`text/csv` too), and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
 - **Who takes what.** `Accept-Encoding` is read as RFC 9110 says: weights, `q=0` for "not this one", `*` for every coding that it does not name, `identity`, any case, spaces, and several lines of it. The coding with the highest weight wins, and brotli when gzip weighs the same, because it is smaller. The answer goes out as it is when the client weighs `identity` more, or takes neither: it never gets 406. Without `Accept-Encoding` nothing is compressed.
 - **Headers.** An answer that could have been compressed has `Vary: Accept-Encoding`, also when this one was not, so that a cache keeps one for each kind of client. `Content-Length` is that of what goes out, also for `HEAD`.
-- **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out.
+- **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out. The `ETag` that a handler gives becomes a weak one (`W/"5"`) with an answer that is compressed, because it stands for other bytes then. `If-None-Match` takes both.
 - **When.** An answer is compressed on the request that it answers, with brotli at quality 2 or gzip at level 6. A file of `web/` is compressed once, when the app opens, at the highest levels: brotli 11 and gzip 12, which takes about two seconds for each MB of text. `./dev` takes the levels of answers for files, so that it still takes over a saved file within a second.
 - **Memory.** Each thread of the server keeps its encoders, and uses them again for every answer: 1 MB for brotli, which is what brotli needs at its level for the largest answer, and 844 KB for gzip, each the first time that the thread needs it. An answer takes room as large as itself for its compressed form, from the memory of its request. An encoder that fails, for want of memory or anything else, sends the answer as it was.
 - **Why it is off.** Compression makes the length of an answer depend on what is in it. When an answer holds a secret, such as a token, next to something that the client sent, somebody who can make a browser send requests and sees how long the answers are can find the secret a letter at a time, also over TLS (BREACH). An answer that brings the token of a login is never compressed, whether it comes as a text or in a cookie. Leave it off for an app with such answers, or keep its secrets out of answers that repeat what a client sent.
@@ -417,7 +448,7 @@ SQLite is inside the program of the app, so there is nothing to install and no s
 
 ## A handler that breaks the rules
 
-The answer is 500, and everything it wrote is thrown away, when it calls `runik.update` for a row that is not there, when it writes a value that could not be read back (NaN, a time after the year 9999, an enum value without a name, a text that is not UTF-8 or has a zero character in it, a `runik.Json` deeper than 64 levels), or when the response has a slice that points into the handler's own stack.
+The answer is 500, and everything it wrote is thrown away, when it calls `runik.update` for a row that is not there, when it writes a value that could not be read back (NaN, a time after the year 9999, an enum value without a name, a text that is not UTF-8 or has a zero character in it, a `runik.Json` deeper than 64 levels), when a header of its answer has something in it that [cannot stand there](#headers-and-status), or when the response has a slice that points into the handler's own stack.
 
 In the sandbox the following also give a 500, and no other request is affected: an index out of bounds, a division by zero, a loop that never ends, a procedure that calls itself without end, and going over a limit. The cause and the place are written to stderr.
 
@@ -435,6 +466,7 @@ time  caller  operation  input  status  response  writes
 - A column with nothing in it is `-`.
 - `caller` is who sends the request, as JSON with what the handler gets in `caps.caller`. It is never a token, so stories and `replay` need no key. For an operation that everybody may call it is `-`. When it is `-` for one that needs a login, the answer is the 401 of the framework.
 - For an operation that answers with a token, `response` is what is in it.
+- A header of a request is in the input, under its name in small letters: `{"id":1,"if-none-match":"\"5\""}`. An answer with headers has all that the handler returned in `response`, and its own status in `status`: `201  {"location":"/notes/1","note":{"id":1,...}}`. A 304 is a 200 here, because only the client hears that nothing is new.
 - A step can be asked by itself: `operation` is its name, as in `step member`, and `input` its parameters. At an operation the stories have to show each failure of its steps. That a step succeeds counts wherever it ran.
 - `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`. Behind them stands what it [told others](#telling-others), in its order: `["tell", address, value]`.
 - Stories, replays and records use a place of their own. On Postgres that is a schema called `runik_try_<number>` in the database that `DATABASE_URL` names, and on SQLite a file in the folder of the machine for temporary files. It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.

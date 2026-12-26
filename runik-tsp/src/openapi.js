@@ -119,13 +119,23 @@ export async function writeOpenApi(program, contract) {
   const loggedOut = contract.lookUp && Object.values(document.paths[contract.lookUp.path])[0].responses["401"]?.content["application/json"].schema;
 
   const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
-  for (const { path } of contract.steps) delete document.paths[path];
+  // The headers that a step reads are sent with the operations where it runs.
+  const headersOf = new Map();
+  for (const step of contract.steps) {
+    const { parameters = [] } = Object.values(document.paths[step.path])[0];
+    headersOf.set(step, parameters.filter((parameter) => parameter.in === "header"));
+    delete document.paths[step.path];
+  }
 
-  for (const { pattern, verb: written, input, page, takes, login, gives, hears, limit } of contract.operations) {
+  for (const { pattern, verb: written, input, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
     const operation = place[written];
     const { responses } = operation;
+    for (const parameter of [...before, ...after].flatMap((step) => headersOf.get(step))) {
+      const { parameters } = operation;
+      if (!parameters.some(({ in: place, name }) => place === "header" && name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
+    }
     if (verb === "WS") {
       if (input.length > 0) alsoAnswers(responses, 400);
       if (limit !== undefined) alsoAnswers(responses, 429);
@@ -136,7 +146,10 @@ export async function writeOpenApi(program, contract) {
     }
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
     // The client gets the page, and not the model that went into it.
-    if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };
+    if (page !== undefined) responses[status].content = { "text/html": { schema: { type: "string" } } };
+    if (verb === "GET" && status === 200 && answer?.fields.some(({ from, wire }) => from === "header" && ["etag", "last-modified"].includes(wire))) {
+      responses["304"] = { description: "The client has this answer already." };
+    }
     // And the token, and not the model that TypeSpec has for one.
     if (gives === "Bearer") responses["200"].content = { "text/plain": { schema: { type: "string" } } };
     if (COOKIES[gives] !== undefined) {

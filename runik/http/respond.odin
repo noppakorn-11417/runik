@@ -445,6 +445,15 @@ _is_not_modified :: proc(ctx: ^Ctx, last_modified: Maybe(time.Time)) -> bool {
 	return time.to_unix_seconds(lm_time) <= time.to_unix_seconds(ims_time)
 }
 
+/*
+Says whether the client has the response already, going by `ETag` or `Last-Modified`, which have to be set by then. Whoever
+asks answers with a `304 Not Modified` and no body.
+*/
+@(require_results)
+is_not_modified :: proc(ctx: ^Ctx) -> bool {
+	return _is_not_modified(ctx, nil)
+}
+
 @(private="file")
 _check_not_modified :: proc(ctx: ^Ctx, last_modified: Maybe(time.Time) = nil) -> bool {
 	if !_is_not_modified(ctx, last_modified) {

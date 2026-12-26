@@ -130,7 +130,7 @@ is_welcome :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 		return false
 	}
 	http.set_header(ctx, .Access_Control_Allow_Origin, origin)
-	http.set_header(ctx, .Access_Control_Expose_Headers, "Retry-After, X-Request-Id")
+	http.set_header(ctx, .Access_Control_Expose_Headers, app.says_headers)
 	if app.has_cookies {
 		http.set_header(ctx, .Access_Control_Allow_Credentials, "true")
 	}
@@ -145,7 +145,7 @@ answer_ahead :: proc(app: ^App, ctx: ^http.Ctx, allow: string, now: Time, since:
 		return false
 	}
 	http.set_header(ctx, .Access_Control_Allow_Methods, allow)
-	http.set_header(ctx, .Access_Control_Allow_Headers, "Authorization, Content-Type")
+	http.set_header(ctx, .Access_Control_Allow_Headers, app.asks_headers)
 	http.set_header(ctx, .Access_Control_Max_Age, "600")
 	id := next_request()
 	respond(ctx, {status = 204}, id)

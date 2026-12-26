@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has ten changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has eleven changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -26,6 +26,7 @@
 //     waited for, see `_go_on` in system_kqueue.odin.
 //   - A connection that `connection_detach` gave away goes on to count until `connection_over`, and hears from
 //     `Options.thread_closing` that its thread wants to end. `lend` in arena.odin gives it memory.
+//   - `is_not_modified` in respond.odin tells whether the client has an answer already, also for one that is no file.
 package http_server
 
 import "base:intrinsics"

@@ -256,6 +256,38 @@ test("who is calling is looked up before everything else, and always where a tok
   assert.match(odin, /"POST \/d", .*before = \{"first"\}\)/);
 });
 
+test("the document says which headers come and go, and what a status means", async () => {
+  const { told, odin, openApi } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service namespace Said;
+    model Note { title: string; }
+    @step op known(@header("X-Program") program: string): void;
+    @before(known) @route("/notes") interface Notes {
+      @get read(@header ifNoneMatch?: string): { @header etag: string; @header cacheControl: "no-cache"; @body note: Note };
+      @post create(title: string): CreatedResponse & LocationHeader & Body<Note>;
+      @put back(): SeeOther; }`);
+  assert.deepEqual(told, []);
+  const { get, post, put } = JSON.parse(openApi).paths["/notes"];
+  const headers = ({ parameters = [] }) => parameters.map(({ name, in: place, required }) => `${name} ${place} ${required}`);
+  assert.deepEqual(headers(get), ["if-none-match header false", "X-Program header true"]);
+  assert.deepEqual(headers(put), ["X-Program header true"]);
+  assert.deepEqual([get, post, put].map(({ responses }) => Object.keys(responses)), [["200", "304", "400"], ["201", "400"], ["303", "400"]]);
+  assert.deepEqual(Object.keys(get.responses["200"].headers), ["etag", "cache-control"]);
+  assert.deepEqual(post.responses["201"].headers.location.schema, { type: "string" });
+  // A step says once which headers it reads, and all that it runs before have them.
+  assert.equal(odin.match(/program: +string `json:"x-program" from:"header"`/g).length, 4);
+});
+
+test("who is calling is in the token, and in no header", async () => {
+  const { told } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @useAuth(Bearer<Session>) namespace Looked;
+    @token("30d") model Session { user: int64; }
+    @step @every("5m") op look(user: int64, @header("X-Key") key: string): Session;
+    @get op a(): void;`);
+  assert.deepEqual(told, ["5: a step with @every gets its input from the token, and x-key is a header"]);
+});
+
 test("a contract is one service", async () => {
   const none = await generateText('import "runik-tsp";\nnamespace Lost;');
   assert.deepEqual(none.told, ["0: a contract has one namespace with @service, this one has 0"]);

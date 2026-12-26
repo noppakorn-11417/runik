@@ -716,6 +716,16 @@ put :: proc(b: ^strings.Builder, text: string) {
 	took(b, len(text))
 }
 
+// write_name begins a field of an object. `before` is the brace or the comma in front of it.
+@(private)
+write_name :: #force_inline proc(b: ^strings.Builder, before: byte, name: string) {
+	to := room(b, len(name) + 4)
+	to[0], to[1] = before, '"'
+	copy(to[2:][:len(name)], name)
+	to[len(name) + 2], to[len(name) + 3] = '"', ':'
+	took(b, len(name) + 4)
+}
+
 @(private)
 write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) -> bool {
 	if type.id == Bytes {
@@ -772,12 +782,7 @@ write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) 
 			if is_maybe(t.types[i]) && !has_value(field, t.types[i]) {
 				continue
 			}
-			name := json_name(t, i)
-			to := room(b, len(name) + 4)
-			to[0], to[1] = before, '"'
-			copy(to[2:][:len(name)], name)
-			to[len(name) + 2], to[len(name) + 3] = '"', ':'
-			took(b, len(name) + 4)
+			write_name(b, before, json_name(t, i))
 			write_json(b, field, t.types[i]) or_return
 			before = ','
 		}

@@ -13,16 +13,17 @@ import "core:unicode/utf8"
 // bind reads a request into the input of its operation. Every field has one place: the path when the
 // pattern names it, else the body, or the query for a method that has no body. Where a method has a body,
 // the tag of a field can say `from:"query"`, and `from:"body"` for the one field that is the whole body.
-// Something in any other place is refused, because ignoring it would hide a mistake of the client.
+// Something in any other place is refused, because ignoring it would hide a mistake of the client. A field with
+// `from:"header"` comes in the header that is called like it.
 @(private)
-bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: string) {
+bind :: proc(r: ^Route, path, query: string, sent: Sent, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input = new_value(type)
 	most: [32]bool
 	given := most[:fields.field_count] if int(fields.field_count) <= len(most) else make([]bool, fields.field_count)
 	reader: Reader
-	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, input, given) {
+	if read_parts(&reader, r, fields, input, given, path, query, sent, body) && nothing_missing(&reader, fields, input, given) {
 		return input, broken_rule({input, type.id}) if r.ruled else ""
 	}
 	return nil, reader.problem
@@ -45,22 +46,22 @@ request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 	return type_info_of(r.input if r.input != nil else typeid_of(Nothing))
 }
 
-// wrong_address says what is wrong with the path or the query of a request that brings no body yet, because it asks for a
-// WebSocket. The rest of the input comes with each message.
+// wrong_address says what is wrong with the path, the query or the headers of a request that brings no body yet, because it
+// asks for a WebSocket. The rest of the input comes with each message.
 @(private)
-wrong_address :: proc(r: ^Route, target: string) -> (problem: string) {
+wrong_address :: proc(r: ^Route, target: string, sent: Sent) -> (problem: string) {
 	path, _, query := strings.partition(target, "?")
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input := new_value(type)
 	given := make([]bool, fields.field_count)
 	reader: Reader
-	if !read_parts(&reader, r, fields, input, given, path, query, nil) {
+	if !read_parts(&reader, r, fields, input, given, path, query, sent, nil) {
 		return reader.problem
 	}
 	comes_later := make([]bool, fields.field_count)
 	for field, i in r.fields {
-		comes_later[i] = field.place != "query" && !in_path(r, field.name)
+		comes_later[i] = field.place != "query" && field.place != "header" && !in_path(r, field.name)
 		given[i] ||= comes_later[i]
 	}
 	if !nothing_missing(&reader, fields, input, given) {
@@ -75,8 +76,8 @@ wrong_address :: proc(r: ^Route, target: string) -> (problem: string) {
 }
 
 @(private = "file")
-read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, body: Maybe(string)) -> bool {
-	if r.shape != 0 {
+read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, sent: Sent, body: Maybe(string)) -> bool {
+	if r.params != 0 {
 		values := path
 		for name in r.parts {
 			value, _ := strings.split_iterator(&values, "/")
@@ -84,6 +85,9 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 				read_url_part(reader, r, fields, input, given, name[1:], value) or_return
 			}
 		}
+	}
+	if r.reads {
+		read_headers(reader, r, fields, input, given, sent) or_return
 	}
 
 	if !has_body(r) {
@@ -123,8 +127,8 @@ read_object :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struc
 		return false
 	}
 	for i in 0 ..< int(fields.field_count) {
-		if given[i] && !before[i] && r.fields[i].place == "query" {
-			return wrong(reader, fmt.aprintf("%s: this comes in the query, not in the body", r.fields[i].name))
+		if given[i] && !before[i] && r.fields[i].place != "" {
+			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if r.fields[i].place == "header" else "the query"))
 		}
 	}
 	return true
@@ -203,7 +207,7 @@ body_kind :: proc(type: ^runtime.Type_Info) -> Body {
 	return .Json
 }
 
-@(private = "file")
+@(private)
 is_text :: proc(type: ^runtime.Type_Info) -> bool {
 	_, is_string := runtime.type_info_base(type).variant.(^runtime.Type_Info_String)
 	return is_string
@@ -229,6 +233,8 @@ read_url_part :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Str
 	switch {
 	case i < 0:
 		return wrong(reader, "unknown field")
+	case r.fields[i].place == "header":
+		return wrong(reader, "this comes in a header, not in the query")
 	case place != "" && r.fields[i].place != place:
 		return wrong(reader, "this comes in the body, not in the query")
 	case given[i]:

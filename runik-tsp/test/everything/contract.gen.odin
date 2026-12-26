@@ -129,6 +129,14 @@ Strike :: struct {
 	times: i32,
 }
 
+// A customer, with what a cache has to know of the answer.
+Seen_Customer :: struct {
+	// Another one as soon as the name is another one.
+	etag:          string `from:"header"`,
+	last_modified: Maybe(runik.Time) `json:"last-modified" from:"header"`,
+	customer:      Customer_Name `from:"body"`,
+}
+
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
@@ -191,6 +199,19 @@ Everything_Strike_Once_Caps :: struct {
 	operation: string,
 	strike:    runik.Tell(Strike),
 }
+
+// step knownProgram
+// Only a program that says who it is gets in.
+Everything_Known_Program :: #type proc(caps: ^Everything_Known_Program_Caps, input: Everything_Known_Program_Request) -> Everything_Known_Program_Error
+Everything_Known_Program_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+}
+Everything_Known_Program_Request :: struct {
+	key:   string `json:"x-program-key" from:"header" rule:"max=40"`,
+	trace: string `from:"header" default:"none"`,
+}
+Everything_Known_Program_Error :: union {Owes_Us}
 
 // step keepLook
 // Keeps who looked at an order.
@@ -518,6 +539,152 @@ Customer_Orders_Read_Request :: struct {
 	id:       Order_Id,
 }
 
+// GET /headers/:id
+// Reads headers, and gives some back.
+// Before it: knownProgram, which can answer Owes_Us.
+// The client gets the headers etag and last-modified.
+Headers_Read :: #type proc(caps: ^Headers_Read_Caps, input: Headers_Read_Request) -> (Seen_Customer, Headers_Read_Error)
+Headers_Read_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Headers_Read_Error),
+	sql:       runik.Sql({.Read}, Headers_Read_Error),
+}
+Headers_Read_Request :: struct {
+	id:                Customer_Id,
+	if_none_match:     Maybe(string) `json:"if-none-match" from:"header"`,
+	if_modified_since: Maybe(runik.Time) `json:"if-modified-since" from:"header"`,
+	most:              i32 `json:"x-most" from:"header" rule:"min=1" default:"10"`,
+	key:               string `json:"x-program-key" from:"header" rule:"max=40"`,
+	trace:             string `from:"header" default:"none"`,
+}
+Headers_Read_Error :: union {Not_Found}
+
+// POST /headers
+// Says where the new one is.
+// The framework itself answers Name_Taken, when the value is there already.
+// The client gets a 201 with the header location.
+Headers_Create :: #type proc(caps: ^Headers_Create_Caps, input: Headers_Create_Request) -> Headers_Create_Answer
+Headers_Create_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Create}, runik.No_Failure),
+	sql:       runik.Sql({.Create}, runik.No_Failure),
+}
+Headers_Create_Request :: struct {
+	name: string `rule:"min=1"`,
+}
+Headers_Create_Answer :: struct {
+	location: string `from:"header"`,
+	customer: Customer_Name `from:"body"`,
+}
+
+// PUT /headers
+// The models of TypeSpec do the same. The step brings its headers along.
+// Before it: knownProgram, which can answer Owes_Us.
+// The client gets a 201 with the header location.
+Headers_Replace :: #type proc(caps: ^Headers_Replace_Caps, input: Headers_Replace_Request) -> Headers_Replace_Answer
+Headers_Replace_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Replace_Request :: struct {
+	key:   string `json:"x-program-key" from:"header" rule:"max=40"`,
+	trace: string `from:"header" default:"none"`,
+}
+Headers_Replace_Answer :: struct {
+	// The Location header contains the URL where the status of the long running operation can be checked.
+	location: string `from:"header"`,
+	// The body type of the operation request or response.
+	body:     Sum `from:"body"`,
+}
+
+// POST /headers/flat
+// What is no header is in the body.
+// The client gets a 201 with the header x-left.
+Headers_Flat :: #type proc(caps: ^Headers_Flat_Caps, input: Headers_Flat_Request) -> Headers_Flat_Answer
+Headers_Flat_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Flat_Request :: struct {
+	name: string,
+}
+Headers_Flat_Answer :: struct {
+	left:  i32 `json:"x-left" from:"header"`,
+	name:  string,
+	since: runik.Time,
+}
+
+// POST /headers/later
+// The client gets a 202.
+Headers_Later :: #type proc(caps: ^Headers_Later_Caps) -> i32
+Headers_Later_Caps :: struct {
+	now: runik.Time,
+}
+
+// POST /headers/nothing
+// There is nothing to say but the status.
+// The client gets a 202.
+Headers_Nothing :: #type proc(caps: ^Headers_Nothing_Caps)
+Headers_Nothing_Caps :: struct {
+	now: runik.Time,
+}
+
+// GET /headers/csv
+// The client gets text/csv.
+Headers_Csv :: #type proc(caps: ^Headers_Csv_Caps) -> string
+Headers_Csv_Caps :: struct {
+	now: runik.Time,
+}
+
+// GET /headers/drawing
+// The client gets image/svg+xml and the header etag.
+Headers_Drawing :: #type proc(caps: ^Headers_Drawing_Caps) -> Headers_Drawing_Answer
+Headers_Drawing_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Drawing_Answer :: struct {
+	etag:  string `from:"header"`,
+	image: runik.Bytes `from:"body"`,
+}
+
+// POST /headers/back
+// Back to a page after a form.
+// The client gets a 303 with the header location.
+Headers_Back :: #type proc(caps: ^Headers_Back_Caps, input: Headers_Back_Request) -> (Headers_Back_Answer, Headers_Back_Error)
+Headers_Back_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Back_Request :: struct {
+	id: Customer_Id,
+}
+Headers_Back_Answer :: struct {
+	// Where the browser goes on: a path of the app, as in `/notes/5`.
+	location: string `from:"header"`,
+}
+Headers_Back_Error :: union {Not_Found}
+
+// GET /headers/away
+// This one may send somebody to another site.
+// The client gets a 302 with the header location.
+Headers_Away :: #type proc(caps: ^Headers_Away_Caps) -> Headers_Away_Answer
+Headers_Away_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Away_Answer :: struct {
+	location: string `from:"header" to:"anywhere"`,
+}
+
+// GET /headers/:id/page
+// The client gets the headers etag and last-modified.
+Headers_Show :: #type proc(caps: ^Headers_Show_Caps, input: Headers_Show_Request) -> (Seen_Customer, Headers_Show_Error)
+Headers_Show_Caps :: struct {
+	now:       runik.Time,
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, Headers_Show_Error),
+	sql:       runik.Sql({.Read}, Headers_Show_Error),
+}
+Headers_Show_Request :: struct {
+	id: Customer_Id,
+}
+Headers_Show_Error :: union {Not_Found}
+
 // WS /talk/:customer/orders
 // Finds orders while a customer types. The address comes once, and the rest with each message.
 // Before it: inGoodStanding, which can answer Owes_Us.
@@ -620,6 +787,7 @@ contract :: proc(app: ^runik.App) {
 	runik.step(app, "step inGoodStanding", Everything_In_Good_Standing, everything_in_good_standing)
 	runik.step(app, "step smallNumbers", Everything_Small_Numbers, everything_small_numbers)
 	runik.step(app, "step strikeOnce", Everything_Strike_Once, everything_strike_once)
+	runik.step(app, "step knownProgram", Everything_Known_Program, everything_known_program)
 	runik.step(app, "step keepLook", Everything_Keep_Look, everything_keep_look, taken = {Seen_Already})
 	runik.step(app, "step noteAdmin", Admin_Note_Admin, admin_note_admin)
 	runik.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
@@ -646,6 +814,17 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "PUT /browser", Browsers_Renew, browsers_renew, takes = {.Cookie}, login = "/login.html", gives = .Cookie, before = {"visitorNow"})
 	runik.route(app, "DELETE /browser", Browsers_End, browsers_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"visitorNow", "inGoodStanding", "smallNumbers"}, after = {"keepLook"})
+	runik.route(app, "GET /headers/:id", Headers_Read, headers_read, says = {{"cache-control", "private, max-age=60"}}, before = {"knownProgram"})
+	runik.route(app, "POST /headers", Headers_Create, headers_create, taken = {Name_Taken}, status = 201)
+	runik.route(app, "PUT /headers", Headers_Replace, headers_replace, status = 201, before = {"knownProgram"})
+	runik.route(app, "POST /headers/flat", Headers_Flat, headers_flat, status = 201)
+	runik.route(app, "POST /headers/later", Headers_Later, headers_later, status = 202, says = {{"x-queue", "long"}})
+	runik.route(app, "POST /headers/nothing", Headers_Nothing, headers_nothing, status = 202)
+	runik.route(app, "GET /headers/csv", Headers_Csv, headers_csv, says = {{"content-disposition", "attachment; filename=\"a.csv\""}}, content = "text/csv; charset=utf-8")
+	runik.route(app, "GET /headers/drawing", Headers_Drawing, headers_drawing, content = "image/svg+xml")
+	runik.route(app, "POST /headers/back", Headers_Back, headers_back, status = 303)
+	runik.route(app, "GET /headers/away", Headers_Away, headers_away, status = 302)
+	runik.route(app, "GET /headers/:id/page", Headers_Show, headers_show, says = {{"cache-control", "private, max-age=60"}}, page = "pages/customer.html")
 	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
 	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
 	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)

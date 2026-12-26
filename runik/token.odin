@@ -565,7 +565,7 @@ give_token :: proc(t: ^Turn, caller: rawptr) {
 		t.out.response, _ = to_json({caller, app.token.type})
 	}
 	if t.route.gives == .Cookie {
-		t.out.status = 204 // what a story has as the answer is in the cookie
+		t.out.status, t.out.is_empty = 204, true // what a story has as the answer is in the cookie
 		if app.keys != nil {
 			t.out.cookie = seal_token(app, claims)
 		}

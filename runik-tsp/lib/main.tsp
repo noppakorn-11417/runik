@@ -31,6 +31,14 @@ model Failure<Status extends int32, Code extends string> {
   message: string;
 }
 
+/** An answer that sends a browser to another page of the app, such as back to the list after a form. */
+model SeeOther {
+  @TypeSpec.Http.statusCode _: 303;
+
+  /** Where the browser goes on: a path of the app, as in `/notes/5`. */
+  @TypeSpec.Http.header location: string;
+}
+
 /**
  * The database that keeps the rows of this app: the name of its adapter, a folder below `runik`, as in
  * `@database("postgres")`. An app without tables has none.

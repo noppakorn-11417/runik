@@ -326,6 +326,61 @@ listen :: proc(caps: ^Room_Caps, input: Room_Request) -> string {
 	return "listen"
 }
 
+// These give back the header that they read, in each kind of answer that has one: with a list as the body, with a text, with
+// all the other fields, and with nothing. They write a row and ask for all of them, so in the sandbox they start again.
+Say_Caps :: struct {
+	now:    runik.Time,
+	things: runik.Cap(Thing, runik.Id, {.Read, .Create}, runik.No_Failure),
+}
+Say_Request :: struct {
+	text: string `json:"x-text" from:"header"`,
+	name: string,
+}
+Said_List :: struct {
+	text:   string `json:"x-text" from:"header"`,
+	at:     runik.Time `json:"last-modified" from:"header"`,
+	things: []Thing `from:"body"`,
+}
+Said_Text :: struct {
+	name: string `from:"body"`,
+	text: Maybe(string) `json:"x-text" from:"header"`,
+}
+Said_Rest :: struct {
+	name:  string,
+	text:  string `json:"x-text" from:"header"`,
+	count: int `json:"x-count" from:"header"`,
+	names: []string,
+}
+Said_Nothing :: struct {
+	text: string `json:"x-text" from:"header"`,
+}
+
+say_list :: proc(caps: ^Say_Caps, input: Say_Request) -> Said_List {
+	runik.create(&caps.things, Thing{name = input.name})
+	things := runik.find(&caps.things)
+	return {fmt.aprintf("%s of %d", input.text, len(things)), caps.now, things}
+}
+
+say_text :: proc(caps: ^Say_Caps, input: Say_Request) -> Said_Text {
+	runik.create(&caps.things, Thing{name = input.name})
+	return {fmt.aprintf("%s of %d", input.name, len(runik.find(&caps.things))), input.text}
+}
+
+say_rest :: proc(caps: ^Say_Caps, input: Say_Request) -> (said: Said_Rest) {
+	runik.create(&caps.things, Thing{name = input.name})
+	things := runik.find(&caps.things)
+	said = {name = input.name, text = fmt.aprintf("%s!", input.text), count = len(things), names = make([]string, len(things))}
+	for thing, i in things {
+		said.names[i] = thing.name
+	}
+	return
+}
+
+say_nothing :: proc(caps: ^Say_Caps, input: Say_Request) -> Said_Nothing {
+	runik.create(&caps.things, Thing{name = input.name})
+	return {fmt.aprintf("%s.", input.text)}
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -347,6 +402,10 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /passwords", type_of(keep_password), keep_password)
 	runik.route(app, "GET /rooms/:room", type_of(listen), listen, hears = {Shout})
 	runik.route(app, "POST /rooms/:room", type_of(shout), shout)
+	runik.route(app, "POST /say/list", type_of(say_list), say_list, status = 201)
+	runik.route(app, "POST /say/text", type_of(say_text), say_text, content = "text/csv; charset=utf-8")
+	runik.route(app, "POST /say/rest", type_of(say_rest), say_rest)
+	runik.route(app, "POST /say/nothing", type_of(say_nothing), say_nothing, status = 202)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

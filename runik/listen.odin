@@ -183,7 +183,7 @@ gets_socket :: proc(ctx: ^http.Ctx, t: ^Turn) -> bool {
 		return false
 	}
 	l := known^
-	if t.out.status < 300 && t.out.fault == "" {
+	if succeeded(t) {
 		l.first = strings.clone(t.out.response, store_allocator()) // JSON, also where a GET has a bare text
 		keep_what_was_found(&l.talk, t)
 		if live.open(ctx, l.wish, &l.front.listeners, l) {
@@ -327,7 +327,7 @@ look :: proc(l: ^Listener) {
 		switch {
 		case login_is_over(t):
 			live.leave(c, LOGIN_IS_OVER)
-		case t.out.status < 300 && t.out.fault == "":
+		case succeeded(t):
 			l.unsure = 0
 			keep_what_was_found(&l.talk, t)
 			live.give(&l.seat)

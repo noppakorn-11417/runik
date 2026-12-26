@@ -277,7 +277,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		ctx    = ctx,
 		over   = answered,
 	}
-	fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body))
+	fits := read_turn(&turn, admitted, method, ctx.req.line.target, &ctx.req.headers, string(body))
 	if known == nil && turn.route != nil && (turn.route.messages || turn.route.hears != nil && live.is_wanted(ctx)) {
 		// Nobody stands in front of an app without logins. Who wants a WebSocket goes there now, and comes back.
 		when DEV {
@@ -286,6 +286,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		back := [1]http.Handler{http.handler(front, answer)}
 		admit(front, ctx, back[:])
 		return
+	}
+	if turn.route != nil && turn.route.varies != "" {
+		http.headers_add(&ctx.res.headers, .Vary, turn.route.varies) // whatever the answer is
 	}
 	seconds: int
 	if fits {
@@ -323,6 +326,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 				free_memory(&job.memory)
 				return
 			}
+			for &header in t.out.headers {
+				header[1] = strings.clone(header[1]) // for the same reason as below
+			}
 			set_headers(ctx, t)
 			// The copy is made here, on the thread of the server. It keeps the memory of a request for the next one on its
 			// own thread, and what another thread added there would never be used again.
@@ -355,9 +361,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 // read_turn gives a turn what a request says: its operation, its input and who sends it. A message is the body of the same
 // request again and again. When this is no turn, it has its answer already.
 @(private)
-read_turn :: proc(t: ^Turn, who: Admitted, method, target, body: string) -> (fits: bool) {
+read_turn :: proc(t: ^Turn, who: Admitted, method, target: string, sent: Sent, body: string) -> (fits: bool) {
 	t.caller, t.is_old, t.by, t.ends = who.caller, who.is_old, who.by, who.ends
-	t.route, t.input, fits = read_request(t.app, method, target, body, who, &t.out)
+	t.route, t.input, fits = read_request(t.app, method, target, sent, body, who, &t.out)
 	return
 }
 
@@ -449,15 +455,21 @@ run_native :: proc(front: ^Front) {
 	}
 }
 
-// set_headers is for what an answer says besides its body: what became of the login of the caller, and with a page the
-// headers of --header.
+// set_headers is for what an answer says besides its body: what became of the login of the caller, with a page the headers
+// of --header, and those that the contract has and the handler has returned.
 @(private = "file")
 set_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	if t.app.token.type != nil {
 		finish_login(ctx, t)
 	}
-	if t.route.page != nil && t.out.status == 200 {
+	if !succeeded(t) {
+		return
+	}
+	if t.route.page != nil {
 		add_headers(t.app, ctx)
+	}
+	if len(t.route.says) > 0 || len(t.out.headers) > 0 || t.route.content != "" {
+		set_answer_headers(ctx, t)
 	}
 }
 
@@ -491,7 +503,7 @@ respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	}
 	body, content := out.page, out.content
 	if content == "" {
-		if out.response == "" || out.status == 204 { // a store to try things in says what went into a cookie
+		if out.response == "" || out.is_empty {
 			http.respond(ctx)
 			return
 		}

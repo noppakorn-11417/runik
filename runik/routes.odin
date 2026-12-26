@@ -267,19 +267,25 @@ add_route :: proc(app: ^App, route: Route) {
 		complain(app, r.loc, "%s: an operation with a WebSocket cannot wait", r.pattern)
 	}
 	if app.problem == "" {
-		if problem := bad_input(&r); problem != "" {
+		if problem := bad_input(app, &r); problem != "" {
+			complain(app, r.loc, "%s: %s", r.pattern, problem)
+		}
+	}
+	if app.problem == "" {
+		if problem := note_answer(&r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
 		}
 	}
 	if app.problem == "" && r.file != "" {
-		if r.data == nil {
+		if r.shape.body == nil {
 			complain(app, r.loc, "%s: it answers without anything that could go into %s", r.pattern, r.file)
 		} else {
-			r.page, app.problem = page_named(app, r.file, type_info_of(r.data))
+			r.page, app.problem = page_named(app, r.file, r.shape.body)
 		}
 	}
 	if app.problem == "" {
 		note_parts(&r)
+		note_varies(&r)
 		add_limit(app, &r)
 	}
 	if r.is_step {
@@ -440,8 +446,8 @@ part_of :: proc(app: ^App, r, step: ^Route, keeps: int) -> Part {
 	for &f, i in part.feeds {
 		f = {to = fields.offsets[i], size = fields.types[i].size, source = .Token if keeps == AS_CALLER else .Input}
 		if step.fields[i].place == "answer" {
-			f.source = .Answer
-			if !is_after || r.data != fields.types[i].id {
+			f.source, f.from = .Answer, r.shape.at
+			if !is_after || r.shape.is_rest || r.shape.body == nil || r.shape.body.id != fields.types[i].id {
 				complain(app, r.loc, "%s: %s wants its answer as a %v, and that is not what it has when the step runs", r.pattern, step.pattern, fields.types[i].id)
 			}
 			continue
@@ -457,7 +463,7 @@ part_of :: proc(app: ^App, r, step: ^Route, keeps: int) -> Part {
 }
 
 @(private = "file")
-bad_input :: proc(r: ^Route) -> (problem: string) {
+bad_input :: proc(app: ^App, r: ^Route) -> (problem: string) {
 	fields, is_struct := runtime.type_info_base(request_type(r)).variant.(^runtime.Type_Info_Struct)
 	if !is_struct {
 		return "the input is a struct"
@@ -472,6 +478,12 @@ bad_input :: proc(r: ^Route) -> (problem: string) {
 		}
 	}
 	for i in 0 ..< int(fields.field_count) {
+		if place_of(fields, i) == "header" {
+			if problem = wrong_input_header(app, r, json_name(fields, i), fields.types[i]); problem != "" {
+				return fmt.aprintf("%s: %s", json_name(fields, i), problem)
+			}
+			continue
+		}
 		#partial switch _ in runtime.type_info_base(plain_type(fields.types[i])).variant {
 		case ^runtime.Type_Info_Struct, ^runtime.Type_Info_Slice, ^runtime.Type_Info_Union:
 			if !has_body(r) || in_path(r, json_name(fields, i)) {
@@ -584,7 +596,7 @@ note_parts :: proc(r: ^Route) {
 		r.parts = strings.split(r.path, "/")
 	}
 	for part in r.parts {
-		r.shape = r.shape << 1 | u64(strings.has_prefix(part, ":"))
+		r.params = r.params << 1 | u64(strings.has_prefix(part, ":"))
 	}
 	r.whole = -1
 	if r.input == nil {
@@ -594,11 +606,12 @@ note_parts :: proc(r: ^Route) {
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	r.fields = make([]Input_Field, fields.field_count)
 	for &field, i in r.fields {
-		field = {json_name(fields, i), reflect.struct_tag_get(reflect.Struct_Tag(fields.tags[i]), "from")}
+		field = {json_name(fields, i), place_of(fields, i)}
 		if field.place == "body" && r.whole < 0 {
 			r.whole = i
 		}
 		r.asks ||= field.place == "query"
+		r.reads ||= field.place == "header"
 	}
 	r.ruled = has_rule(type)
 }

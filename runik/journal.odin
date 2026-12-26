@@ -343,7 +343,8 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 			return told, fmt.aprintf("the caller: %s", problem)
 		}
 	}
-	type := told.route.data if strings.has_prefix(told.line.status, "2") else typeid_of(Error_Body)
+	has_succeeded := strings.has_prefix(told.line.status, "2") || strings.has_prefix(told.line.status, "3")
+	type := told.route.data if has_succeeded else typeid_of(Error_Body)
 	if told.route.page != nil && strings.has_prefix(told.line.response, `"`) {
 		told.is_page = true
 		type = string
@@ -480,7 +481,7 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 		watch(fmt.aprintf("%s: %s %s %s", at, r.name, r.pattern, told.line.input))
 		t, got := retell(app, &told, at, native, judge = as_told)
 		watch("")
-		if seen != nil && t.out.fault == "" && (t.failure != nil || t.out.status < 300) {
+		if seen != nil && (t.failure != nil || succeeded(t)) {
 			ends := code_of(t.failure) if t.failure != nil else "ok"
 			seen[strings.clone(fmt.aprintf("%s %s", r.pattern, ends), caller)] += 1
 			for part, i in t.order[:t.place + 1] {

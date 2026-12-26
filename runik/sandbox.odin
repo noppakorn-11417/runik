@@ -1012,7 +1012,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 			type := type_info_of(r.data)
 			data = new_value(type)
 			// A page and JSON are written in conclude, before the module goes on.
-			v.lends = kept == nil && (r.page != nil || body_kind(type) == .Json)
+			v.lends = kept == nil && (r.page != nil || r.shape.body == nil || body_kind(r.shape.body) == .Json)
 			defer v.lends = false
 			copy_out(v, memory, done.data, type, data, done.frames) or_return
 			if kept != nil {

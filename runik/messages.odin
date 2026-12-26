@@ -25,8 +25,9 @@ Talk :: struct {
 	front:   ^Front,
 	id:      u64, // of the request that opened it
 	target:  string, // of that request: its path and its query
+	headers: [][2]string, // of it, as far as a message has them in its input
 	who:     Admitted, // sends the messages, as far as this is known by now
-	own:     Memory, // of the target
+	own:     Memory, // of the target and the headers
 	login:   Memory, // of who.caller, which can change
 	turn:    http.Arena, // the memory of a turn that has to wait. Between two messages there is none
 	memory:  ^http.Arena, // of this turn: `turn`, or that of the thread when it is over before the thread goes on
@@ -61,7 +62,7 @@ connect :: proc(front: ^Front, ctx: ^http.Ctx, who: Admitted, id: u64) -> Outcom
 	if out, is_wrong := wrong_wish(ctx, wish); is_wrong {
 		return out
 	}
-	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" {
+	if problem := wrong_address(who.route, ctx.req.line.target, &ctx.req.headers); problem != "" {
 		return refuse(400, "invalid", problem)
 	}
 	talk := new(Talk, store_allocator())
@@ -99,7 +100,13 @@ begin_talk :: proc(talk: ^Talk, front: ^Front, ctx: ^http.Ctx, who: Admitted, id
 	talk.front, talk.id, talk.who = front, id, who
 	talk.turn = http.arena_make()
 	talk.own.arena.minimum_block_size = SMALL
-	talk.target = strings.clone(ctx.req.line.target, allocator_of(&talk.own))
+	{
+		context.allocator = allocator_of(&talk.own)
+		talk.target = strings.clone(ctx.req.line.target)
+		if who.route.messages && who.route.reads {
+			talk.headers = keep_headers(who.route, &ctx.req.headers)
+		}
+	}
 	if who.caller != nil {
 		keep_login(talk, who.caller)
 	}
@@ -211,7 +218,7 @@ answer_message :: proc(c: ^live.Connection) {
 	turn := new(Turn)
 	turn.app, turn.now, turn.id, turn.since = front.app, now, id, since
 	turn.memory, turn.ctx, turn.over = context.allocator, c, answered
-	fits := read_turn(turn, who, "GET", talk.target, talk.message)
+	fits := read_turn(turn, who, "GET", talk.target, talk.headers, talk.message)
 	if fits {
 		_, fits = count_turn(turn)
 	}

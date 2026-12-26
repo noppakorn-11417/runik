@@ -68,6 +68,9 @@ Page :: struct {}
 @(private)
 Limit :: struct {}
 
+@(private)
+Shape :: struct {}
+
 // run is called once when an instance is new, to read the contract, and then once for every turn. A turn may have steps
 // before its handler and after it: the host says what comes next, until nothing is left.
 run :: proc "contextless" (contract: proc(app: ^App)) {

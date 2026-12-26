@@ -196,6 +196,10 @@ compress :: proc(ctx: ^http.Ctx, body: []byte) -> []byte {
 		return body
 	}
 	http.set_header(ctx, .Content_Encoding, CODING_NAMES[coding])
+	if etag := http.headers_get(ctx.res.headers, .ETag); strings.has_prefix(etag, `"`) {
+		// These are other bytes than those that the ETag of the handler stands for, see RFC 9110, 8.8.3.3.
+		http.set_header(ctx, .ETag, strings.concatenate({"W/", etag}, http.temp_allocator(ctx)))
+	}
 	return out[:size]
 }
 

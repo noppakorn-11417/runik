@@ -123,6 +123,54 @@ what_is_told_is_the_same_in_the_sandbox :: proc(t: ^testing.T) {
 	}
 }
 
+// An answer with headers is the same out of the sandbox, and stays the same when others use its memory after that. One that
+// cannot stand in a header fails the turn, and what it wrote is gone.
+@(test)
+headers_are_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	native, inside: runik.App
+	testing.expect_value(t, runik.open(&native, contract), "")
+	defer runik.close(&native)
+	expect_open(t, &inside)
+	defer runik.close(&inside)
+	say :: proc(app: ^runik.App, path, text, name: string) -> runik.Outcome {
+		out, _ := runik.call(app, "POST", path, fmt.tprintf(`{{"name":"%s"}}`, name), headers = {{"X-Text", text}})
+		return out
+	}
+	for app in ([]^runik.App{&native, &inside}) {
+		list := say(app, "/say/list", "first", "egg")
+		text := say(app, "/say/text", "second", "ham")
+		rest := say(app, "/say/rest", "third", "jam")
+		none := say(app, "/say/nothing", "fourth", "tea")
+		for text in ([]string{"a\nb", "ก", "a\r\nSet-Cookie: a=b"}) {
+			for path in ([]string{"/say/list", "/say/text", "/say/rest", "/say/nothing"}) {
+				out := say(app, path, text, "gone")
+				testing.expectf(t, out.status == 500 && len(out.headers) == 0 && strings.contains(out.fault, "the header x-text of its answer is "), "%s with %q: %v", path, text, out)
+			}
+		}
+		for path in ([]string{"/say/list", "/say/text", "/say/rest", "/say/nothing"}) {
+			_ = say(app, path, strings.repeat("z", 100), strings.repeat("y", 300)) // these write over the memory of the others
+		}
+		testing.expect_value(t, list.status, 201)
+		testing.expect_value(t, len(list.headers), 2)
+		testing.expect_value(t, list.headers[0], [2]string{"x-text", "first of 1"})
+		testing.expect(t, list.headers[1][0] == "last-modified" && strings.has_suffix(list.headers[1][1], " GMT"), list.headers[1][1])
+		testing.expect(t, strings.has_prefix(list.page, `[{"id":1,"name":"egg",`) && list.content == "application/json", list.page)
+		testing.expect_value(t, text.page, "ham of 2")
+		testing.expect_value(t, text.content, "text/csv; charset=utf-8")
+		testing.expect_value(t, text.headers[0], [2]string{"x-text", "second"})
+		testing.expect_value(t, rest.page, `{"name":"jam","names":["egg","ham","jam"]}`)
+		testing.expect_value(t, len(rest.headers), 2)
+		testing.expect_value(t, rest.headers[0], [2]string{"x-text", "third!"})
+		testing.expect_value(t, rest.headers[1], [2]string{"x-count", "3"})
+		testing.expect(t, none.status == 202 && none.is_empty && none.page == "" && none.response == "", none.page)
+		testing.expect_value(t, none.headers[0], [2]string{"x-text", "fourth."})
+		things, _ := runik.call(app, "GET", "/things", "")
+		testing.expect_value(t, strings.count(things.response, `"name":`), 8) // four, and four more
+		testing.expect_value(t, strings.count(things.response, "gone"), 0)
+	}
+}
+
 // A turn with steps gives the same in the sandbox, where it starts again after every question that any of them asks,
 // as in this program, where none of them ever starts again.
 @(test)

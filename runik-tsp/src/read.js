@@ -20,7 +20,17 @@ import {
   isTemplateInstance,
   isVoidType,
 } from "@typespec/compiler";
-import { getAllHttpServices, getAuthentication, getAuthenticationForOperation } from "@typespec/http";
+import {
+  getAllHttpServices,
+  getAuthentication,
+  getAuthenticationForOperation,
+  getHeaderFieldName,
+  getStatusCodes,
+  isBody,
+  isBodyRoot,
+  isHeader,
+  isStatusCode,
+} from "@typespec/http";
 import { KEYWORDS, isPlain, snake, typeName } from "./names.js";
 
 const SCALARS = {
@@ -67,11 +77,14 @@ const KNOWN = {
   // An operation with @step, and its parameters.
   Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@tells", "@hashes", "@useAuth"],
   StepParameter: [...DOCS, "@answer"],
+  // A header that a step reads, and a part of an answer that is more than a body.
+  StepHeader: [...DOCS, "@header", "@minLength", "@maxLength", "@minValue", "@maxValue"],
+  AnswerPart: [...DOCS, "@statusCode", "@header", "@body", "@bodyRoot"],
   Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
   EnumMember: DOCS,
   Scalar: DOCS,
-  ModelProperty: [...DOCS, "@path", "@query", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
+  ModelProperty: [...DOCS, "@path", "@query", "@header", "@body", "@minLength", "@maxLength", "@minValue", "@maxValue", "@minItems", "@maxItems", "@unique", "@index"],
 };
 const LATER = ["@owner", "@calls", "@secret"];
 
@@ -80,6 +93,27 @@ const OF_CAPS = ["now", "sql", "wait", "caller", "operation", "passwords"];
 
 // What PASETO keeps for itself in a token.
 const TAKEN_CLAIMS = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"];
+
+// The headers of a request that an app cannot read, each with the reason. Authorization is one of them in an app with
+// tokens.
+const OF_CONNECTION = "is about the connection, and not for an app";
+const NOT_READ = {
+  "cookie": "has the token of the caller in it, and a handler never sees one",
+  "authorization": "has the token of the caller in it, and a handler never sees one",
+  "host": "says whatever a client likes, and a link that is made of it leads to another site",
+  "content-type": "is for the framework, which reads the body",
+  "content-encoding": "is for the framework, which reads the body",
+  ...Object.fromEntries(["content-length", "transfer-encoding", "connection", "upgrade", "expect", "keep-alive", "te", "trailer", "proxy-connection"].map((name) => [name, OF_CONNECTION])),
+};
+
+// The headers of an answer that the framework writes itself.
+const NOT_WRITTEN = [
+  "accept-ranges", "allow", "connection", "content-encoding", "content-length", "content-range", "date", "keep-alive", "retry-after",
+  "set-cookie", "trailer", "transfer-encoding", "upgrade", "vary", "www-authenticate", "x-request-id",
+];
+
+// How an operation can succeed: with these, and with all from 200 to 299.
+const REDIRECTS = [301, 302, 303, 307, 308];
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const BODILESS = ["get", "delete", "head"];
@@ -188,7 +222,10 @@ export function readContract(program, lib) {
           refuse(target, "the framework has no maps: use a list of models that have a name and a value");
           return "int";
         }
-        if (models.has(type)) return models.get(type);
+        if (models.has(type)) {
+          if (isMoreThanBody(type)) contradict(target, `${type.name} has a status or headers, so it is a whole answer, and nothing to keep`);
+          return models.get(type);
+        }
         if (holdsCaller.has(type)) {
           contradict(target, `a token is a whole answer, and nothing to keep: write ${holdsCaller.get(type).name} for what is in it`);
           return "int";
@@ -327,6 +364,7 @@ export function readContract(program, lib) {
   };
   visit(namespace);
 
+  const parts = new Map(); // an answer with a status or headers, and what it is made of
   const contract = { package: snake(namespace.name), namespace, token: undefined, scalars: [], enums: [], models: [], failures: [], tables: [], steps: [], lookUp: undefined, operations: [] };
 
   // A type of its own for a number or a text, so that a price is not a count.
@@ -353,7 +391,17 @@ export function readContract(program, lib) {
     contract.enums.push({ name, docs: docs(type), members: members.map((member) => ({ name: member.name, docs: docs(member) })) });
   }
 
+  // What is made of a model with a status or headers depends on whether some operation answers with it.
+  const variantsOf = (type) => type.kind === "Union" && type.name === undefined ? [...type.variants.values()].flatMap((variant) => variantsOf(variant.type)) : [type];
+  const answered = new Set(operations.flatMap(({ operation }) => variantsOf(operation.returnType)));
   for (const [type, name] of models) {
+    if (isMoreThanBody(type)) {
+      checkDecorators(type);
+      if (!answered.has(type)) continue; // its parts are taken over with `...`
+      const { fields } = readParts(type);
+      if (fields !== undefined) contract.models.push({ name, inDocument: getTypeName(type, { namespaceFilter: (space) => space !== namespace }), docs: docs(type), fields });
+      continue;
+    }
     checkDecorators(type);
     if (type.baseModel) refuse(type, `the framework has no inheritance: write \`...${type.baseModel.name}\` to take over its fields`);
     if (type.indexer) refuse(type, "the framework has no maps: use a list of models that have a name and a value");
@@ -463,6 +511,114 @@ export function readContract(program, lib) {
     seen.add(type);
     if (isArrayModelType(type)) return holds(type.indexer.value, isWanted, seen);
     return [...type.properties.values()].some((property) => holds(property.type, isWanted, seen));
+  }
+
+  // Whether a model says more than what is in the body: a status, a header, or which part of it is the body.
+  function isMoreThanBody(type) {
+    return type.kind === "Model" && !isArrayModelType(type) && [...type.properties.values()].some((property) =>
+      isStatusCode(program, property) || isHeader(program, property) || isBody(program, property) || isBodyRoot(program, property));
+  }
+
+  // The name of a header as it stands in the input and in what a handler returns.
+  function headerName(property) {
+    const name = getHeaderFieldName(program, property);
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name)) contradict(property, `${name} cannot be the name of a header: use letters, digits and -`);
+    return name.toLowerCase();
+  }
+
+  function isOneValue(property) {
+    return ["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) && !isBytes(property.type);
+  }
+
+  // A header that a request brings, as a field of the input.
+  function readHeader(property, kind) {
+    const wire = headerName(property);
+    const reason = wire.startsWith("sec-websocket-") ? OF_CONNECTION : wire !== "authorization" || tokens.size > 0 ? NOT_READ[wire] : undefined;
+    if (reason !== undefined) {
+      contradict(property, `the header ${wire} ${reason}`);
+      return { name: snake(property.name), wire, type: "string", rule: "", docs: [], isOneValue: true, from: "header" };
+    }
+    if (!isOneValue(property)) refuse(property, "a header is one number, text, bool, enum or time");
+    return { ...readField(property, { wire, isInput: true, kind }), from: "header" };
+  }
+
+  // Takes an answer with a status or headers apart. What never changes stays in the contract, and the handler returns the
+  // rest: only the body when that is all, and otherwise a struct with these fields.
+  function readParts(type) {
+    if (parts.has(type)) return parts.get(type);
+    const found = { status: undefined, says: [], content: undefined, body: undefined, fields: undefined };
+    parts.set(type, found);
+    const own = [...type.properties.values()];
+    const inBody = own.filter((property) => !isStatusCode(program, property) && !isHeader(program, property));
+    const whole = inBody.find((property) => isBody(program, property) || isBodyRoot(program, property));
+    const fields = [];
+    let hasHeaders = false;
+    for (const property of own) {
+      const target = property.sourceProperty === undefined || type.name === "" ? property : type; // what ... took over stands somewhere else
+      if (isStatusCode(program, property)) {
+        checkDecorators(property, "AnswerPart");
+        found.status = readStatus(property);
+      } else if (isHeader(program, property)) {
+        const wire = headerName(property);
+        const constant = ["String", "Number", "Boolean"].includes(property.type.kind) ? String(property.type.value) : undefined;
+        if (NOT_WRITTEN.includes(wire) || wire.startsWith("access-control-")) contradict(target, `the framework writes the header ${wire} itself`);
+        else if (wire === "content-type") {
+          checkDecorators(property, "AnswerPart");
+          if (constant === undefined) contradict(target, 'say in the contract of what type it is, as in @header contentType: "text/csv"');
+          else found.content = readContent(target, constant);
+        } else if (constant !== undefined) {
+          checkDecorators(property, "AnswerPart");
+          if (!/^[!-~]([ -~]*[!-~])?$/.test(constant)) contradict(target, `${JSON.stringify(constant)} cannot stand in a header`);
+          if (property.optional) contradict(target, `the header ${wire} is always the same, so it is always there`);
+          found.says.push([wire, constant]);
+        } else {
+          hasHeaders = true;
+          keepHash(property.type, target);
+          // The way to another site has to be in the contract, or a handler could send somebody there by mistake.
+          const isAnywhere = wire === "location" && property.type.kind === "Scalar" && property.type.name === "url" && property.type.namespace?.name === "TypeSpec";
+          if (!isAnywhere && !isOneValue(property)) refuse(target, "a header is one number, text, bool, enum or time");
+          const field = isAnywhere ? { ...readField({ ...property, type: program.checker.getStdType("string") }, { wire, kind: "AnswerPart" }), to: "anywhere" } : readField(property, { wire, kind: "AnswerPart" });
+          if (wire === "etag" && !["string", "Maybe(string)"].includes(field.type)) contradict(target, "an ETag is a text in quotes");
+          if (wire === "last-modified" && !["runik.Time", "Maybe(runik.Time)"].includes(field.type)) contradict(target, "the header last-modified is a utcDateTime");
+          fields.push({ ...field, from: "header" });
+        }
+      } else if (property === whole) {
+        if (property.optional) refuse(target, "a body is always there");
+        keepHash(property.type, target);
+        if (!isVoidType(property.type)) {
+          found.body = odinType(property.type, property);
+          fields.push({ ...readField(property, { kind: "AnswerPart" }), from: "body" });
+        }
+      } else if (whole !== undefined) contradict(target, `${property.name} is not in the body, which is ${whole.name}, and no header either`);
+      else {
+        keepHash(property.type, target);
+        fields.push(readField(property, { kind: "ModelProperty" }));
+      }
+    }
+    for (const [i, field] of fields.entries()) {
+      const other = fields.slice(0, i).find(({ name, wire }) => name === field.name || wire === field.wire);
+      if (other !== undefined) contradict(type.name === "" ? own[0] : type, `two parts of the answer are called ${other.wire === field.wire ? field.wire : field.name}`);
+    }
+    found.hasBody = whole === undefined ? inBody.length > 0 : found.body !== undefined;
+    if (hasHeaders || (whole === undefined && inBody.length > 0)) found.fields = fields;
+    return found;
+  }
+
+  function readStatus(property) {
+    const [status, ...others] = getStatusCodes(program, property);
+    if (typeof status !== "number" || others.length > 0) contradict(property, "an answer has one status, which stands in the contract");
+    else if (status === 304) contradict(property, "the framework answers with a 304 itself, when an answer has an etag or lastModified and the client has it already");
+    else if (status === 206) contradict(property, "the framework answers with a 206 itself, when a client asks for a part of a file");
+    else if ((status < 200 || status > 299) && !REDIRECTS.includes(status)) contradict(property, `an answer succeeds with 200 to 299, or with ${REDIRECTS.slice(0, -1).join(", ")} or ${REDIRECTS.at(-1)}, and not with ${status}`);
+    return status;
+  }
+
+  // The type of a text or of bytes that is no JSON. A page of HTML needs every value in it escaped.
+  function readContent(target, text) {
+    const [type, ...parameters] = text.toLowerCase().split(/ *; */);
+    if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(type) || parameters.some((parameter) => parameter !== "charset=utf-8")) contradict(target, `${JSON.stringify(text)} is no type of a body, which looks like "text/csv"`);
+    else if (type === "text/html" || type === "application/xhtml+xml") contradict(target, 'HTML comes out of a page, where every value is escaped: @page("pages/note.html")');
+    return type.startsWith("text/") ? `${type}; charset=utf-8` : type;
   }
 
   // What the callers of the app have. Everything else only says how that travels.
@@ -589,6 +745,7 @@ export function readContract(program, lib) {
     if ([...tables.values()].includes(field)) contradict(op, `the step ${op.name} has the name of a table, and a handler could have both in its caps`);
     if ([...steps.values()].some((step) => step.field === field)) contradict(op, `two steps are called ${op.name}`);
     const input = [...op.parameters.properties.values()].map((property) => {
+      if (isHeader(program, property)) return { ...readHeader(property, "StepHeader"), said: getTypeName(property.type) };
       if (property.defaultValue !== undefined) refuse(property, "a parameter of a step has no default: the operation says what is there when a client leaves it out");
       const isAnswer = wantAnswer.has(property);
       keepHash(property.type, property);
@@ -598,6 +755,7 @@ export function readContract(program, lib) {
     const caps = readCaps(op);
     const answers = readAnswers(op, caps);
     if (answers.hears !== undefined) contradict(op, "a step has no address, so nobody can go on listening to it");
+    if (answers.status !== undefined || answers.says.length > 0 || answers.answer !== undefined) contradict(op, "a step answers no client, so it has no status and no headers");
     if (answers.gives === "NoCookie") contradict(op, "a step takes no cookie away: that is for the operation");
     else if (answers.gives !== undefined) contradict(op, `a step gives no token to the client: return ${answers.data} itself`);
     return {
@@ -637,6 +795,7 @@ export function readContract(program, lib) {
     for (const { wire, type, from, said } of step.input) {
       const field = known.find((field) => field.wire === wire);
       if (from === "answer") contradict(first, "a step with @every runs before there is an answer");
+      else if (from === "header") contradict(first, `a step with @every gets its input from the token, and ${wire} is a header`);
       else if (field?.type !== type) contradict(first, `a step with @every gets its input from the token, and ${model} has ${field === undefined ? `no ${wire}` : `another type for ${wire} than ${said}`}`);
     }
     for (const failure of [...step.errors, ...step.taken]) {
@@ -728,15 +887,16 @@ export function readContract(program, lib) {
   }
 
   // Whether the steps around an operation can run there.
-  function checkSteps(op, verb, { before, after, input, takes, data, failures: named }) {
+  function checkSteps(op, verb, { before, after, input, takes, data, body = data, failures: named }) {
     if (waits.has(op) && takes.length > 0 && lookUp?.caps.some((cap) => !cap.data)) contradict(op, `@waits has to come before the first question to the database, and the step ${lookUp.step} may ask it before the handler runs`);
     for (const step of [...before, ...after].filter((step) => step !== lookUp)) {
       const isBefore = before.includes(step);
       for (const { wire, type, from, said } of step.input) {
         const own = input.find((field) => field.wire === wire);
+        if (from === "header" && own === undefined) continue; // addHeaders has said why
         if (from === "answer") {
           if (isBefore) contradict(op, `the step ${step.step} wants the answer, and it runs before there is one`);
-          else if (type !== data) contradict(op, `the step ${step.step} wants the answer as ${said}, and that is not what it is here`);
+          else if (type !== body) contradict(op, `the step ${step.step} wants the answer as ${said}, and that is not what it is here`);
         } else if (own?.type !== type) {
           contradict(op, `the step ${step.step} wants ${wire}: ${said}, and ${own === undefined ? "this operation has no such input" : "here it has another type"}`);
         }
@@ -773,14 +933,16 @@ export function readContract(program, lib) {
     const { after } = around;
     const answers = readAnswers(op, caps, [...around.before, ...after].filter((step) => step !== lookUp).flatMap((step) => [...step.errors, ...step.taken]));
     const input = readInput(http);
+    addHeaders(op, input, [...around.before, ...after]);
     const takes = readCarriers(op);
     const before = lookUpFirst(op, around, takes, answers.gives);
     checkSteps(op, verb, { before, after, input, takes, ...answers });
     const page = pages.get(op);
     if (page !== undefined) {
       if (!/^pages\/[A-Za-z0-9_-]+\.html$/.test(page)) contradict(op, 'a page is a file in the folder pages, as in @page("pages/note.html")');
-      if (!contract.models.some((model) => model.name === answers.data)) contradict(op, "what goes into a page is a model, so that its values have names");
+      if (!contract.models.some((model) => model.name === (answers.body ?? answers.data))) contradict(op, "what goes into a page is a model, so that its values have names");
     }
+    checkAnswer(op, verb, takes, page, answers);
     if (messages.has(op)) checkMessages(op, answers);
     if (answers.hears !== undefined) checkLive(op, verb, input, answers);
     const gifts = before.filter((step) => step.data !== "" && step !== lookUp).map((step) => ({ name: step.field, type: step.data }));
@@ -807,6 +969,37 @@ export function readContract(program, lib) {
       ...answers,
       hears: models.get(answers.hears),
     };
+  }
+
+  // A step says itself which headers it reads, and every operation where it runs has them in its input.
+  function addHeaders(op, input, steps) {
+    for (const step of steps) {
+      for (const { said, ...field } of step.input.filter(({ from }) => from === "header")) {
+        const own = input.find(({ wire }) => wire === field.wire);
+        if (own === undefined && input.some(({ name }) => name === field.name)) contradict(op, `the step ${step.step} reads the header ${field.wire} as ${field.name}, and that is the name of something else here`);
+        else if (own === undefined) input.push(field);
+        else if (own.from !== "header") contradict(op, `the step ${step.step} reads the header ${field.wire}, and here ${own.name} comes from somewhere else`);
+        else if (own.type === field.type && (own.rule !== field.rule || own.fallback !== field.fallback)) contradict(op, `the step ${step.step} reads the header ${field.wire} with another default or other limits`);
+      }
+    }
+  }
+
+  // Whether the status and the headers of an answer go together with the rest of the operation.
+  function checkAnswer(op, verb, takes, page, { status, says, content, answer, body, hasBody, gives, data }) {
+    if (status === undefined && says.length === 0 && content === undefined && answer === undefined) return;
+    if (messages.has(op)) contradict(op, "a message has an answer, and that has no status and no headers");
+    const names = [...says.map(([name]) => name), ...(answer?.fields ?? []).filter(({ from }) => from === "header").map(({ wire }) => wire)];
+    if (REDIRECTS.includes(status) && !names.includes("location")) contradict(op, `a ${status} sends the client somewhere else, so it needs a @header location`);
+    if (hasBody && (REDIRECTS.includes(status) || status === 204 || status === 205)) contradict(op, `an answer with a ${status} has no body`);
+    if (page !== undefined && content !== undefined) contradict(op, "a page is always text/html");
+    else if (content !== undefined && !(content === "application/json" ? body !== "string" && body !== SCALARS.bytes : ["string", SCALARS.bytes].includes(body))) {
+      contradict(op, `the framework writes this body as JSON: only a string or bytes can be ${content.split(";")[0]}`);
+    }
+    // Without a word a cache that many people share may keep what one of them got with a cookie.
+    const [, caching] = says.find(([name]) => name === "cache-control") ?? [];
+    if (takes.length > 0 && caching !== undefined && !/(^|[ ,])(private|no-store)($|[ ,])/i.test(caching)) {
+      contradict(op, `who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not ${JSON.stringify(caching)}`);
+    }
   }
 
   // What an operation cannot have when its turns come from messages.
@@ -919,6 +1112,14 @@ export function readContract(program, lib) {
           needsScalar(property);
           add(property, part.options.name, property, isBodiless ? undefined : "query");
           break;
+        case "header":
+        case "contentType": {
+          const field = readHeader(property);
+          if (names.has(field.name) || [...names.values()].includes(field.wire)) contradict(property, `two parts of the input are called ${field.name}`);
+          names.set(field.name, field.wire);
+          fields.push(field);
+          break;
+        }
         case "body":
         case "bodyRoot":
           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: use @query`);
@@ -938,7 +1139,7 @@ export function readContract(program, lib) {
           add(property, property.name);
           break;
         default:
-          refuse(property, `the framework cannot read ${part?.kind ?? "this"} into the input: use the path, the query or the body`);
+          refuse(property, `the framework cannot read ${part?.kind ?? "this"} into the input: use the path, the query, a header or the body`);
       }
     }
     return fields;
@@ -947,13 +1148,6 @@ export function readContract(program, lib) {
   // `failures` are all that the contract names. `errors` are those that the handler returns. `taken` are those that the
   // framework finds itself, when a value that has to be unique is there already. The others are of the steps.
   function readAnswers(op, caps, ofSteps = []) {
-    const parts = [];
-    const flatten = (type) => {
-      if (type.kind === "Union" && type.name === undefined) for (const variant of type.variants.values()) flatten(variant.type);
-      else parts.push(type);
-    };
-    flatten(op.returnType);
-
     const named = [];
     const errors = [];
     const taken = [];
@@ -961,7 +1155,7 @@ export function readContract(program, lib) {
     let gives, hearsThen; // the model behind the first message, or null for something that is none
     const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
-    for (const type of parts) {
+    for (const type of variantsOf(op.returnType)) {
       if (failures.has(type)) {
         const failure = failures.get(type);
         named.push(failure);
@@ -987,11 +1181,23 @@ export function readContract(program, lib) {
     }
     if (answers.length !== 1) {
       contradict(op, answers.length === 0 ? "say what it answers when it succeeds: a model, a list, or void" : "it answers with one thing when it succeeds");
-      return { data: "", errors, taken, failures: named };
+      return { data: "", says: [], errors, taken, failures: named };
     }
+    const [succeeds] = answers;
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
-    keepHash(answers[0], op);
+    if (isMoreThanBody(succeeds)) {
+      if (hearsThen !== undefined) contradict(op, "what somebody goes on listening to has no status and no headers of its own");
+      const { fields, body, ...rest } = readParts(succeeds);
+      // The handler returns the body alone, or a struct that has the name of the model or else of the operation.
+      const name = fields === undefined ? body ?? "" : models.get(succeeds) ?? claim(`${typeName(`${op.interface?.name ?? op.namespace.name}_${op.name}`)}_Answer`, op);
+      return {
+        data: name, ...rest, body: body ?? (fields?.some(({ from }) => from === "header") ? undefined : name),
+        answer: fields === undefined ? undefined : { name: models.has(succeeds) ? undefined : name, fields },
+        errors, taken, failures: named,
+      };
+    }
+    keepHash(succeeds, op);
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives, hears: hearsThen };
+    return { data: isVoidType(succeeds) ? "" : odinType(succeeds, op), says: [], errors, taken, failures: named, gives, hears: hearsThen };
   }
 }

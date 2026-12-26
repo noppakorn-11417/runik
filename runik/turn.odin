@@ -52,14 +52,18 @@ App :: struct {
 	plain_cookie: bool, // serve gives out one that works without HTTPS
 	origins:     []string, // other sites whose pages may call the app, as in https://www.example.com
 	headers:     [][2]string, // a name and a value, for pages and files of web
+	asks_headers: string, // those that a page of another site may send, see cookie.odin
+	says_headers: string, // and those that it may read
 }
 
 Outcome :: struct {
 	status:   int,
 	allow:    string, // for a 405: the methods this path does have
-	response: string, // JSON, empty when there is no body
-	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too, and somebody who goes on listening
-	content:  string, // the Content-Type of `page`, empty for JSON
+	response: string, // JSON of all that the handler has returned, empty when that is nothing
+	page:     string, // what goes to the client instead, when `content` says what it is: HTML, a text, or JSON without what goes into headers. Then only a store to try things in has the JSON of all, and somebody who goes on listening
+	content:  string, // the Content-Type of `page`, empty when the client gets `response`
+	is_empty: bool, // the client gets no body, whatever `response` says
+	headers:  [][2]string, // that the handler has returned
 	cookie:   Maybe(string), // for the browser of the client: a new token, or "" when its cookie goes away
 	is_secret: bool, // a token goes out with it: nobody may keep it, and its length would tell something if it were compressed
 	writes:   string, // JSON of what the turn wrote, empty when it wrote nothing. Only a store to try things in says
@@ -209,6 +213,7 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	app.waiting.allocator = context.allocator
 	app.queries = make(map[u64]^Query)
 	contract(app)
+	note_names(app)
 	if app.problem == "" {
 		order_parts(app)
 		find_rooms(app)
@@ -268,6 +273,9 @@ close :: proc(app: ^App) {
 		delete(r.gifts)
 		delete(r.room)
 		delete(r.limit.counters)
+		delete(r.says)
+		delete(r.shape.headers)
+		delete(r.varies)
 		for part in r.when_old {
 			delete(part.feeds)
 		}
@@ -288,6 +296,8 @@ close :: proc(app: ^App) {
 	close_web(app)
 	delete(app.waiting)
 	delete(app.problem)
+	delete(app.asks_headers)
+	delete(app.says_headers)
 	when MODULE != "" {
 		close_sandbox(&app.sandbox)
 	}
@@ -297,12 +307,12 @@ close :: proc(app: ^App) {
 // call answers one request, and comes back when the turn is over. It is how tests ask, on a thread that may
 // get an event loop. The outcome lives in context.allocator, which is the memory of the turn. `caller` is who asks, for
 // an operation that wants to know, and with `is_old` a step looks that up first.
-call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil, is_old := false) -> (out: Outcome, r: ^Route) {
+call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil, is_old := false, headers: [][2]string = nil) -> (out: Outcome, r: ^Route) {
 	context.temp_allocator = context.allocator
 	nbio.ensure_thread_event_loop()
 	input: rawptr
 	fits: bool
-	if r, input, fits = read_request(app, method, target, body, {caller = caller}, &out); !fits {
+	if r, input, fits = read_request(app, method, target, headers, body, {caller = caller}, &out); !fits {
 		return
 	}
 	t := Turn {
@@ -342,7 +352,7 @@ play :: proc(t: ^Turn) {
 // read_request finds the operation for a request and puts its input together. When there is none, nobody knows who
 // asks, or the input does not fit, the answer is in `out`. admit may have found the operation and the caller before.
 @(private)
-read_request :: proc(app: ^App, method, target, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
+read_request :: proc(app: ^App, method, target: string, sent: Sent, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
 	path, _, query := strings.partition(target, "?")
 	allow: string
 	if route = admitted.route; route == nil {
@@ -366,7 +376,7 @@ read_request :: proc(app: ^App, method, target, body: string, admitted: Admitted
 		return
 	}
 	problem: string
-	if input, problem = bind(route, path, query, body); problem != "" {
+	if input, problem = bind(route, path, query, sent, body); problem != "" {
 		out^ = refuse(400, "invalid", problem)
 		return
 	}
@@ -379,21 +389,21 @@ read_request :: proc(app: ^App, method, target, body: string, admitted: Admitted
 match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: string) {
 	slashes := strings.count(path, "/")
 	for &r in routes {
-		if len(r.parts) == slashes + 1 && (best == nil || r.shape < best.shape) && r.method == method && fits(&r, path) {
+		if len(r.parts) == slashes + 1 && (best == nil || r.params < best.params) && r.method == method && fits(&r, path) {
 			best = &r
 		}
 	}
 	if best != nil {
 		return
 	}
-	shape := max(u64)
+	least := max(u64)
 	methods: [dynamic; 16]string
 	for &r in routes {
-		if len(r.parts) != slashes + 1 || r.shape > shape || !fits(&r, path) {
+		if len(r.parts) != slashes + 1 || r.params > least || !fits(&r, path) {
 			continue
 		}
-		if r.shape < shape {
-			shape = r.shape
+		if r.params < least {
+			least = r.params
 			clear(&methods)
 		}
 		if !slice.contains(methods[:], r.method) {
@@ -412,7 +422,7 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 			end := strings.index_byte(rest, '/')
 			value := rest if end < 0 else rest[:end]
 			behind := len(r.parts) - 1 - i
-			is_param := r.shape & (1 << uint(behind)) != 0
+			is_param := r.params & (1 << uint(behind)) != 0
 			if value == "" if is_param else value != part {
 				return false
 			}
@@ -673,7 +683,7 @@ finished :: proc(t: ^Turn) {
 	if app.record != nil && !t.stays {
 		write_record(t)
 	}
-	if t.out.status < 300 && t.out.fault == "" {
+	if succeeded(t) {
 		tell_others(t)
 	}
 	next: ^Turn
@@ -1212,46 +1222,63 @@ conclude :: proc(t: ^Turn, data: rawptr, failure: int, message: string) -> (goes
 // answer writes what the operation has returned, for the client.
 @(private = "file")
 answer :: proc(t: ^Turn, data: rawptr) {
-	t.out.status = 204
-	if t.route.gives == .No_Cookie {
+	r := t.route
+	t.out.status = r.status
+	if r.gives == .No_Cookie {
 		t.out.cookie = ""
 	}
 	if data == nil {
 		return
 	}
-	t.out.status = 200
-	if gives_token(t.route) {
+	if gives_token(r) {
 		give_token(t, data)
 		return
 	}
-	kind := body_kind(type_info_of(t.route.data))
-	if (t.route.page == nil && kind == .Json) || t.route.hears != nil || t.app.tries {
+	has_headers := len(r.shape.headers) > 0
+	if has_headers && !answer_headers(t, data) {
+		return
+	}
+	kind := Body.Json if r.shape.body == nil else body_kind(r.shape.body)
+	if (r.page == nil && kind == .Json && !has_headers) || r.hears != nil || t.app.tries {
 		ok: bool
-		if t.out.response, ok = to_json({data, t.route.data}); !ok {
+		if t.out.response, ok = to_json({data, r.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
 	}
-	if t.route.page != nil {
-		known := sync.atomic_load_explicit(&t.route.page.size, .Relaxed)
+	if r.shape.body == nil {
+		t.out.is_empty = true
+		return
+	}
+	body := any{rawptr(uintptr(data) + r.shape.at), r.shape.body.id}
+	if r.page != nil {
+		known := sync.atomic_load_explicit(&r.page.size, .Relaxed)
 		b := strings.builder_make(0, max(4 * mem.Kilobyte, known + known / 8))
-		if problem := write_page(&b, t.route.page, data); problem != "" {
+		if problem := write_page(&b, r.page, body.data); problem != "" {
 			fail(t, problem)
 			return
 		}
 		if size := len(b.buf); size > known + known / 16 || size < known / 2 {
-			sync.atomic_store_explicit(&t.route.page.size, size, .Relaxed) // seldom, because all threads read it
+			sync.atomic_store_explicit(&r.page.size, size, .Relaxed) // seldom, because all threads read it
 		}
 		t.out.page, t.out.content = strings.to_string(b), "text/html; charset=utf-8"
 	} else if kind == .Text {
 		ok: bool
-		if t.out.page, ok = as_text({data, t.route.data}); !ok {
+		if t.out.page, ok = as_text(body); !ok {
 			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
-		t.out.content = "text/plain; charset=utf-8"
+		t.out.content = r.content if r.content != "" else "text/plain; charset=utf-8"
 	} else if kind == .Bytes {
-		t.out.page, t.out.content = string((^Bytes)(data)^), "application/octet-stream"
+		t.out.page = string((^Bytes)(body.data)^)
+		t.out.content = r.content if r.content != "" else "application/octet-stream"
+	} else if has_headers {
+		b := strings.builder_make(0, 512)
+		if !(write_rest(&b, data, r.shape.body) if r.shape.is_rest else write_json(&b, body.data, r.shape.body)) {
+			fail(t, "the response holds " + UNWRITABLE)
+			return
+		}
+		t.out.page, t.out.content = strings.to_string(b), "application/json"
 	}
 }
 

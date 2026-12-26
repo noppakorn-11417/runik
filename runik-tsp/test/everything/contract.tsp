@@ -167,6 +167,10 @@ op smallNumbers(id: Order.id): void | NotFound;
 @tells(Strike)
 op strikeOnce(): void;
 
+/** Only a program that says who it is gets in. */
+@step
+op knownProgram(@header("X-Program-Key") @maxLength(40) key: string, @header trace?: string = "none"): void | OwesUs;
+
 /** Keeps who looked at an order. */
 @step
 @useAuth(Bearer<Visitor>)
@@ -324,6 +328,86 @@ op pick(...Anything): unknown;
 @route("/keep")
 @post
 op keep(@body document: unknown): unknown;
+
+/** A customer, with what a cache has to know of the answer. */
+model SeenCustomer {
+  /** Another one as soon as the name is another one. */
+  @header etag: string;
+
+  @header lastModified?: utcDateTime;
+  @header cacheControl: "private, max-age=60";
+  @body customer: CustomerName;
+}
+
+/** What is always there goes to the client by itself, so this is no struct. */
+model Accepted {
+  @statusCode _: 202;
+  @header("X-Queue") queue: "long";
+  @body place: int32;
+}
+
+@route("/headers")
+interface Headers {
+  /** Reads headers, and gives some back. */
+  @route("/{id}")
+  @before(knownProgram)
+  @get
+  @reads(Customer)
+  read(
+    @path id: Customer.id,
+    @header ifNoneMatch?: string,
+    @header ifModifiedSince?: utcDateTime,
+    @header("X-Most") @minValue(1) most?: int32 = 10,
+  ): SeenCustomer | NotFound | OwesUs;
+
+  /** Says where the new one is. */
+  @post
+  @creates(Customer)
+  create(@minLength(1) name: string): { @statusCode _: 201; @header location: string; @body customer: CustomerName } | NameTaken;
+
+  /** The models of TypeSpec do the same. The step brings its headers along. */
+  @before(knownProgram)
+  @put
+  replace(): (CreatedResponse & LocationHeader & Body<Sum>) | OwesUs;
+
+  /** What is no header is in the body. */
+  @route("/flat")
+  @post
+  flat(name: string): { @statusCode _: 201; @header("X-Left") left: int32; name: string; since: utcDateTime };
+
+  @route("/later")
+  @post
+  later(): Accepted;
+
+  /** There is nothing to say but the status. */
+  @route("/nothing")
+  @post
+  nothing(): { @statusCode _: 202 };
+
+  @route("/csv")
+  @get
+  csv(): { @header contentType: "text/csv"; @header contentDisposition: "attachment; filename=\"a.csv\""; @body rows: string };
+
+  @route("/drawing")
+  @get
+  drawing(): { @header contentType: "image/svg+xml"; @header etag: string; @body image: bytes };
+
+  /** Back to a page after a form. */
+  @route("/back")
+  @post
+  back(id: Customer.id): SeeOther | NotFound;
+
+  /** This one may send somebody to another site. */
+  @route("/away")
+  @get
+  away(): { @statusCode _: 302; @header location: url };
+
+  @route("/{id}/page")
+  @get
+  @reads(Customer)
+  @page("pages/customer.html")
+  show(@path id: Customer.id): SeenCustomer | NotFound;
+}
 
 @route("/talk")
 interface Talk {

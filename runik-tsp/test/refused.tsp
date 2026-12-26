@@ -222,7 +222,7 @@ interface Inputs {
 
   @route("/g")
   @get
-  header(@header token: string): void; //! the framework cannot read header into the input: use the path, the query or the body
+  cookie(@cookie token: string): void; //! the framework cannot read cookie into the input: use the path, the query, a header or the body
 
   @route("/h/{x}")
   @put
@@ -718,3 +718,94 @@ model Heard2 { text: string; }
 model Heard3 { text: string; }
 model Heard4 { text: string; }
 model Heard5 { text: string; }
+
+@route("/headers")
+interface Headers {
+  @route("/a")
+  @get
+  theirs(
+    @header cookie: string, //! the header cookie has the token of the caller in it, and a handler never sees one
+    @header authorization: string, //! the header authorization has the token of the caller in it, and a handler never sees one
+    @header host: string, //! the header host says whatever a client likes, and a link that is made of it leads to another site
+    @header contentLength: int64, //! the header content-length is about the connection, and not for an app
+    @header("Sec-WebSocket-Key") key: string, //! the header sec-websocket-key is about the connection, and not for an app
+    @header tags: string[], //! a header is one number, text, bool, enum or time
+    @header data: bytes, //! a header is one number, text, bool, enum or time
+    @header("a b") spaced: string, //! a b cannot be the name of a header: use letters, digits and -
+    @header password: Password, //! the hash of a password stays in its table, and this holds one
+  ): void;
+
+  @route("/b")
+  @post
+  typed(@header contentType: "text/csv", @body text: string): void; //! the header content-type is for the framework, which reads the body
+
+  @route("/c")
+  @get
+  twice(@header("X-Same") a: string, @header("x-same") b: string): void; //! two parts of the input are called b
+
+  @route("/d")
+  @before(readsKey, readsKeyAgain)
+  @get
+  differently(@query key: string): void; //! the step readsKeyAgain reads the header x-key as key, and that is the name of something else here
+
+  @route("/e")
+  @before(readsKey)
+  @get
+  limited(@header @maxLength(10) apiKey: string): void; //! the step readsKey reads the header api-key with another default or other limits
+
+  @route("/f")
+  @before(readsKey)
+  @get
+  elsewhere(@query("api-key") other: string): void; //! the step readsKey reads the header api-key, and here other comes from somewhere else
+}
+@step op readsKey(@header apiKey: string): void;
+@step op readsKeyAgain(@header("X-Key") key: string): void;
+@step op saysMore(): { @header etag: string; @body plain: Plain }; //! a step answers no client, so it has no status and no headers
+
+model Seen {
+  @header etag: string;
+  @body plain: Plain;
+}
+model KeepsSeen {
+  seen: Seen; //! Seen has a status or headers, so it is a whole answer, and nothing to keep
+}
+model BadParts {
+  @statusCode _: 404; //! an answer succeeds with 200 to 299, or with 301, 302, 303, 307 or 308, and not with 404
+  @header vary: "Origin"; //! the framework writes the header vary itself
+  @header("Access-Control-Allow-Origin") site: "*"; //! the framework writes the header access-control-allow-origin itself
+  @header etag: int32; //! an ETag is a text in quotes
+  @header lastModified: string; //! the header last-modified is a utcDateTime
+  @header list: string[]; //! a header is one number, text, bool, enum or time
+  @header thai: "ไข่"; //! "ไข่" cannot stand in a header
+  @header sometimes?: "x"; //! the header sometimes is always the same, so it is always there
+  @maxLength(5) @header short: string; //! the framework cannot do @maxLength
+  @body plain: Plain;
+}
+model TwoStatuses { //! two parts of the answer are called name2
+  @statusCode _: 200 | 201; //! an answer has one status, which stands in the contract
+  @header name: string;
+  name2: Plain;
+  @header("name2") third: string;
+}
+
+@route("/said")
+interface Said {
+  @route("/a") @get bad(): BadParts;
+  @route("/b") @get either(): TwoStatuses;
+  @route("/c") @get nowhere(): { @statusCode _: 303 }; //! a 303 sends the client somewhere else, so it needs a @header location
+  @route("/d") @get full(): { @statusCode _: 204; @body plain: Plain }; //! an answer with a 204 has no body
+  @route("/e") @get redirected(): { @statusCode _: 301; @header location: string; @body plain: Plain }; //! an answer with a 301 has no body
+  @route("/f") @get known(): { @statusCode _: 304 }; //! the framework answers with a 304 itself, when an answer has an etag or lastModified and the client has it already
+  @route("/g") @get part(): { @statusCode _: 206; @body data: bytes }; //! the framework answers with a 206 itself, when a client asks for a part of a file
+  @route("/h") @get html(): { @header contentType: "text/html"; @body text: string }; //! HTML comes out of a page, where every value is escaped: @page("pages/note.html")
+  @route("/i") @get nonsense(): { @header contentType: "csv"; @body text: string }; //! "csv" is no type of a body, which looks like "text/csv"
+  @route("/j") @get any(): { @header contentType: string; @body text: string }; //! say in the contract of what type it is, as in @header contentType: "text/csv"
+  @route("/k") @get json(): { @header contentType: "text/csv"; @body plain: Plain }; //! the framework writes this body as JSON: only a string or bytes can be text/csv
+  @route("/l") @page("pages/a.html") @get page(): { @header contentType: "text/csv"; @body plain: Plain }; //! a page is always text/html
+  @route("/m") @messages message(text: string): { @statusCode _: 201; @body plain: Plain }; //! a message has an answer, and that has no status and no headers
+  @route("/n") @get live(): Live<{ @header etag: string; @body plain: Plain }, Heard6>; //! what somebody goes on listening to has no status and no headers of its own | header property will be ignored as it is inside of a @body property. Use @bodyRoot instead if wanting to mix.
+  @route("/o") @get shared(): { @header cacheControl: "public, max-age=5"; @body plain: Plain };
+  @route("/p") @useAuth(Bearer<Pass>) @get own(): { @header cacheControl: "max-age=5"; @body plain: Plain }; //! who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not "max-age=5"
+  @route("/q") @get hash(): { @header etag: string; @body password: Password }; //! the hash of a password stays in its table, and this holds one
+}
+model Heard6 { text: string; }

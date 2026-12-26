@@ -6,6 +6,59 @@ import runik "../../../runik"
 import "core:fmt"
 import "core:log"
 
+headers_read :: proc(caps: ^Headers_Read_Caps, input: Headers_Read_Request) -> (seen: Seen_Customer, err: Headers_Read_Error) {
+	customer := runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
+	log.infof("%s has seen %v of %d, %s", input.key, input.if_none_match, input.most, input.trace)
+	return {etag = fmt.aprintf(`"%s"`, customer.name), last_modified = input.if_modified_since, customer = {customer.id, customer.name}}, nil
+}
+
+headers_create :: proc(caps: ^Headers_Create_Caps, input: Headers_Create_Request) -> Headers_Create_Answer {
+	customer := runik.create(&caps.customers, Customer{name = input.name})
+	return {location = fmt.aprintf("/headers/%d", i64(customer.id)), customer = {customer.id, customer.name}}
+}
+
+headers_replace :: proc(caps: ^Headers_Replace_Caps, input: Headers_Replace_Request) -> Headers_Replace_Answer {
+	return {location = "/headers/1", body = {value = f64(len(input.key))}}
+}
+
+headers_flat :: proc(caps: ^Headers_Flat_Caps, input: Headers_Flat_Request) -> Headers_Flat_Answer {
+	return {left = 3, name = input.name, since = caps.now}
+}
+
+headers_later :: proc(caps: ^Headers_Later_Caps) -> i32 {
+	return 5
+}
+
+headers_nothing :: proc(caps: ^Headers_Nothing_Caps) {}
+
+headers_csv :: proc(caps: ^Headers_Csv_Caps) -> string {
+	return "a,b\n1,2\n"
+}
+
+headers_drawing :: proc(caps: ^Headers_Drawing_Caps) -> Headers_Drawing_Answer {
+	return {etag = `"1"`, image = runik.Bytes(transmute([]byte)string("<svg/>"))}
+}
+
+headers_back :: proc(caps: ^Headers_Back_Caps, input: Headers_Back_Request) -> (answer: Headers_Back_Answer, err: Headers_Back_Error) {
+	if input.id == 0 {
+		return {}, Not_Found{"no such customer"}
+	}
+	return {location = fmt.aprintf("/headers/%d", i64(input.id))}, nil
+}
+
+headers_away :: proc(caps: ^Headers_Away_Caps) -> Headers_Away_Answer {
+	return {location = "https://example.com/"}
+}
+
+headers_show :: proc(caps: ^Headers_Show_Caps, input: Headers_Show_Request) -> (seen: Seen_Customer, err: Headers_Show_Error) {
+	customer := runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
+	return {etag = `W/"1"`, customer = {customer.id, customer.name}}, nil
+}
+
+everything_known_program :: proc(caps: ^Everything_Known_Program_Caps, input: Everything_Known_Program_Request) -> Everything_Known_Program_Error {
+	return Owes_Us{"nobody knows it"} if input.key == "" else nil
+}
+
 orders_create :: proc(caps: ^Orders_Create_Caps, input: Orders_Create_Request) -> Order {
 	return runik.create(&caps.orders, Order{placed_at = caps.now, lines = input.lines, customer = input.customer, post_code = input.post_code})
 }
