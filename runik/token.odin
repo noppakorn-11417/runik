@@ -403,8 +403,9 @@ open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, is_o
 			}
 		}
 	}
-	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more.
-	is_old = look_up != nil && (!fits || now - claims.made > app.token.every || claims.made - now > MINUTE)
+	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more. With
+	// @every("0s") none is fresh, whenever it was made.
+	is_old = look_up != nil && (!fits || app.token.every == 0 || now - claims.made > app.token.every || claims.made - now > MINUTE)
 	return claims, is_old, .None
 }
 
