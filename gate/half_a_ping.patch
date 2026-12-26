@@ -6,11 +6,11 @@ shows: :a_message_that_has_begun_has_to_end()]
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin
-@@ -147,7 +147,6 @@
+@@ -342,7 +342,6 @@
  	}
  	if ws.drained(d) || c.flags & {.Leaving, .Over} != {} {
  		give_back(c)
 -		c.began = 0
- 	} else if d.buf == worker.shared && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
+ 	} else if is_shared(d.buf) && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
  		give_back(c)
  		say_goodbye(c, NO_ROOM)

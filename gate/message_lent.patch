@@ -2,16 +2,16 @@ A turn that waits looks for its message in the memory where the messages of othe
 
 expect: test FAILED
 first: runik
-shows: :an_answer_from_another_thread_comes_back()]
+shows: a turn waits that should not, and its message is no longer there
 
 --- a/runik/messages.odin
 +++ b/runik/messages.odin
-@@ -125,7 +125,7 @@
+@@ -162,7 +162,7 @@
  		return
  	}
- 	// The buffer is for the next connection as soon as this returns, and the turn may wait for the database.
--	talk.message = strings.clone(string(payload), http.arena_allocator(&talk.turn))
-+	talk.message = string(payload)
- 	answer_message(c)
- 
- 	takes_bytes :: proc(r: ^Route) -> bool {
+ 	// The buffer is for the next connection as soon as this returns, and a turn that has to wait comes back later.
+-	comes_back := DEV || may_wait(talk.front.app, talk.who.route)
++	comes_back := DEV
+ 	talk.message = string(payload)
+ 	if comes_back {
+ 		talk.message = strings.clone(talk.message, http.arena_allocator(&talk.turn))

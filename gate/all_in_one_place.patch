@@ -1,0 +1,17 @@
+Many receive one after the other before anything is read, and all of them into the same place.
+
+expect: test FAILED
+first: runik/live
+shows: :a_slow_answer_keeps_no_other_waiting()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -137,7 +137,7 @@
+ 					w.used = SHARED // it reads on into the same place, so nobody else may receive behind it
+ 				} else {
+ 					c.codec.cap = c.codec.tail
+-					w.used += (c.codec.tail + 63) & ~u32(63)
++					w.used = 0
+ 				}
+ 			}
+ 			batch[n] = c

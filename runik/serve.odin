@@ -346,6 +346,20 @@ runs_here :: proc(t: ^Turn) -> bool {
 	return t.app.sandbox.ready != nil || !(t.route.waits || hashes(t.route) || stores(t) && t.app.adapter != nil)
 }
 
+// may_wait says whether a turn of this operation can still be under way when `start` comes back.
+@(private)
+may_wait :: proc(app: ^App, r: ^Route) -> bool {
+	if app.sandbox.ready == nil {
+		return true // it runs on a thread of its own
+	}
+	for part in r.when_old {
+		if part.route.waits || part.route.hashes || part.route.stores && app.adapter != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // run_elsewhere gives a turn to the thread of run_native. It stays where it is until `over`.
 @(private)
 run_elsewhere :: proc(front: ^Front, job: ^Job) {

@@ -108,6 +108,7 @@ take_over :: proc(ctx: ^http.Ctx, err: http.Send_Error) {
 		c.flags += {.Unread} // nobody knows, so the first read has a look
 	}
 	c.opened = now()
+	worker.now = c.opened
 	c.heard = c.opened
 	start_heartbeat(c.address.hub.period)
 

@@ -1,0 +1,17 @@
+The kernel takes a part of a large message, and the rest of it is forgotten.
+
+expect: test FAILED
+first: runik/live
+shows: :a_wrong_frame_takes_no_answer_away()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -381,7 +381,7 @@
+ 	}
+ 	has_taken(c, went)
+ 	left := size + len(payload) - went
+-	if left == 0 {
++	if left >= 0 {
+ 		return
+ 	}
+ 	space, ok := make_room_to_send(c, left)

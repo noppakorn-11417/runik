@@ -52,12 +52,22 @@ The heartbeat goes to every connection once in a period, such as 30 seconds. Who
 |---|---|---|
 | Runs on | macOS and Linux | Linux 6.12 and later, where io_uring is allowed. A variant without the newest part, for 6.1 and later, passes the same checks, but no older kernel was tried |
 | Waits with | a poll of nbio for each connection | one receive for each connection, which stays armed (multishot) |
-| Receives into | a buffer that the connection borrows from its thread, and gives back when nothing is left in it | buffers that all connections of a thread share. The kernel takes from one only when bytes are there |
+| Receives into | memory that all connections of a thread share. The rest of a message that is not all there goes to a buffer of its connection | buffers that all connections of a thread share. The kernel takes from one only when bytes are there |
 | Sends with | one `send` for each connection | one system call for all answers of a round |
 | System calls for a small message | 2.1. uWebSockets has the same | 0.02 with 64 busy clients |
-| Large messages, from 16 KB on | one connection from the receive to the send, then the next | the same way as `direct` |
+| Large messages | from 4 KB on they go out from where the handler has left them, without a copy | from 16 KB on one connection from the receive to the send, then the next |
 
 When a thread starts, it tries to make the ring with all that it needs. When the kernel says no, it takes `direct`, and the app says so once. In Docker that is the ordinary case, because its usual settings forbid io_uring. A switch picks one of the two for the tests.
+
+### A round of `direct`
+
+A connection could go from its receive through its turn to its send, and then comes the next. Each of these three then finds in the processor what the one before has left there, because the kernel, the sandbox and the kernel again have little in common. With four or more busy clients that costs more than the work itself: a turn that takes 0.4 microseconds after another turn took 1.2 between a receive and a send. So when something comes for four or more at once, they go through it together:
+
+1. Up to 64 of them receive, one behind the other into the memory that they share. It ends sooner when half of that is taken, so that a message of 64 KB does not come in two pieces.
+2. Their messages are read and answered.
+3. Their answers go out.
+
+Nobody waits long for the others: when the first answer is there for a tenth of a millisecond, all that are there go out. A few clients have nothing to gain from a round, so they are answered at once.
 
 ### A round of `ring`
 

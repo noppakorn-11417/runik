@@ -78,7 +78,8 @@ Flag :: enum u8 {
 	Must_Leave, // it leaves as soon as that answer is there
 	Full,       // it does not take what it is sent, so nothing of it is read
 	Slow,       // it took too little of that between two visits of the heartbeat
-	Due,        // it stands in the line for the next tick
+	Due,        // it stands in the line for the next round
+	Came,       // and has to receive then, because something came
 	Leaving,    // nothing of it is read any more: a close frame waits or has gone, or the client has ended its half
 	Silent,     // the client has ended its half
 	Gone,       // all that waited has gone, and what still comes is thrown away
@@ -93,7 +94,8 @@ Flag :: enum u8 {
 // Connection is one WebSocket, or a free place for one. Its first two fields say which.
 Connection :: struct #align (64) {
 	next:     ^Connection, // of the free places
-	flags:    bit_set[Flag; u16],
+	flags:    bit_set[Flag; u32],
+	taken:    u32,             // bytes that the client took since the last visit of the heartbeat
 	code:     u16,             // of its close frame, once that is known. When it is over: 1005 for one without a code, 1006 for none
 	received: u32,             // messages
 	sent:     u32,
@@ -106,7 +108,6 @@ Connection :: struct #align (64) {
 	codec:    ws.Decoder,      // what came and was not read. Without a buffer when that is nothing
 	out:      Out,             // what waits to go out
 	heard:    i64,             // when something came the last time
-	taken:    int,             // bytes that the client took since the last visit of the heartbeat
 	began:    i64,             // when the message began whose end is not there yet, or 0
 	opened:   i64,
 }
@@ -124,8 +125,12 @@ Worker :: struct {
 	free:         ^Connection,
 	open:         int,
 	shared:       [^]u8,                // what all connections receive into
-	line, passed: [dynamic]^Connection, // those that go on in the next tick
-	is_due:       bool,                 // that tick was asked for
+	used:         u32,                  // so much of it is taken in this round
+	line, passed: [dynamic]^Connection, // those that have their turn in the next round
+	is_due:       bool,                 // that round was asked for
+	now:          i64,                  // the time of what is received
+	tick:         time.Time,            // in which something came the last time
+	came, before: int,                  // for so many in that tick, and in the one before
 	is_closing:   bool,                 // nobody new gets in
 	last_call:    ^nbio.Operation,
 	current:      ^Connection,          // whose messages are read at the moment
@@ -188,6 +193,14 @@ give_place :: proc(c: ^Connection) {
 // read goes through the messages that came, gives each of them to the address, and sends what that answered.
 @(private)
 read :: proc(c: ^Connection) {
+	answer_all(c)
+	flush(c)
+	wait(c)
+}
+
+// answer_all is the part of `read` before anything is sent.
+@(private)
+answer_all :: proc(c: ^Connection) {
 	worker.current = c
 	messages: for count := 0; c.flags & {.Busy, .Leaving, .Over} == {}; {
 		if .Must_Leave in c.flags {
@@ -228,8 +241,6 @@ read :: proc(c: ^Connection) {
 	}
 	worker.current = nil
 	put_away(c)
-	flush(c)
-	wait(c)
 }
 
 // hold keeps the next message back until `go_on`, as while a message has no answer.
@@ -247,7 +258,7 @@ go_on :: proc(c: ^Connection) {
 	}
 }
 
-// go_on_later brings a connection back in the next tick.
+// go_on_later brings a connection back in the next round.
 @(private)
 go_on_later :: proc(c: ^Connection) {
 	w := &worker
@@ -257,23 +268,10 @@ go_on_later :: proc(c: ^Connection) {
 	c.flags += {.Due}
 	w.line.allocator = runtime.heap_allocator()
 	append(&w.line, c)
-	if w.is_due {
-		return
+	if !w.is_due {
+		w.is_due = true
+		nbio.next_tick(proc(_: ^nbio.Operation) { round() })
 	}
-	w.is_due = true
-	nbio.next_tick(proc(_: ^nbio.Operation) {
-		w := &worker
-		w.is_due = false
-		w.line, w.passed = w.passed, w.line
-		for c in w.passed {
-			c.flags -= {.Due}
-			switch {
-			case .Over not_in c.flags: read(c)
-			case .Busy not_in c.flags: end(c)
-			}
-		}
-		clear(&w.passed)
-	})
 }
 
 // send sends a message. When the connection is about to end, nobody hears it.
@@ -281,7 +279,11 @@ send :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	if c.flags & {.Leaving, .Over} != {} {
 		return
 	}
-	put(c, opcode, payload)
+	if len(payload) >= LARGE && c.tls == nil && c.writing == nil && waiting(c) == 0 {
+		send_large(c, opcode, payload)
+	} else {
+		put(c, opcode, payload)
+	}
 	c.sent += 1
 	if worker.current != c {
 		flush(c)
@@ -342,7 +344,7 @@ make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
 // held_by is what a connection has of the memory of its thread.
 @(private)
 held_by :: proc(c: ^Connection) -> int {
-	return int(c.out.cap) + (int(c.codec.cap) if c.codec.buf != worker.shared else 0)
+	return int(c.out.cap) + (int(c.codec.cap) if !is_shared(c.codec.buf) else 0)
 }
 
 // leave ends a connection in good order: the close frame goes out behind everything that waits. When a message has no

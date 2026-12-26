@@ -129,6 +129,8 @@ Answer :: struct {
 	type:    ^runtime.Type_Info, // of each value
 	values:  []rawptr,
 	is_list: bool,
+	are_all: bool, // `texts` says all that a value points at
+	texts:   Texts,
 	size:    int,
 }
 
@@ -730,9 +732,10 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 	}
 	v.answer = {}
 	memory := memory_of(v, inside)
-	question: Question
+	question: Question // it points at nothing, so it is only copied
 	taken := v.taken
-	if copy_out(v, memory, u64(u32(values[0].i32)), type_info_of(Question), &question, 0) {
+	if bytes, is_there := reach(v, memory, u64(u32(values[0].i32)), 1, size_of(Question)); is_there {
+		mem.copy_non_overlapping(&question, raw_data(bytes), size_of(Question))
 		v.taken = taken
 		is_new := question.verb <= .Query && v.turn != nil && v.turn.asked >= len(v.turn.heard)
 		// A new question to the database and its answer have to last as long as the turn, because the handler may
@@ -777,7 +780,7 @@ on_take :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Va
 		stop(v, "it wants the answer where there is no room for it")
 		return wasmtime.trap_new("", 0)
 	}
-	write_answer(memory, to, v.answer)
+	write_answer(memory, to, &v.answer)
 	v.answer = {}
 	return nil
 }
@@ -863,8 +866,12 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		}
 		return stop(v, "it asks for what a step before it has returned, and there is no such step")
 	case .Finish:
-		done: Finish
-		copy_out(v, memory, q.value, type_info_of(Finish), &done, 0) or_return
+		done: Finish // its message is all that it points at, and there is one only when it failed
+		bytes := reach(v, memory, q.value, 1, size_of(Finish)) or_return
+		mem.copy_non_overlapping(&done, raw_data(bytes), size_of(Finish))
+		if done.failure > 0 {
+			copy_text_out(v, memory, &done.message) or_return
+		}
 		if done.used > u64(len(memory)) {
 			return stop(v, "it was given more memory than there is")
 		}
@@ -1099,11 +1106,12 @@ one_value :: proc(value: rawptr) -> []rawptr {
 @(private = "file")
 prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 	v.answer = answer
+	texts := &v.answer.texts
+	v.answer.are_all = add_texts(texts, answer.type, 0)
 	size := size_of(Slice_Inside) if answer.is_list else 0
 	size += len(answer.values) * mem.align_forward_int(answer.type.size, 8)
-	texts, are_all := texts_of(answer.type)
 	for value in answer.values {
-		if are_all {
+		if v.answer.are_all {
 			for at in texts.at[:texts.count] {
 				size += len((^string)(uintptr(value) + at)^)
 			}
@@ -1121,7 +1129,7 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 
 // Texts is where the texts of a type are, when it points at nothing else. A list of rows asks for them once, and not
 // for the type of every field of every row.
-@(private = "file")
+@(private)
 Texts :: struct {
 	at:    [16]uintptr,
 	count: int,
@@ -1204,7 +1212,7 @@ json_size_behind :: proc(value: ^Json) -> (size: int) {
 }
 
 @(private = "file")
-write_answer :: proc(memory: []byte, to: int, answer: Answer) {
+write_answer :: proc(memory: []byte, to: int, answer: ^Answer) {
 	at := to
 	if answer.is_list {
 		(^Slice_Inside)(&memory[to])^ = {
@@ -1215,14 +1223,14 @@ write_answer :: proc(memory: []byte, to: int, answer: Answer) {
 	}
 	size := answer.type.size
 	free := at + len(answer.values) * size
-	texts, are_all := texts_of(answer.type)
+	texts := &answer.texts
 	for value, i in answer.values {
 		if size == 0 {
 			break
 		}
 		row := rawptr(&memory[at + i * size])
 		mem.copy(row, value, size)
-		if are_all {
+		if answer.are_all {
 			for text in texts.at[:texts.count] {
 				copy_text_in(memory, &free, rawptr(uintptr(row) + text))
 			}

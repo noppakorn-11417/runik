@@ -6,12 +6,12 @@ shows: are kept for each client that has sent 100 bytes
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin
-@@ -148,7 +148,7 @@
+@@ -343,7 +343,7 @@
  	if ws.drained(d) || c.flags & {.Leaving, .Over} != {} {
  		give_back(c)
  		c.began = 0
--	} else if d.buf == worker.shared && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
-+	} else if d.buf == worker.shared && !move_to_own(c, int(ws.wanted(d))) {
+-	} else if is_shared(d.buf) && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
++	} else if is_shared(d.buf) && !move_to_own(c, int(ws.wanted(d))) {
  		give_back(c)
  		say_goodbye(c, NO_ROOM)
  	}

@@ -818,6 +818,123 @@ who_has_caught_up_is_asked_first :: proc(t: ^testing.T) {
 	all_over(t, &trial, 1)
 }
 
+// Whoever goes on after an answer stands in one round with others for whom something came. More of its own may be there
+// already, and with TLS nothing tells of that. The next message has to find a place in the round. And when that is only half
+// a message, who was told to leave meanwhile does not wait for the rest of it.
+@(test)
+who_goes_on_in_a_round_misses_nothing :: proc(t: ^testing.T) {
+	@(static) late, other: ^Connection // late: atomic
+	@(static) is_sent, leaves: bool // is_sent: atomic
+	late, other, is_sent, leaves = nil, nil, false, false
+	trial: Trial
+	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		switch what := string(payload); what {
+		case "answer me later":
+			sync.atomic_store(&late, c)
+			return
+		case "I am the other one":
+			other = c
+		case "hold", "both go on":
+			sync.post(&container_of(c.address, Trial, "address").came)
+			for !sync.atomic_load(&is_sent) {
+				time.sleep(time.Millisecond)
+			}
+			sync.atomic_store(&is_sent, false)
+			if what == "hold" {
+				break
+			}
+			send(late, .Text, transmute([]u8)string("the answer"))
+			if leaves {
+				leave(late, 1001)
+			}
+			go_on(late)
+			nbio.remove(other.reading)
+			other.reading = nil
+			other.flags += {.Came}
+			go_on_later(other)
+		}
+		echo(c, opcode, payload)
+	}
+	start(&trial)
+	defer stop(t, &trial)
+	boss, first, second := connect(t, &trial), connect(t, &trial), connect(t, &trial)
+	defer hang_up(&boss)
+	defer hang_up(&first)
+	defer hang_up(&second)
+	text :: proc(s: string) -> []u8 {return frame(TEXT, transmute([]u8)s)}
+	expect_text :: proc(t: ^testing.T, c: ^Client, s: string, loc := #caller_location) {expect_message(t, c, transmute([]u8)s, loc)}
+	// is_there is said when all that was sent is there, and lets the thread of the server go on.
+	is_there :: proc() {
+		time.sleep(10 * time.Millisecond)
+		sync.atomic_store(&is_sent, true)
+	}
+	say(&second, text("I am the other one"))
+	expect_text(t, &second, "I am the other one")
+	for is_half in ([2]bool{false, true}) {
+		leaves = is_half
+		sync.atomic_store(&late, nil)
+		say(&boss, text("hold"))
+		sync.wait(&trial.came)
+		say(&first, text("answer me later"))
+		next := sealed(&first, text("next"))
+		net.send_tcp(first.socket, next[:len(next) / 2] if is_half else next)
+		is_there()
+		expect_text(t, &boss, "hold")
+		for sync.atomic_load(&late) == nil {
+			time.sleep(time.Millisecond)
+		}
+		say(&boss, text("both go on"))
+		sync.wait(&trial.came)
+		for number in ([]string{"one", "two", "three"}) {
+			say(&second, text(number))
+		}
+		is_there()
+		expect_text(t, &boss, "both go on")
+		expect_text(t, &first, "the answer")
+		if is_half {
+			expect_close(t, &first, 1001)
+		} else {
+			expect_text(t, &first, "next")
+		}
+		for number in ([]string{"one", "two", "three"}) {
+			expect_text(t, &second, number)
+		}
+	}
+}
+
+// When something comes from many at once, all of it is read before anything is answered, and answered before anything is
+// sent. But nobody waits for the slow answers of all the others.
+@(test)
+a_slow_answer_keeps_no_other_waiting :: proc(t: ^testing.T) {
+	trial: Trial
+	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		time.sleep(20 * time.Millisecond)
+		echo(c, opcode, payload)
+	}
+	start(&trial)
+	defer stop(t, &trial)
+	clients: [10]Client
+	for &c in clients {
+		c = connect(t, &trial)
+	}
+	defer for &c in clients {
+		hang_up(&c)
+	}
+	// The answer to the first one takes a while, so what the others say is there all at once.
+	message := transmute([]u8)string("hello")
+	for &c in clients {
+		say(&c, frame(TEXT, message))
+	}
+	came: [len(clients)]time.Tick
+	for &c, i in clients {
+		expect_message(t, &c, message)
+		came[i] = time.tick_now()
+	}
+	// The first of them are few, and are answered one by one anyway.
+	apart := time.tick_diff(came[len(came) - 4], came[len(came) - 1])
+	testing.expectf(t, apart > 40 * time.Millisecond, "the last four answers take 20ms each, and came within %v", apart)
+}
+
 // The pings of many go out one after the other over the round, and not all at once.
 @(test)
 the_heartbeat_takes_its_time :: proc(t: ^testing.T) {
