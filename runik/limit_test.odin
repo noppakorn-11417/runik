@@ -73,6 +73,28 @@ the_eleventh_in_a_minute_is_too_many :: proc(t: ^testing.T) {
 	}
 }
 
+// Whoever knew which addresses share a counter could keep somebody out with another address. So each time that an app
+// opens, and for each operation, a key that nobody knows picks the counter.
+@(test)
+nobody_knows_who_shares_a_counter :: proc(t: ^testing.T) {
+	keys: [4]type_of(Limit{}.key)
+	for i in 0 ..< 2 {
+		app: App
+		testing.expect_value(t, open(&app, proc(app: ^App) {
+			route(app, "POST /try", type_of(try), try, at_most = {1, "1h", "email"})
+			route(app, "POST /again", type_of(try), try, at_most = {1, "1h", "email"})
+		}), "")
+		keys[2 * i], keys[2 * i + 1] = app.routes[0].limit.key, app.routes[1].limit.key
+		close(&app)
+	}
+	for key, i in keys {
+		testing.expect(t, key != {}, "anybody knows this key")
+		for other in keys[:i] {
+			testing.expect(t, key != other, "two keys are the same")
+		}
+	}
+}
+
 // Many threads count together, and none of them is lost.
 @(test)
 threads_count_together :: proc(t: ^testing.T) {
