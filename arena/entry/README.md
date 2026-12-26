@@ -1,6 +1,6 @@
 # runik
 
-[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1 and the two of the Database board.
+[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1, the two of the Database board and the three of WebSocket.
 
 | File | What it is |
 |---|---|
@@ -22,6 +22,7 @@ These files are the app `arena` of the framework's repository, where stories say
 - **`/json`:** the document is copied into the memory of the sandbox, so it holds its own copy of every key and every string. The handler turns the lists around there, and the framework writes the answer from a copy that came out of the sandbox.
 - **`/json/{count}`:** the items are in memory as values. Each request makes its own items, with their totals, and writes them as JSON, and compresses them when the client takes that.
 - **`/delay/{ms}`:** the wait is a timer of the event loop. No thread sleeps.
+- **`/ws`:** every message is an operation of the contract, like a request. It runs the handler in the sandbox, and what that returns goes back as one frame, text as text and bytes as bytes. The framework answers each upgrade itself and works out `Sec-WebSocket-Accept` from the key of the request. When messages come from many clients at once, it receives from up to 64 of them, then runs the handler for each message, and then sends. The answers to several messages of one client leave in one write. All of that happens behind the handler, and the entry cannot change it.
 - **HTTPS:** OpenSSL 3 of the distribution, with TLS 1.2 and 1.3, on the same event loops as the plain port.
 - Postgres is reached through the asynchronous calls of libpq. A query is prepared once for each connection, and each request runs its own. `DATABASE_CONNECTIONS` is the framework's setting for all connections of the app together, and the image takes it from `DATABASE_MAX_CONN`.
 - Every value in the page is escaped by the framework. There is no way to switch that off.
@@ -36,6 +37,7 @@ These files are the app `arena` of the framework's repository, where stories say
   - `--data /data`: read the rows of a `@data` model from this folder, and not from inside the program.
   - `--no-database`: only when there is no `DATABASE_URL`. The framework does not open an app with tables without its database otherwise.
   - `--address`, `--https`, `--certificate` and `--key`: where it can be reached.
+- **It sends a Ping of its own** on a WebSocket to a client that has said nothing for at least 15 seconds, so that it finds out who is gone. That is the framework's heartbeat, and there is no option to switch it off. A client of the load is never silent for so long.
 - **When the database cannot be reached** it answers 503 and not the empty list. The framework does this for every operation, because a client could take the empty list for the truth.
 - **It makes roles in the database.** Each operation runs with a role that may do what the contract says and no more. The two tables are only read, and not changed in any way.
 

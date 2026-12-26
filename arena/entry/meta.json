@@ -5,10 +5,11 @@
   "type": "experimental",
   "mode": "tuned",
   "completeness": { "routing": true, "middleware": false, "request": false, "response": false },
-  "description": "A web framework for Odin. A contract in TypeSpec says what an API promises and which tables each operation may touch. Handlers run in a WebAssembly sandbox (wasmtime) on the event loops of the framework's HTTP server, one for each CPU. That server started as core:http/server of Odin, and also answers HTTPS through OpenSSL 3. SQL stands in files and goes to Postgres through the asynchronous calls of libpq, prepared once for each connection. fortunes goes into a page written in Mustache, where every value is escaped. Tuned because the framework has no release yet, so it is pinned to a commit of its main branch. Odin is release dev-2026-12a.",
+  "description": "A web framework for Odin. A contract in TypeSpec says what an API promises and which tables each operation may touch. Handlers run in a WebAssembly sandbox (wasmtime) on the event loops of the framework's HTTP server, one for each CPU. That server started as core:http/server of Odin, and also answers HTTPS through OpenSSL 3. SQL stands in files and goes to Postgres through the asynchronous calls of libpq, prepared once for each connection. fortunes goes into a page written in Mustache, where every value is escaped. Each message of a WebSocket runs a handler in the sandbox, as a request does. Tuned because the framework has no release yet, so it is pinned to a commit of its main branch. Odin is release dev-2026-12a.",
   "repo": "https://github.com/noppakorn-11417/runik",
   "enabled": true,
-  "tests": ["baseline", "limited-conn", "async", "latency-10k", "latency-1m", "connections-1m", "json", "json-comp", "json-tls", "8gbit", "async-db", "fortunes"],
+  "tests": ["baseline", "limited-conn", "async", "latency-10k", "latency-1m", "connections-1m", "json", "json-comp", "json-tls", "8gbit", "async-db", "fortunes", "echo-ws", "echo-ws-pipeline", "echo-ws-limited"],
+  "spec": ["ws"],
   "resilience": true,
   "maintainers": ["noppakorn-11417"]
 }
