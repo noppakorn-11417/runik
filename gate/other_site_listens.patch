@@ -1,0 +1,18 @@
+A page of another site gets a WebSocket, although it can read what comes over that. A request for one is a GET, and the
+app only looks where a request comes from when it changes something.
+
+expect: test FAILED
+first: runik
+shows: :a_page_of_another_site_gets_no_websocket()]
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -463,7 +463,7 @@
+ 	stranger: Stranger
+ 	// A page can read what comes from a WebSocket at another site, which it cannot with a request. So there it counts for
+ 	// a GET too, and in every app.
+-	if (app.has_cookies && method != "GET" || route.messages) && !is_friend && is_from_elsewhere(ctx) {
++	if app.has_cookies && method != "GET" && !is_friend && is_from_elsewhere(ctx) {
+ 		stranger = .Elsewhere
+ 	} else if route.caller != nil {
+ 		token: string

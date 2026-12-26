@@ -33,6 +33,8 @@ Trial :: struct {
 	is_open: sync.Sema,
 	port:    int,
 	ended:   int, // atomic: how many connections are over
+	code:    u16, // atomic: how the last one of them ended
+	slow:    int, // atomic: and how many because they took too long
 	came:    sync.Sema, // for a test that has to know that a message is there
 }
 
@@ -51,6 +53,10 @@ start :: proc(trial: ^Trial) {
 		trial.address.on_message = echo
 	}
 	trial.address.on_end = proc(c: ^Connection) {
+		sync.atomic_store(&(^Trial)(c.data).code, c.code)
+		if c.code == TOO_SLOW {
+			sync.atomic_add(&(^Trial)(c.data).slow, 1)
+		}
 		sync.atomic_add(&(^Trial)(c.data).ended, 1)
 	}
 	trial.runs = thread.create_and_start_with_poly_data(trial, proc(trial: ^Trial) {
@@ -555,6 +561,35 @@ every_way_to_leave_is_noticed :: proc(t: ^testing.T) {
 	testing.expect_value(t, sync.atomic_load(&trial.server.threads[0].held), 0)
 }
 
+// The code says how a connection has ended, also when nobody said goodbye.
+@(test)
+the_code_says_how_it_ended :: proc(t: ^testing.T) {
+	trial: Trial
+	start(&trial)
+	defer stop(t, &trial)
+	for end, i in ([]struct {
+		says:   []u8,
+		resets: bool,
+		code:   u16,
+	}{
+		{says = goodbye(), code = 1000},
+		{says = frame(CLOSE, {0x0F, 0xA1}), code = 4001},
+		{says = frame(CLOSE, nil), code = 1005},
+		{says = {0xF1, 0x80}, code = 1002},
+		{code = 1006},
+		{code = 1006, resets = true},
+	}) {
+		c := connect(t, &trial)
+		say(&c, end.says)
+		if end.says != nil {
+			hear(&c)
+		}
+		hang_up(&c, end.resets)
+		all_over(t, &trial, i + 1)
+		testing.expect_value(t, sync.atomic_load(&trial.code), end.code)
+	}
+}
+
 // An answer that needs a while: the next message waits for it, and nothing is lost when the client leaves meanwhile.
 @(test)
 an_answer_can_come_later :: proc(t: ^testing.T) {
@@ -714,8 +749,9 @@ who_gives_no_sign_of_life_is_closed :: proc(t: ^testing.T) {
 		say(&stays, frame(0x8A, event.payload))
 	}
 	testing.expectf(t, pings >= 3 && pings <= 5, "%d pings in four rounds", pings)
-	// The others are over by now, and this one is not.
+	// The others are over by now, and this one is not. One of them has said goodbye.
 	testing.expect_value(t, sync.atomic_load(&trial.ended), 3)
+	testing.expect_value(t, sync.atomic_load(&trial.slow), 2)
 	say(&stays, frame(TEXT, transmute([]u8)string("still here")))
 	expect_message(t, &stays, transmute([]u8)string("still here"))
 }

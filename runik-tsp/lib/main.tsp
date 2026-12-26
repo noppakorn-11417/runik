@@ -159,5 +159,12 @@ extern dec page(target: Operation, file: valueof string);
  */
 extern dec waits(target: Operation);
 
+/**
+ * The address is a WebSocket, and every message is a turn of this operation. What stands in the path and in the query
+ * comes once, with the request for it, and everything else with each message, as it would in a body. The answers come in
+ * the order of the messages, and by its field `error` a client knows that a message has failed.
+ */
+extern dec messages(target: Operation);
+
 /** What to ask another service, or a job of our own, once the operation has succeeded. Not supported yet. */
 extern dec calls(target: Operation, ...operations: Operation[]);

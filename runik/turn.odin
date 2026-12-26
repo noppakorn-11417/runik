@@ -46,6 +46,7 @@ App :: struct {
 	quiet:       bool, // serve writes no line for each request
 	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
 	has_cookies: bool, // an operation takes the token of its caller from a cookie, or gives one out, see cookie.odin
+	has_messages: bool, // an operation has its turns from the messages of a WebSocket, see messages.odin
 	plain_cookie: bool, // serve gives out one that works without HTTPS
 	origins:     []string, // other sites whose pages may call the app, as in https://www.example.com
 	headers:     [][2]string, // a name and a value, for pages and files of web
@@ -219,6 +220,7 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	}
 	for r in app.routes {
 		app.has_cookies ||= .Cookie in r.takes || r.gives == .Cookie
+		app.has_messages ||= r.messages
 	}
 	when MODULE != "" {
 		if module != nil {
@@ -346,6 +348,10 @@ read_request :: proc(app: ^App, method, target, body: string, admitted := Admitt
 		}
 		out = refuse(405, "method_not_allowed", method)
 		out.allow = allow
+		return
+	}
+	if route.messages && admitted.route == nil {
+		out = no_websocket() // this is a request, and only a message has an input for it
 		return
 	}
 	if route.caller != nil && admitted.caller == nil {

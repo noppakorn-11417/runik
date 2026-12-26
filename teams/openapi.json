@@ -313,6 +313,109 @@
           }
         }
       }
+    },
+    "/teams/{team}/notes/search": {
+      "get": {
+        "operationId": "TeamNotes_search",
+        "description": "The newest notes with this in their title. Every message is what stands in the box for the search by now.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "From now on the connection is a WebSocket."
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unauthenticated"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A page of another site sent the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSite"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "The address is a WebSocket, and the request does not ask for one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpgradeRequired"
+                }
+              }
+            }
+          }
+        },
+        "x-messages": {
+          "message": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 80
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              }
+            }
+          },
+          "answer": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Note"
+                    }
+                  },
+                  {
+                    "$ref": "#/components/schemas/Invalid"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NoMember"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   },
   "security": [
@@ -494,6 +597,26 @@
             "type": "string",
             "enum": [
               "unauthenticated"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpgradeRequired": {
+        "type": "object",
+        "description": "The address is a WebSocket, and the request does not ask for one.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "upgrade_required"
             ]
           },
           "message": {

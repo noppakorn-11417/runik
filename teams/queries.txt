@@ -1,0 +1,3 @@
+search.sql    WS /teams/:team/notes/search, in team_notes_search
+    $1 is input.team, $2 is input.title
+    reads notes (all columns)

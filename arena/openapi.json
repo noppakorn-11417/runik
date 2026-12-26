@@ -386,6 +386,64 @@
           }
         }
       }
+    },
+    "/ws": {
+      "get": {
+        "operationId": "ws",
+        "description": "Sends back every message, text as text and bytes as bytes.",
+        "parameters": [],
+        "responses": {
+          "101": {
+            "description": "From now on the connection is a WebSocket."
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A page of another site sent the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CrossSite"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "The address is a WebSocket, and the request does not ask for one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpgradeRequired"
+                }
+              }
+            }
+          }
+        },
+        "x-messages": {
+          "message": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          },
+          "answer": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -623,6 +681,46 @@
             "type": "string",
             "enum": [
               "invalid"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CrossSite": {
+        "type": "object",
+        "description": "A page of another site sent the request.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "cross_site"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpgradeRequired": {
+        "type": "object",
+        "description": "The address is a WebSocket, and the request does not ask for one.",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "upgrade_required"
             ]
           },
           "message": {

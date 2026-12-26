@@ -62,7 +62,7 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@hashes", "@atMost", "@useAuth", "@before", "@after",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@messages", "@hashes", "@atMost", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
   Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@hashes", "@useAuth"],
@@ -83,6 +83,7 @@ const TAKEN_CLAIMS = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"];
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const BODILESS = ["get", "delete", "head"];
+const VERBS = ["@get", "@put", "@post", "@patch", "@delete", "@head"];
 
 export function readContract(program, lib) {
   // Point at the name of a thing: with decorators above it, it starts some lines earlier.
@@ -106,6 +107,7 @@ export function readContract(program, lib) {
   const uniques = program.stateMap(lib.stateKeys.uniques);
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
+  const messages = program.stateSet(lib.stateKeys.messages);
   const hashes = program.stateSet(lib.stateKeys.hashes);
   const limits = program.stateMap(lib.stateKeys.limits);
   const tokens = program.stateMap(lib.stateKeys.tokens);
@@ -433,7 +435,15 @@ export function readContract(program, lib) {
   contract.steps = [...steps.values()];
   const lookUp = readLookUp();
   contract.lookUp = lookUp;
-  for (const http of operations.filter(({ operation }) => !stepOps.has(operation))) contract.operations.push(readOperation(http));
+  const callable = operations.filter(({ operation }) => !stepOps.has(operation));
+  for (const http of callable) contract.operations.push(readOperation(http));
+  // An address has one GET, and the request for a WebSocket is one.
+  const isGet = ({ verb, operation }) => verb === "get" || messages.has(operation);
+  const anyNames = (path) => path.replace(/\{[^}]*\}/g, "{}");
+  for (const http of callable.filter(({ operation }) => messages.has(operation))) {
+    const other = callable.find((other) => other !== http && isGet(other) && anyNames(other.path) === anyNames(http.path));
+    if (other !== undefined) contradict(http.operation, `a WebSocket begins with a GET, and ${other.operation.name} answers that at this address`);
+  }
   return contract;
 
   // Whether a type is one that `isWanted` knows, or has one inside, in a list or a model.
@@ -733,7 +743,7 @@ export function readContract(program, lib) {
   function readOperation(http) {
     const op = http.operation;
     checkDecorators(op);
-    const verb = http.verb;
+    const verb = messages.has(op) ? "ws" : http.verb;
     const { name, handler } = readNames(op);
 
     for (const segment of http.path.split("/")) {
@@ -758,9 +768,11 @@ export function readContract(program, lib) {
       if (!/^pages\/[A-Za-z0-9_-]+\.html$/.test(page)) contradict(op, 'a page is a file in the folder pages, as in @page("pages/note.html")');
       if (!contract.models.some((model) => model.name === answers.data)) contradict(op, "what goes into a page is a model, so that its values have names");
     }
+    if (messages.has(op)) checkMessages(op, answers);
     return {
       name,
       handler,
+      verb: http.verb, // for TypeSpec, which knows no WebSockets
       pattern: `${verb.toUpperCase()} ${http.path.replace(/\{([^}]+)\}/g, ":$1")}`,
       docs: docs(op),
       caps,
@@ -776,6 +788,17 @@ export function readContract(program, lib) {
       login: carriersOf(op).map(loginPageOf).find((page) => page !== ""),
       ...answers,
     };
+  }
+
+  // What an operation cannot have when its turns come from messages.
+  function checkMessages(op, { data, gives }) {
+    const verb = op.decorators.find(({ definition }) => VERBS.includes(definition?.name));
+    if (verb !== undefined) contradict(verb.node ?? op, `the address of an operation with @messages is a WebSocket, and that has no verb: leave out ${verb.definition.name}`);
+    if (pages.has(op)) contradict(op, "a message has an answer, and no page");
+    if (waits.has(op)) contradict(op, "an operation with @messages cannot have @waits");
+    if (gives !== undefined) contradict(op, "a message has an answer, and that cannot be a token: somebody logs in with a request");
+    const answer = contract.models.find((model) => model.name === data);
+    if (answer?.fields.some(({ wire }) => wire === "error")) contradict(op, `by the field error a client knows that a message has failed, and ${data} has one too`);
   }
 
   // How often somebody may ask an operation, by a field of what they send.
@@ -814,9 +837,9 @@ export function readContract(program, lib) {
   // Path, query and body come together in one struct, so each name is used once. A field without a mark comes
   // from the path when the pattern names it, else from the query of a GET or DELETE, and from the JSON object of
   // the body of everything else. A field that comes from the query of a request with a body says so, and so does
-  // one that is the whole body.
+  // one that is the whole body. A message is such a body.
   function readInput(http) {
-    const isBodiless = BODILESS.includes(http.verb);
+    const isBodiless = BODILESS.includes(http.verb) && !messages.has(http.operation);
     const fields = [];
     const names = new Map();
     const add = (property, wire, parameter = property, from = undefined) => {

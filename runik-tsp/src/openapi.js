@@ -15,6 +15,7 @@ const OURS = {
   400: ["Invalid", failure("invalid", "The request does not fit the contract.")],
   401: ["Unauthenticated", failure("unauthenticated", "There is no login, or it is over.")],
   403: ["CrossSite", failure("cross_site", "A page of another site sent the request.")],
+  426: ["UpgradeRequired", failure("upgrade_required", "The address is a WebSocket, and the request does not ask for one.")],
   429: ["TooMany", failure("too_many", "Too many requests like this one came in a short time.")],
 };
 
@@ -49,6 +50,25 @@ const COOKIES = {
   Cookie: withCookie("The login of the client, which no script can read."),
   NoCookie: withCookie("It takes the login of the client away."),
 };
+
+// OpenAPI knows no WebSockets. So an operation with @messages stands there as the GET that asks for one, and what goes
+// over it is in `x-messages`: what a client sends, and what comes back for that.
+function asMessages(operation) {
+  const { requestBody, responses, ...rest } = operation;
+  const answers = Object.values(responses).map(({ content }) => content).filter((content) => content !== undefined);
+  const [bare] = answers.filter((content) => content["application/json"] === undefined);
+  const schemas = answers.flatMap((content) => content["application/json"]?.schema ?? []);
+  const json = { "application/json": { schema: schemas.length > 1 ? { anyOf: schemas } : schemas[0] } };
+  return {
+    ...rest,
+    responses: { 101: { description: "From now on the connection is a WebSocket." } },
+    "x-messages": {
+      ...(requestBody !== undefined ? { message: requestBody.content } : {}),
+      // An answer that is a text or bytes has no place for a failure. That ends the connection.
+      ...(bare !== undefined ? { answer: bare } : schemas.length > 0 ? { answer: json } : {}),
+    },
+  };
+}
 
 // No client can call a step, and an answer with a token is not the model that TypeSpec has for one. So the document
 // drops what nothing in it names any more.
@@ -100,10 +120,19 @@ export async function writeOpenApi(program, contract) {
   const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
   for (const { path } of contract.steps) delete document.paths[path];
 
-  for (const { pattern, input, page, takes, login, gives, limit } of contract.operations) {
+  for (const { pattern, verb: written, input, page, takes, login, gives, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
-    const operation = document.paths[path.replace(/:([^/]+)/g, "{$1}")][verb.toLowerCase()];
+    const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
+    const operation = place[written];
     const { responses } = operation;
+    if (verb === "WS") {
+      if (input.length > 0) alsoAnswers(responses, 400);
+      if (limit !== undefined) alsoAnswers(responses, 429);
+      delete place[written];
+      place.get = asMessages(operation);
+      for (const status of [400, ...(takes.length > 0 ? [401] : []), 403, 426]) alsoAnswers(place.get.responses, status);
+      continue;
+    }
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses["200"].content = { "text/html": { schema: { type: "string" } } };

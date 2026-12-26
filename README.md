@@ -21,6 +21,7 @@
 - **Logins in the contract**: `@useAuth` says who may call, with a cookie for browsers or a header for programs. Tokens are sealed (PASETO v4), and a handler only sees who is calling, never a token, a cookie or a key. Requests from pages of other sites are refused. `@every("5m")` looks a login up again when its token is older than that, so a logout counts.
 - **Passwords in the contract**: `Password` for a field, `@hashes` for the right to check one (Argon2id), and `@atMost(10, "1m", "email")` for how often somebody may try.
 - **Middleware in the contract**: `@before(member)` and `@after(audit)` run a step around an operation, in the same transaction and with rights of its own.
+- **WebSockets in the contract**: with `@messages` every message is a request like the others, with a type, a login, a transaction and a line in a story. A page of another site gets none.
 - **Sandboxed execution**: handlers run inside a WebAssembly sandbox (`wasmtime`) with strict memory and instruction limits. A crash fails only its own request.
 - **Real SQL, verified**: write Postgres or SQLite queries in `.sql` files—enforced against the contract by the database itself.
 - **Mutation-tested stories**: test APIs with plain-text request/response tables (`stories`). `./check` verifies them and injects faults to catch missing coverage.
@@ -49,7 +50,7 @@ $ ./serve notes
 | [`notes/`](notes) | Minimal app exercising every core feature |
 | [`shop/`](shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
 | [`arena/`](arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
-| [`teams/`](teams) | Logins and steps: notes that only the members of a team can read, and who made them |
+| [`teams/`](teams) | Logins, steps and a WebSocket: notes that only the members of a team can read, who made them, and a search while somebody types |
 | [`hello/`](hello) | Database-free app using `@data` and embedded `web/` assets |
 
 ## Documentation

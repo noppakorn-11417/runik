@@ -1,0 +1,17 @@
+A turn that waits looks for its message in the memory where the messages of others have come meanwhile.
+
+expect: test FAILED
+first: runik
+shows: :an_answer_from_another_thread_comes_back()]
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -125,7 +125,7 @@
+ 		return
+ 	}
+ 	// The buffer is for the next connection as soon as this returns, and the turn may wait for the database.
+-	talk.message = strings.clone(string(payload), http.arena_allocator(&talk.turn))
++	talk.message = string(payload)
+ 	answer_message(c)
+ 
+ 	takes_bytes :: proc(r: ^Route) -> bool {

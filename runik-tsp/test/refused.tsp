@@ -582,3 +582,47 @@ interface Residents {
 @step
 @atMost(5, "1m", "email") //! a step cannot have @atMost: it is a part of the operations that name it
 op limited(email: string): void;
+
+// Messages.
+model Wrong {
+  error: string;
+}
+
+@route("/messages")
+interface Messages {
+  @route("/a")
+  @messages
+  @post //! the address of an operation with @messages is a WebSocket, and that has no verb: leave out @post
+  verb(text: string): void;
+
+  @route("/b")
+  @messages
+  @page("pages/pass.html")
+  shown(): Plain; //! a message has an answer, and no page
+
+  @route("/c")
+  @messages
+  @waits
+  waits(text: string): void; //! an operation with @messages cannot have @waits
+
+  @route("/d")
+  @useAuth(NoAuth)
+  @messages
+  enters(name: string): Bearer<Pass>; //! a message has an answer, and that cannot be a token: somebody logs in with a request
+
+  @route("/e")
+  @messages
+  fails(text: string): Wrong; //! by the field error a client knows that a message has failed, and Wrong has one too
+
+  @route("/f/{id}")
+  @messages
+  taken(@path id: int64, text: string): void; //! a WebSocket begins with a GET, and reads answers that at this address
+
+  @route("/f/{name}")
+  @get
+  reads(@path name: string): void;
+}
+
+@step
+@messages //! a step cannot have @messages: it is a part of the operations that name it
+op talks(): void;

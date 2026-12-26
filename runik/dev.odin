@@ -70,11 +70,12 @@ when DEV {
 	@(private)
 	dev: Dev
 
-	// Parked is a request that waits until the app has changed.
+	// Parked is a request, or a message of a WebSocket, that waits until the app has changed.
 	@(private)
 	Parked :: struct {
 		front: ^Front,
-		ctx:   ^http.Ctx,
+		data:  rawptr,
+		again: proc(front: ^Front, data: rawptr),
 		loop:  ^nbio.Event_Loop,
 	}
 
@@ -181,12 +182,12 @@ when DEV {
 		return 0
 	}
 
-	// dev_enter is where a request starts. While the app changes, it waits, and is answered afterwards.
+	// dev_enter is where a request or a message starts. While the app changes, it waits, and comes `again` afterwards.
 	@(private)
-	dev_enter :: proc(front: ^Front, ctx: ^http.Ctx) -> bool {
+	dev_enter :: proc(front: ^Front, data: rawptr, again: proc(front: ^Front, data: rawptr)) -> bool {
 		sync.guard(&dev.lock)
 		if dev.paused {
-			append(&dev.parked, new_clone(Parked{front, ctx, nbio.current_thread_event_loop()}))
+			append(&dev.parked, new_clone(Parked{front, data, again, nbio.current_thread_event_loop()}))
 			return false
 		}
 		dev.busy += 1
@@ -591,8 +592,7 @@ when DEV {
 		sync.unlock(&dev.lock)
 		for p in parked {
 			call_there(p.loop, p, proc(_: ^nbio.Operation, p: ^Parked) {
-				context.temp_allocator = http.temp_allocator(p.ctx)
-				answer(p.front, p.ctx)
+				p.again(p.front, p.data)
 			})
 		}
 		delete(parked)

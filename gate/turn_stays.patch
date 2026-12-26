@@ -1,0 +1,17 @@
+The memory of every message stays until the WebSocket is over.
+
+expect: test FAILED
+first: runik
+shows: expected sync.atomic_load(&w.server.threads[0].held) to be
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -227,7 +227,7 @@
+ 	when DEV {
+ 		dev_leave()
+ 	}
+-	http.arena_free_all(&(^Talk)(c.data).turn)
++
+ 	live.go_on(c)
+ }
+ 

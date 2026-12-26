@@ -129,3 +129,8 @@ op reorder(@query @minValue(0) k: int64, @body document: unknown): unknown;
 @post
 @route("/echo")
 op echo(@body data: bytes): bytes;
+
+/** Sends back every message, text as text and bytes as bytes. */
+@messages
+@route("/ws")
+op ws(@body message: bytes): bytes;

@@ -1,0 +1,18 @@
+A message whose answer is a text fails, and the client gets an empty one, as if that were the answer.
+
+expect: test FAILED
+first: runik
+shows: :a_message_gets_the_answer_of_a_request()]
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -211,8 +211,7 @@
+ 		live.leave(c, LOGIN_IS_OVER)
+ 	case kind == .Json || out.status == 204:
+ 		live.send(c, .Text, transmute([]u8)out.response)
+-	case out.status != 200:
+-		live.leave(c, u16(FAILED + out.status))
++
+ 	case kind == .Text || (^Talk)(c.data).is_text && utf8.valid_string(out.page):
+ 		live.send(c, .Text, transmute([]u8)out.page)
+ 	case:

@@ -8,3 +8,4 @@ GET /delay/:ms	1 KB
 GET /json/:count	1 KB
 POST /json	1 KB
 POST /echo	1 KB
+WS /ws	1 KB
