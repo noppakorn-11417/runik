@@ -22,6 +22,7 @@
 - **Passwords in the contract**: `Password` for a field, `@hashes` for the right to check one (Argon2id), and `@atMost(10, "1m", "email")` for how often somebody may try.
 - **Middleware in the contract**: `@before(member)` and `@after(audit)` run a step around an operation, in the same transaction and with rights of its own.
 - **WebSockets in the contract**: with `@messages` every message is a request like the others, with a type, a login, a transaction and a line in a story. With `Live` and `@tells` a client hears what others have changed, once it is saved, and never misses something without knowing. A page of another site gets none.
+- **Requests and answers in the contract**: headers, a status, HTML forms and files are fields with a type. With `Stream` a body or an answer goes piece by piece, each piece in a transaction of its own, so a million rows go in or out with the memory of a few hundred.
 - **Sandboxed execution**: handlers run inside a WebAssembly sandbox (`wasmtime`) with strict memory and instruction limits. A crash fails only its own request.
 - **Real SQL, verified**: write Postgres or SQLite queries in `.sql` files—enforced against the contract by the database itself.
 - **Mutation-tested stories**: test APIs with plain-text request/response tables (`stories`). `./check` verifies them and injects faults to catch missing coverage.
@@ -50,7 +51,7 @@ $ ./serve notes
 | [`apps/notes/`](apps/notes) | Minimal app exercising every core feature |
 | [`apps/shop/`](apps/shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
 | [`apps/arena/`](apps/arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
-| [`apps/teams/`](apps/teams) | Logins, steps and WebSockets: notes that only the members of a team can read, who made them, every new one as soon as somebody makes it, and a search while somebody types |
+| [`apps/teams/`](apps/teams) | Logins, steps and WebSockets: notes that only the members of a team can read, who made them, every new one as soon as somebody makes it, a search while somebody types, a photo for each note, and all notes of a team in a file and back |
 | [`apps/hello/`](apps/hello) | Database-free app using `@data`, embedded `web/` assets, and a form with files that works without a script |
 
 ## Documentation
