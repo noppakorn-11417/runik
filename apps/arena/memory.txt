@@ -9,3 +9,7 @@ GET /json/:count	1 KB
 POST /json	1 KB
 POST /echo	1 KB
 WS /ws	1 KB
+GET /spec	1 KB
+POST /spec	1 KB
+GET /spec/headers	1 KB
+POST /spec/headers	1 KB

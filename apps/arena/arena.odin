@@ -2,6 +2,7 @@ package arena
 
 import "../../runik"
 import "core:slice"
+import "core:strings"
 
 arena_items :: proc(caps: ^Arena_Items_Caps, input: Arena_Items_Request) -> Items {
 	items := runik.query(&caps.sql, #load("queries/items.sql", string), Item_View, input.min, input.max, clamp(input.limit, 1, 50))
@@ -45,4 +46,28 @@ arena_echo :: proc(caps: ^Arena_Echo_Caps, input: Arena_Echo_Request) -> runik.B
 
 arena_ws :: proc(caps: ^Arena_Ws_Caps, input: Arena_Ws_Request) -> runik.Bytes {
 	return input.message
+}
+
+spec_hello :: proc(caps: ^Spec_Hello_Caps) -> string {
+	return "spec ok"
+}
+
+spec_echo :: proc(caps: ^Spec_Echo_Caps, input: Spec_Echo_Request) -> runik.Bytes {
+	return input.data
+}
+
+spec_headers :: proc(caps: ^Spec_Headers_Caps, input: Spec_Headers_Request) -> string {
+	return one_on_each_line(input.fields)
+}
+
+spec_headers_and_body :: proc(caps: ^Spec_Headers_And_Body_Caps, input: Spec_Headers_And_Body_Request) -> string {
+	return one_on_each_line(input.fields)
+}
+
+one_on_each_line :: proc(fields: []runik.Header) -> string {
+	lines := make([]string, len(fields))
+	for field, i in fields {
+		lines[i] = strings.concatenate({field.name, ": ", field.value})
+	}
+	return strings.join(lines, "\n")
 }

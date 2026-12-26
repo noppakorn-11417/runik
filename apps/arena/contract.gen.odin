@@ -181,6 +181,46 @@ Arena_Ws_Request :: struct {
 	message: runik.Bytes `from:"body"`,
 }
 
+// GET /spec
+// A text that is always the same.
+Spec_Hello :: #type proc(caps: ^Spec_Hello_Caps) -> string
+Spec_Hello_Caps :: struct {
+	now: runik.Time,
+}
+
+// POST /spec
+// Sends back what came.
+Spec_Echo :: #type proc(caps: ^Spec_Echo_Caps, input: Spec_Echo_Request) -> runik.Bytes
+Spec_Echo_Caps :: struct {
+	now: runik.Time,
+}
+Spec_Echo_Request :: struct {
+	data: runik.Bytes `from:"body"`,
+}
+
+// GET /spec/headers
+// Every header of the request, one on each line.
+// It gets all headers of the request but those with a login, so no cache keeps its answer for anybody else.
+Spec_Headers :: #type proc(caps: ^Spec_Headers_Caps, input: Spec_Headers_Request) -> string
+Spec_Headers_Caps :: struct {
+	now: runik.Time,
+}
+Spec_Headers_Request :: struct {
+	fields: []runik.Header `from:"headers"`,
+}
+
+// POST /spec/headers
+// The same for a request with a body, at which nobody looks.
+// It gets all headers of the request but those with a login, so no cache keeps its answer for anybody else.
+Spec_Headers_And_Body :: #type proc(caps: ^Spec_Headers_And_Body_Caps, input: Spec_Headers_And_Body_Request) -> string
+Spec_Headers_And_Body_Caps :: struct {
+	now: runik.Time,
+}
+Spec_Headers_And_Body_Request :: struct {
+	fields: []runik.Header `from:"headers"`,
+	data:   runik.Bytes `from:"body"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "items", Item)
@@ -195,6 +235,10 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /json", Arena_Reorder, arena_reorder)
 	runik.route(app, "POST /echo", Arena_Echo, arena_echo)
 	runik.route(app, "WS /ws", Arena_Ws, arena_ws)
+	runik.route(app, "GET /spec", Spec_Hello, spec_hello)
+	runik.route(app, "POST /spec", Spec_Echo, spec_echo)
+	runik.route(app, "GET /spec/headers", Spec_Headers, spec_headers)
+	runik.route(app, "POST /spec/headers", Spec_Headers_And_Body, spec_headers_and_body)
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.data_rows(app, Offer, #load("data/dataset.json", string))

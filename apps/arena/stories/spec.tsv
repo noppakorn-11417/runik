@@ -1,0 +1,7 @@
+# What the suites ask that look at the protocol. A header has its name in small letters here.
+2026-12-27T09:00:00Z	-	GET /spec	{}	200	"spec ok"	-
+2026-12-27T09:00:01Z	-	POST /spec	{"data":"AP9oaQ=="}	200	"AP9oaQ=="	-
+2026-12-27T09:00:02Z	-	POST /spec	{"data":""}	200	""	-
+2026-12-27T09:00:03Z	-	GET /spec/headers	{"fields":[]}	200	""	-
+2026-12-27T09:00:04Z	-	GET /spec/headers	{"fields":[{"name":"host","value":"localhost:8080"},{"name":"x-example","value":"1"},{"name":"x-example","value":"2"}]}	200	"host: localhost:8080\nx-example: 1\nx-example: 2"	-
+2026-12-27T09:00:05Z	-	POST /spec/headers	{"fields":[{"name":"content-length","value":"2"},{"name":"host","value":"localhost:8080"}],"data":"aGk="}	200	"content-length: 2\nhost: localhost:8080"	-

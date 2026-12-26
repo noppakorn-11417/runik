@@ -1,8 +1,8 @@
 # What a human accepted, by the git hash of each file. ./accept writes this.
-fa743c05fb2d9f0ea5319cf6e0779d418d0c2693 apps/arena/contract.tsp
-c56d517b3e49aa74ef3f0b78f78c7c9323ff498a apps/arena/contract.gen.odin
+ab1a9f02b7018adbc10f7957092ca14e62c764e1 apps/arena/contract.tsp
+d3e4ed1e4d92bd12684c1f9e0bea12d6b5a96ee9 apps/arena/contract.gen.odin
 604e57278fa368758bd1ee8f60e4e6b2077e8d53 apps/arena/database.gen.odin
-3054d591bb3de0bcdc3c4feb2baffa7a26ef0421 apps/arena/memory.txt
+b6e5d527ad8fc8553892bb85ac711a9d6c480039 apps/arena/memory.txt
 10b8ce86617915bf7b8e142844c970a695d206f3 apps/arena/queries.txt
 fd98ddceae8f08525ae9102ac4f48badf02c2d3a apps/arena/uncaught.txt
 5cfcce126216bb42ee1b91b3a4bfeec435b4b4a1 apps/arena/stories/delay.tsv
@@ -13,3 +13,4 @@ ba18be76940ee41c04db445566e7ab3a0f645e1e apps/arena/stories/items.tsv
 0573047516ce9c718ceb56fb50282c8b22f7d79e apps/arena/stories/many_items.tsv
 4ab7a6c0017b0fc4c0fa5e2adc4e91ef762b9365 apps/arena/stories/numbers.tsv
 b858399e2e298a28c4a9f831703bacbdfb38fe07 apps/arena/stories/prices.tsv
+7bb902258adee8d243473c0209d9f9b55810c8fc apps/arena/stories/spec.tsv

@@ -1,6 +1,6 @@
 # runik
 
-[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1, the two of the Database board and the three of WebSocket.
+[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1, the two of the Database board and the three of WebSocket, and the suites that look at the protocol of both.
 
 | File | What it is |
 |---|---|
@@ -23,6 +23,7 @@ These files are the app `arena` of the framework's repository, where stories say
 - **`/json/{count}`:** the items are in memory as values. Each request makes its own items, with their totals, and writes them as JSON, and compresses them when the client takes that.
 - **`/delay/{ms}`:** the wait is a timer of the event loop. No thread sleeps.
 - **`/ws`:** every message is an operation of the contract, like a request. It runs the handler in the sandbox, and what that returns goes back as one frame, text as text and bytes as bytes. The framework answers each upgrade itself and works out `Sec-WebSocket-Accept` from the key of the request. When messages come from many clients at once, it receives from up to 64 of them, then runs the handler for each message, and then sends. The answers to several messages of one client leave in one write. All of that happens behind the handler, and the entry cannot change it.
+- **`/spec`:** four operations of the contract like the others. The framework answers `HEAD` and `OPTIONS` by itself, for every address. `/spec/headers` gets the headers as a list, with their names in small letters.
 - **HTTPS:** OpenSSL 3 of the distribution, with TLS 1.2 and 1.3, on the same event loops as the plain port.
 - Postgres is reached through the asynchronous calls of libpq. A query is prepared once for each connection, and each request runs its own. `DATABASE_CONNECTIONS` is the framework's setting for all connections of the app together, and the image takes it from `DATABASE_MAX_CONN`.
 - Every value in the page is escaped by the framework. There is no way to switch that off.
@@ -43,4 +44,9 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## Completeness
 
-Routing is done, with parameters. There is no middleware. A handler gets its input already parsed and checked, but no headers and no stream, so `request` is false. It returns a value, and the framework makes the answer of it, but it cannot set a header or send a file, so `response` is false.
+All four, and all of it stands in the contract:
+
+- **Routing:** method and path, with parameters that have a type.
+- **Middleware:** steps run before and after a handler (`@before`, `@after`), in an order, for the whole app, for a group of operations or for one, and each can end the request with an answer.
+- **Request:** the path, the query and headers come with their types, and the body as JSON, as a form with files, or piece by piece as a stream.
+- **Response:** the handler returns the body and its headers as one value, and the status is in the contract. The framework writes the JSON. A file or a stream can be the body.

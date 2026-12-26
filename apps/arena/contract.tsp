@@ -130,6 +130,28 @@ op reorder(@query @minValue(0) k: int64, @body document: unknown): unknown;
 @route("/echo")
 op echo(@body data: bytes): bytes;
 
+/** What the suites that look at the protocol ask for: https://http-arena.com/docs/test-profiles/compliance/ */
+@route("/spec")
+interface Spec {
+  /** A text that is always the same. */
+  @get
+  hello(): string;
+
+  /** Sends back what came. */
+  @post
+  echo(@body data: bytes): bytes;
+
+  /** Every header of the request, one on each line. */
+  @get
+  @route("/headers")
+  headers(@headers fields: Header[]): string;
+
+  /** The same for a request with a body, at which nobody looks. */
+  @post
+  @route("/headers")
+  headersAndBody(@headers fields: Header[], @body data: bytes): string;
+}
+
 /** Sends back every message, text as text and bytes as bytes. */
 @messages
 @route("/ws")
