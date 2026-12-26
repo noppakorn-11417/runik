@@ -373,6 +373,40 @@ a_cookie_is_never_compressed :: proc(t: ^testing.T) {
 	}
 }
 
+// One of the app would take the place of the right one. So --header refuses whatever is in an answer without it.
+@(test)
+a_header_of_the_framework_is_not_for_the_app :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	w.app.compress, w.app.origins = true, {"https://a.example"}
+	start_with_keys(t, &w, new_key(), contract = proc(app: ^App) {
+		contract_with_cookies(app)
+		once :: proc(caps: ^Outside, input: Whom) {}
+		route(app, "GET /once/:user", type_of(once), once, at_most = {1, "1h", "user"})
+	})
+	defer stop_with_keys(&w)
+	seen: strings.Builder
+	defer strings.builder_destroy(&seen)
+	for line in ([]string{
+		"GET /page", "GET /long", "GET /login.html", "POST /session" + EMPTY, "DELETE /login.html", "GET /both", "GET /once/1", "GET /once/1",
+		"POST /broken" + EMPTY, "OPTIONS /me\r\nAccess-Control-Request-Method: GET",
+	}) {
+		for token in ([]string{token_for(&w), "none"}) {
+			answer := with_cookie(&w, fmt.tprintf("%s\r\nOrigin: https://a.example\r\nAccept-Encoding: gzip", line), token)
+			head, _, _ := strings.partition(answer, "\r\n\r\n")
+			_, _, lines := strings.partition(head, "\r\n")
+			for one in strings.split_iterator(&lines, "\r\n") {
+				name, _, _ := strings.partition(one, ":")
+				_, problem := read_header(fmt.tprintf("%s: x", name))
+				testing.expectf(t, problem == "the framework writes that header itself", "%s in the answer to %s", name, line)
+				fmt.sbprintf(&seen, "%s ", name)
+			}
+		}
+	}
+	for name in ([]string{"Access-Control-Allow-Credentials", "Access-Control-Allow-Methods", "Allow", "Content-Encoding", "ETag", "Location", "Retry-After", "Set-Cookie", "Vary", "WWW-Authenticate", "X-Request-Id"}) {
+		testing.expectf(t, strings.contains(strings.to_string(seen), name), "no answer has %s: %s", name, strings.to_string(seen))
+	}
+}
+
 // A record has who has logged in, and never what goes into the cookie. It plays again.
 @(test)
 a_login_in_a_record :: proc(t: ^testing.T) {
