@@ -19,6 +19,9 @@ model LoggedOut is Failure<401, "logged_out">;
 /** The caller is no member of this team, and hears nothing of its notes. */
 model NoMember is Failure<403, "no_member">;
 
+/** The team has no such note. */
+model NoSuchNote is Failure<404, "no_such_note">;
+
 enum Role {
   member,
   admin,
@@ -54,7 +57,7 @@ model Note {
   title: string;
 }
 
-/** Who made which note, and when. */
+/** Who made which note, when, and with which program. */
 @table("audits")
 model Audit {
   id: Id;
@@ -62,6 +65,7 @@ model Audit {
   at: utcDateTime;
   operation: string;
   note: Note.id;
+  program?: string;
 }
 
 /** What the app knows of whoever asks. */
@@ -83,10 +87,10 @@ op sessionOf(login: Login.id): Session | LoggedOut;
 @reads(Member)
 op member(team: int64): Member | NoMember;
 
-/** Keeps who made a note. */
+/** Keeps who made a note, and what their program says of itself. */
 @step
 @creates(Audit)
-op audit(@answer note: Note): void;
+op audit(@answer note: Note, @header("User-Agent") program?: string): void;
 
 @route("/session")
 interface Sessions {
@@ -119,11 +123,25 @@ interface TeamNotes {
   @reads(Note)
   list(@path team: int64): Note[] | NoMember;
 
+  /** Adds a note, and says where it is. */
   @after(audit)
   @post
   @creates(Note)
   @tells(NoteMade)
-  create(@path team: int64, @minLength(1) @maxLength(80) title: string): Note | NoMember;
+  create(@path team: int64, @minLength(1) @maxLength(80) title: string): {
+    @statusCode _: 201;
+    @header location: string;
+    @body note: Note;
+  } | NoMember;
+
+  /** One note. It never changes, so whoever has it already hears only that. */
+  @get
+  @route("/{id}")
+  @reads(Note)
+  read(@path team: int64, @path id: Note.id): {
+    @header etag: string;
+    @body note: Note;
+  } | NoMember | NoSuchNote;
 
   /** The newest notes of a team, and from then on every note that somebody makes. */
   @get

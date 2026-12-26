@@ -222,6 +222,7 @@
       },
       "post": {
         "operationId": "TeamNotes_create",
+        "description": "Adds a note, and says where it is.",
         "parameters": [
           {
             "name": "team",
@@ -231,11 +232,27 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "User-Agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": {
-            "description": "The request has succeeded.",
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "headers": {
+              "location": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -307,6 +324,101 @@
                 ],
                 "unevaluatedProperties": {
                   "not": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/teams/{team}/notes/{id}": {
+      "get": {
+        "operationId": "TeamNotes_read",
+        "description": "One note. It never changes, so whoever has it already hears only that.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Runik.Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "headers": {
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The client has this answer already."
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoMember"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The team has no such note.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoSuchNote"
                 }
               }
             }
@@ -610,6 +722,30 @@
           "not": {}
         },
         "description": "Nobody has this address, or it has another password. The answer does not say which."
+      },
+      "NoSuchNote": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "no_such_note"
+            ],
+            "description": "What went wrong, for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for people."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "The team has no such note."
       },
       "NoteMade": {
         "type": "object",

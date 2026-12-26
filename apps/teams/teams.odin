@@ -1,6 +1,7 @@
 package teams
 
 import "../../runik"
+import "core:fmt"
 
 teams_session_of :: proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (session: Session, err: Teams_Session_Of_Error) {
 	login := runik.read(&caps.logins, input.login, Logged_Out{"log in again"}) or_return
@@ -18,7 +19,7 @@ teams_member :: proc(caps: ^Teams_Member_Caps, input: Teams_Member_Request) -> (
 }
 
 teams_audit :: proc(caps: ^Teams_Audit_Caps, input: Teams_Audit_Request) {
-	runik.create(&caps.audits, Audit{user = caps.caller.user, at = caps.now, operation = caps.operation, note = input.note.id})
+	runik.create(&caps.audits, Audit{user = caps.caller.user, at = caps.now, operation = caps.operation, note = input.note.id, program = input.program})
 }
 
 sessions_start :: proc(caps: ^Sessions_Start_Caps, input: Sessions_Start_Request) -> (session: Session, err: Sessions_Start_Error) {
@@ -39,10 +40,18 @@ team_notes_list :: proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Requ
 	return runik.find(&caps.notes, "team", input.team, newest = true, limit = 50)
 }
 
-team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note {
+team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Team_Notes_Create_Answer {
 	note := runik.create(&caps.notes, Note{team = input.team, title = input.title})
 	runik.tell(&caps.note_made, Note_Made{input.team, note})
-	return note
+	return {location = fmt.aprintf("/teams/%d/notes/%d", note.team, i64(note.id)), note = note}
+}
+
+team_notes_read :: proc(caps: ^Team_Notes_Read_Caps, input: Team_Notes_Read_Request) -> (answer: Team_Notes_Read_Answer, err: Team_Notes_Read_Error) {
+	note, found := runik.read(&caps.notes, input.id)
+	if !found || note.team != input.team {
+		return {}, No_Such_Note{"this team has no such note"}
+	}
+	return {etag = fmt.aprintf(`"%d"`, i64(note.id)), note = note}, nil
 }
 
 team_notes_live :: proc(caps: ^Team_Notes_Live_Caps, input: Team_Notes_Live_Request) -> []Note {

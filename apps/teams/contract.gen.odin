@@ -40,13 +40,14 @@ Note :: struct {
 	title: string,
 }
 
-// Who made which note, and when.
+// Who made which note, when, and with which program.
 Audit :: struct {
 	id:        Audit_Id,
 	user:      User_Id,
 	at:        runik.Time,
 	operation: string,
 	note:      Note_Id,
+	program:   Maybe(string),
 }
 
 // What the app knows of whoever asks.
@@ -68,6 +69,8 @@ Wrong_Password :: distinct runik.Failure(401)
 Logged_Out :: distinct runik.Failure(401)
 // The caller is no member of this team, and hears nothing of its notes.
 No_Member :: distinct runik.Failure(403)
+// The team has no such note.
+No_Such_Note :: distinct runik.Failure(404)
 
 // step sessionOf
 // Looks up what is true now.
@@ -101,7 +104,7 @@ Teams_Member_Request :: struct {
 Teams_Member_Error :: union {No_Member}
 
 // step audit
-// Keeps who made a note.
+// Keeps who made a note, and what their program says of itself.
 Teams_Audit :: #type proc(caps: ^Teams_Audit_Caps, input: Teams_Audit_Request)
 Teams_Audit_Caps :: struct {
 	now:       runik.Time,
@@ -111,7 +114,8 @@ Teams_Audit_Caps :: struct {
 	sql:       runik.Sql({.Create}, runik.No_Failure),
 }
 Teams_Audit_Request :: struct {
-	note: Note `from:"answer"`,
+	note:    Note `from:"answer"`,
+	program: Maybe(string) `json:"user-agent" from:"header"`,
 }
 
 // POST /session
@@ -158,9 +162,11 @@ Team_Notes_List_Request :: struct {
 }
 
 // POST /teams/:team/notes
+// Adds a note, and says where it is.
 // Before it: member, which can answer No_Member. After it: audit.
+// The client gets a 201 with the header location.
 // Whoever listens at /teams/:team/notes/live hears a Note_Made that it tells.
-Team_Notes_Create :: #type proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note
+Team_Notes_Create :: #type proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Team_Notes_Create_Answer
 Team_Notes_Create_Caps :: struct {
 	now:       runik.Time,
 	caller:    Session,
@@ -170,9 +176,36 @@ Team_Notes_Create_Caps :: struct {
 	sql:       runik.Sql({.Create}, runik.No_Failure),
 }
 Team_Notes_Create_Request :: struct {
-	team:  i64,
-	title: string `rule:"min=1 max=80"`,
+	team:    i64,
+	title:   string `rule:"min=1 max=80"`,
+	program: Maybe(string) `json:"user-agent" from:"header"`,
 }
+Team_Notes_Create_Answer :: struct {
+	location: string `from:"header"`,
+	note:     Note `from:"body"`,
+}
+
+// GET /teams/:team/notes/:id
+// One note. It never changes, so whoever has it already hears only that.
+// Before it: member, which can answer No_Member.
+// The client gets the header etag.
+Team_Notes_Read :: #type proc(caps: ^Team_Notes_Read_Caps, input: Team_Notes_Read_Request) -> (Team_Notes_Read_Answer, Team_Notes_Read_Error)
+Team_Notes_Read_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, Team_Notes_Read_Error),
+	sql:    runik.Sql({.Read}, Team_Notes_Read_Error),
+}
+Team_Notes_Read_Request :: struct {
+	team: i64,
+	id:   Note_Id,
+}
+Team_Notes_Read_Answer :: struct {
+	etag: string `from:"header"`,
+	note: Note `from:"body"`,
+}
+Team_Notes_Read_Error :: union {No_Such_Note}
 
 // GET /teams/:team/notes/live
 // The newest notes of a team, and from then on every note that somebody makes.
@@ -223,7 +256,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /session", Sessions_Start, sessions_start, gives = .Cookie, at_most = {10, "1m", "email"})
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Cookie}, login = "/login.html", before = {"member"})
-	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
+	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, status = 201, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
+	runik.route(app, "GET /teams/:team/notes/:id", Team_Notes_Read, team_notes_read, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "GET /teams/:team/notes/live", Team_Notes_Live, team_notes_live, takes = {.Cookie}, login = "/login.html", hears = {Note_Made}, before = {"member"})
 	runik.route(app, "WS /teams/:team/notes/search", Team_Notes_Search, team_notes_search, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.queries(app, #load_directory("queries"))
