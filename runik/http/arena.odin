@@ -117,22 +117,23 @@ arena_alloc :: proc(a: ^Arena, size, align: int, should_zero := true) -> (bs: []
 	if size == 0 { return nil, nil }
 	resolved_align := _arena_validate_size_align(size, align) or_return
 
-	arena := a.tail
-	if arena == nil { arena = _push_arena_block(a, size, resolved_align) or_return }
-
-	bs, err = mem.arena_alloc_bytes_non_zeroed(arena, size, resolved_align)
-	if err == .Out_Of_Memory {
-		arena = _push_arena_block(a, size, resolved_align) or_return
-		bs, err = mem.arena_alloc_bytes_non_zeroed(arena, size, resolved_align)
-	}
-
-	if err == nil {
-		if should_zero {
-			mem.zero_slice(bs)
+	for {
+		if block := a.tail; block != nil {
+			base := uintptr(raw_data(block.data))
+			at := int(mem.align_forward_uintptr(base + uintptr(block.offset), uintptr(resolved_align)) - base)
+			if size <= len(block.data) - at {
+				bs = ([^]byte)(base + uintptr(at))[:size]
+				block.offset = at + size
+				block.peak_used = max(block.peak_used, block.offset)
+				block.last = raw_data(bs)
+				if should_zero {
+					mem.zero_slice(bs)
+				}
+				return
+			}
 		}
-		arena.last = raw_data(bs)
+		_push_arena_block(a, size, resolved_align) or_return // where it fits
 	}
-	return
 }
 
 @(require_results)
@@ -238,6 +239,23 @@ arena_free_all :: proc(a: ^Arena) {
 		self_block.prev       = nil
 		a.tail = self_block
 	}
+}
+
+// arena_of_thread is for what is over before the thread of the server turns to anything else. Whoever takes it gives it back
+// with `arena_start_again`.
+arena_of_thread :: proc() -> ^Arena {
+	return &_td.brief
+}
+
+// arena_start_again is `arena_free_all` for an arena that is used again and again: it keeps a first block of the smallest
+// size, and does not give it back and take it each time.
+arena_start_again :: proc(a: ^Arena) {
+	block := a.tail
+	if .Address in ODIN_SANITIZER_FLAGS || block == nil || block.prev != nil || len(block.data) > ARENA_SIZE {
+		arena_free_all(a) // the sanitizer sees who still uses it only when it is given back
+		return
+	}
+	_arena_block_reset(block)
 }
 
 @(private)
@@ -500,6 +518,12 @@ take_back :: proc(memory: [^]byte) {
 
 _server_thread_free_arenas_destroy :: proc(t: ^Thread) {
 	backing := _arena_backing_allocator(t.s)
+	for block := t.brief.tail; block != nil; {
+		prev := block.prev
+		_arena_block_free(block, backing)
+		block = prev
+	}
+	t.brief = {}
 	for &b in t.free_arenas {
 		for block := b.head; block != nil; {
 			prev := block.prev

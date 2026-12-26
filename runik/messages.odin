@@ -28,7 +28,8 @@ Talk :: struct {
 	who:     Admitted, // sends the messages, as far as this is known by now
 	own:     Memory, // of the target
 	login:   Memory, // of who.caller, which can change
-	turn:    http.Arena, // the memory of the turn. Between two messages there is none
+	turn:    http.Arena, // the memory of a turn that has to wait. Between two messages there is none
+	memory:  ^http.Arena, // of this turn: `turn`, or that of the thread when it is over before the thread goes on
 	message: string, // that has no answer yet
 	is_text: bool, // and what it came as
 }
@@ -164,8 +165,10 @@ on_message :: proc(c: ^live.Connection, opcode: ws.Opcode, payload: []u8) {
 	// The buffer is for the next connection as soon as this returns, and a turn that has to wait comes back later.
 	comes_back := DEV || may_wait(talk.front.app, talk.who.route)
 	talk.message = string(payload)
+	talk.memory = http.arena_of_thread()
 	if comes_back {
-		talk.message = strings.clone(talk.message, http.arena_allocator(&talk.turn))
+		talk.memory = &talk.turn
+		talk.message = strings.clone(talk.message, http.arena_allocator(talk.memory))
 	}
 	answer_message(c)
 	assert(comes_back || .Busy not_in c.flags, "a turn waits that should not, and its message is no longer there")
@@ -195,7 +198,7 @@ answer_message :: proc(c: ^live.Connection) {
 	if !front.app.quiet || who.route.limit.times > 0 {
 		since = tick_now()
 	}
-	context.allocator = http.arena_allocator(&talk.turn)
+	context.allocator = http.arena_allocator(talk.memory)
 	context.temp_allocator = context.allocator
 	if who.caller != nil {
 		holds: bool
@@ -205,28 +208,22 @@ answer_message :: proc(c: ^live.Connection) {
 			return
 		}
 	}
-	turn := Turn {
-		app    = front.app,
-		now    = now,
-		id     = id,
-		since  = since,
-		memory = context.allocator,
-		ctx    = c,
-		over   = answered,
-	}
-	fits := read_turn(&turn, who, "GET", talk.target, talk.message)
+	turn := new(Turn)
+	turn.app, turn.now, turn.id, turn.since = front.app, now, id, since
+	turn.memory, turn.ctx, turn.over = context.allocator, c, answered
+	fits := read_turn(turn, who, "GET", talk.target, talk.message)
 	if fits {
-		_, fits = count_turn(&turn)
+		_, fits = count_turn(turn)
 	}
 	if !fits {
-		answer_with(&turn, c)
+		answer_with(turn, c)
 		return
 	}
-	if runs_here(&turn) {
-		start(new_clone(turn))
+	if runs_here(turn) {
+		start(turn)
 		return
 	}
-	run_elsewhere(front, new_clone(Job{turn = turn, over = proc(job: ^Job) {
+	run_elsewhere(front, new_clone(Job{turn = turn^, over = proc(job: ^Job) {
 		memory := job.memory // the job is gone after this
 		context.allocator = allocator_of(&memory)
 		answered(&job.turn)
@@ -288,7 +285,12 @@ done :: proc(c: ^live.Connection) {
 	when DEV {
 		dev_leave()
 	}
-	http.arena_free_all(&(^Talk)(c.data).turn)
+	talk := (^Talk)(c.data)
+	if talk.memory == &talk.turn {
+		http.arena_free_all(talk.memory)
+	} else {
+		http.arena_start_again(talk.memory)
+	}
 	live.go_on(c)
 }
 

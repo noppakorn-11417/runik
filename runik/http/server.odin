@@ -348,6 +348,7 @@ Thread :: struct {
 	detached:           int, // connections that `connection_detach` gave away, and that are not over yet
 	date:               [DATE_LENGTH]byte,
 	free_arenas:        [BUCKETS]_Arena_Bucket,
+	brief:              Arena, // see `arena_of_thread`
 	arena_trim_ticks:   u8,
 	held:               int, // bytes in the blocks of all arenas in use, and what its connections take besides
 	pooled:             int, // bytes in free_arenas

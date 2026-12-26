@@ -1,4 +1,4 @@
-The memory of every message stays until the WebSocket is over.
+The memory of every message that has to wait stays until the WebSocket is over.
 
 expect: test FAILED
 first: runik
@@ -6,12 +6,14 @@ shows: expected sync.atomic_load(&w.server.threads[0].held) to be
 
 --- a/runik/messages.odin
 +++ b/runik/messages.odin
-@@ -227,7 +227,7 @@
- 	when DEV {
+@@ -286,9 +286,7 @@
  		dev_leave()
  	}
--	http.arena_free_all(&(^Talk)(c.data).turn)
-+
+ 	talk := (^Talk)(c.data)
+-	if talk.memory == &talk.turn {
+-		http.arena_free_all(talk.memory)
+-	} else {
++	if talk.memory != &talk.turn {
+ 		http.arena_start_again(talk.memory)
+ 	}
  	live.go_on(c)
- }
- 

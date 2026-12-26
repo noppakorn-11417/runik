@@ -19,7 +19,8 @@ bind :: proc(r: ^Route, path, query, body: string) -> (input: rawptr, problem: s
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input = new_value(type)
-	given := make([]bool, fields.field_count)
+	most: [32]bool
+	given := most[:fields.field_count] if int(fields.field_count) <= len(most) else make([]bool, fields.field_count)
 	reader: Reader
 	if read_parts(&reader, r, fields, input, given, path, query, body) && nothing_missing(&reader, fields, input, given) {
 		return input, broken_rule({input, type.id}) if r.ruled else ""
@@ -133,6 +134,9 @@ read_object :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struc
 // takes one.
 @(private = "file")
 read_query :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, query: string, is_marked: bool) -> bool {
+	if query == "" {
+		return true
+	}
 	pairs, _ := strings.replace_all(query, "+", " ")
 	for pair in strings.split_iterator(&pairs, "&") {
 		if pair != "" {
@@ -150,14 +154,16 @@ read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_S
 	i := r.whole
 	type, out := fields.types[i], rawptr(uintptr(input) + fields.offsets[i])
 	given[i] = true
-	append(&reader.path, r.fields[i].name)
 	kind := body_kind(type)
-	if body == "" && kind != .Bytes && !(kind == .Text && is_text(type)) {
+	if kind == .Bytes {
+		(^Bytes)(out)^ = Bytes(transmute([]byte)body)
+		return true
+	}
+	append(&reader.path, r.fields[i].name)
+	if body == "" && !(kind == .Text && is_text(type)) {
 		return wrong(reader, "missing")
 	}
-	switch kind {
-	case .Bytes:
-		(^Bytes)(out)^ = Bytes(transmute([]byte)body)
+	#partial switch kind {
 	case .Text:
 		read_url_text(reader, body, type, out) or_return
 	case .Json:
