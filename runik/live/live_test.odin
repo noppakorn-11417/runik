@@ -910,33 +910,85 @@ who_goes_on_in_a_round_misses_nothing :: proc(t: ^testing.T) {
 // sent. But nobody waits for the slow answers of all the others.
 @(test)
 a_slow_answer_keeps_no_other_waiting :: proc(t: ^testing.T) {
-	trial: Trial
-	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
-		time.sleep(20 * time.Millisecond)
+	OTHERS :: 9
+	Paced :: struct {
+		using trial: Trial,
+		others:      [OTHERS]^Connection, // with `count`, only for the thread of the server
+		count:       int,
+		begun:       int,
+		heard:       int, // atomic: so many slow answers have come
+		stuck:       int, // atomic: so many times somebody waited in vain for one that was given long before
+		all_said:    sync.Sema,
+	}
+	paced: Paced
+	paced.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		paced := (^Paced)(container_of(c.address, Trial, "address"))
+		switch string(payload) {
+		case "here":
+			paced.others[paced.count] = c
+			paced.count += 1
+		case "all at once":
+			sync.wait_with_timeout(&paced.all_said, 10 * time.Second)
+			for other in paced.others {
+				nbio.remove(other.reading)
+				other.reading = nil
+				other.flags += {.Came}
+				go_on_later(other)
+			}
+		case "slow":
+			before := paced.begun - 1 // the one right before it may still be on its way
+			paced.begun += 1
+			time.sleep(time.Millisecond) // longer than an answer waits for the next ones
+			for since := time.tick_now(); sync.atomic_load(&paced.heard) < before; {
+				if time.tick_since(since) > 2 * time.Second {
+					sync.atomic_add(&paced.stuck, 1)
+					break
+				}
+				time.sleep(100 * time.Microsecond)
+			}
+		}
 		echo(c, opcode, payload)
 	}
-	start(&trial)
-	defer stop(t, &trial)
-	clients: [10]Client
+	start(&paced)
+	defer stop(t, &paced)
+	boss := connect(t, &paced)
+	defer hang_up(&boss)
+	clients: [OTHERS]Client
 	for &c in clients {
-		c = connect(t, &trial)
+		c = connect(t, &paced)
+		say(&c, frame(TEXT, transmute([]u8)string("here")))
+		expect_message(t, &c, transmute([]u8)string("here"))
 	}
 	defer for &c in clients {
 		hang_up(&c)
 	}
-	// The answer to the first one takes a while, so what the others say is there all at once.
-	message := transmute([]u8)string("hello")
-	for &c in clients {
-		say(&c, frame(TEXT, message))
+	// Each of them listens by itself, because nobody knows who is answered first.
+	Listener :: struct {
+		c:     ^Client,
+		heard: ^int,
 	}
-	came: [len(clients)]time.Tick
+	listeners: [OTHERS]^thread.Thread
 	for &c, i in clients {
-		expect_message(t, &c, message)
-		came[i] = time.tick_now()
+		listeners[i] = thread.create_and_start_with_poly_data(Listener{&c, &paced.heard}, proc(l: Listener) {
+			if hear(l.c).kind == .Message {
+				sync.atomic_add(l.heard, 1)
+			}
+		})
 	}
-	// The first of them are few, and are answered one by one anyway.
-	apart := time.tick_diff(came[len(came) - 4], came[len(came) - 1])
-	testing.expectf(t, apart > 40 * time.Millisecond, "the last four answers take 20ms each, and came within %v", apart)
+	say(&boss, frame(TEXT, transmute([]u8)string("all at once")))
+	time.sleep(10 * time.Millisecond)
+	for &c in clients {
+		say(&c, frame(TEXT, transmute([]u8)string("slow")))
+	}
+	time.sleep(10 * time.Millisecond)
+	sync.post(&paced.all_said)
+	expect_message(t, &boss, transmute([]u8)string("all at once"))
+	for listener in listeners {
+		thread.join(listener)
+		thread.destroy(listener)
+	}
+	testing.expect_value(t, sync.atomic_load(&paced.heard), OTHERS)
+	testing.expectf(t, sync.atomic_load(&paced.stuck) == 0, "%d answers were given long before they left", paced.stuck)
 }
 
 // The pings of many go out one after the other over the round, and not all at once.
@@ -1133,31 +1185,39 @@ only_the_last_ping_is_answered :: proc(t: ^testing.T) {
 // A pong takes the place of another one, and of nothing else: what a client has not read yet of a message is all there.
 @(test)
 a_pong_takes_no_place_but_its_own :: proc(t: ^testing.T) {
-	trial: Trial
-	start(&trial)
-	defer stop(t, &trial)
-	c := connect(t, &trial)
+	Watched :: struct {
+		using trial: Trial,
+		left:        int, // atomic: what waited for the client when its last message came
+	}
+	watched: Watched
+	watched.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		watched := (^Watched)(container_of(c.address, Trial, "address"))
+		sync.atomic_store(&watched.left, waiting(c))
+		echo(c, opcode, payload)
+		sync.post(&watched.came)
+	}
+	start(&watched)
+	defer stop(t, &watched)
+	c := connect(t, &watched)
 	defer hang_up(&c)
-	say(&c, frame(PING, transmute([]u8)string("before")))
-	testing.expect_value(t, hear(&c).kind, ws.Event_Kind.Pong)
-	message := bytes_of(50_000)
-	sent, rest := stuff(&c, frame(BINARY, message))
-	sender := thread.create_and_start_with_poly_data2(&c, rest, proc(c: ^Client, rest: []u8) {
-		say(c, rest)
-		for word in ([]string{"1", "22", "333"}) {
-			say(c, frame(PING, transmute([]u8)word, runtime.heap_allocator()))
-		}
-	})
-	for i := 0; i < sent + int(len(rest) > 0); {
+	set_buffers(c.socket, received = 32 * mem.Kilobyte)
+	message, sent := bytes_of(50_000), 0
+	for sync.atomic_load(&watched.left) == 0 && sent < 2000 {
+		say(&c, frame(BINARY, message))
+		sync.wait_with_timeout(&watched.came, 10 * time.Second)
+		sent += 1
+	}
+	// Something waits by now that the client has not read, so all of this goes behind it.
+	between := transmute([]u8)string("between two pings")
+	say(&c, slice.concatenate([][]u8{frame(PING, transmute([]u8)string("1")), frame(TEXT, between), frame(PING, transmute([]u8)string("2"))}, context.temp_allocator))
+	for i in 0 ..< sent {
 		event := hear(&c)
-		if event.kind == .Pong {
-			continue
-		}
-		i += 1
 		testing.expectf(t, event.kind == .Message && slice.equal(event.payload, message), "message %d of %d is %v with %d bytes, code %d", i, sent, event.kind, len(event.payload), event.code) or_break
 	}
-	thread.join(sender)
-	thread.destroy(sender)
+	for expected in ([][]u8{transmute([]u8)string("1"), between, transmute([]u8)string("2")}) {
+		event := hear(&c)
+		testing.expectf(t, slice.equal(event.payload, expected), "message %q is %v with %q, code %d", expected, event.kind, event.payload, event.code)
+	}
 }
 
 // Whoever has to go because there is no memory hears that, although there is none for the frame that says so.
