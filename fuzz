@@ -32,8 +32,20 @@ tools/module "$app" "$work/app.wasm"
 export DATABASE_URL="${DATABASE_URL:-}"
 cd "$work"
 
+# To a first line of more than 16 KB the server itself says 414, which no document has. So nobody asks for so much.
+cat >hooks.py <<'END'
+import schemathesis
+from urllib.parse import urlencode
+
+
+@schemathesis.hook
+def filter_query(context, query):
+    return not query or len(urlencode(query, doseq=True)) < 12_000
+END
 # The whole list of what is known to differ from the document, and accepted.
 cat >schemathesis.toml <<'END'
+hooks = "hooks.py"
+
 [generation]
 # Postgres cannot store a zero character, so the framework refuses it in every text.
 allow-x00 = false
