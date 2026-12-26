@@ -45,3 +45,9 @@
 2026-12-24T09:00:06.000001Z	-	POST /orders/send	{}	200	[1001]	?
 2026-12-24T09:00:16Z	-	POST /orders/send	{}	200	[]	-
 2026-12-24T09:00:16.000001Z	-	POST /orders/send	{}	200	[1002,1003,1005]	?
+# Three orders at the same moment, and the one in the middle has changed since. So the table has them in no order that somebody could take for the right one.
+2026-12-24T09:00:17Z	-	POST /orders	{"customer":1,"lines":[{"item":"ale","count":1}]}	200	{"id":1006,"customer":1,"state":"open","total":1,"placed":"2026-12-24T09:00:17.000Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+2026-12-24T09:00:17Z	-	POST /orders	{"customer":1,"lines":[{"item":"ale","count":1}]}	200	{"id":1007,"customer":1,"state":"open","total":1,"placed":"2026-12-24T09:00:17.000Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+2026-12-24T09:00:17Z	-	POST /orders	{"customer":1,"lines":[{"item":"ale","count":1}]}	200	{"id":1008,"customer":1,"state":"open","total":1,"placed":"2026-12-24T09:00:17.000Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+2026-12-24T09:00:18Z	-	POST /orders/:id/pay	{"id":1007}	200	{"id":1007,"customer":1,"state":"paid","total":1,"placed":"2026-12-24T09:00:17.000Z","paid":"2026-12-24T09:00:18.000Z","lines":[{"item":"ale","count":1,"price":1}]}	?
+2026-12-24T09:00:19Z	-	GET /orders	{"from":"2026-12-24T09:00:17Z"}	200	[{"id":1008,"customer":"Ann Lee","state":"open","total":1,"placed":"2026-12-24T09:00:17.000Z"},{"id":1007,"customer":"Ann Lee","state":"paid","total":1,"placed":"2026-12-24T09:00:17.000Z"},{"id":1006,"customer":"Ann Lee","state":"open","total":1,"placed":"2026-12-24T09:00:17.000Z"}]	-

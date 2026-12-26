@@ -5,7 +5,7 @@
 94b195b9ba17e5cbafe49abe06c0f039d963a25b apps/shop/memory.txt
 163a36218a3c726c0c089c08350b81c70063a3aa apps/shop/queries.txt
 01b6867fbc66d82caa21399ed6816b7eb60b7d4a apps/shop/uncaught.txt
-a1de7d493c06bced7d7e9f5275a23af7073b01e0 apps/shop/stories/gaps.tsv
+71b5b3cad2cee831b9e82cda72c22c1056490128 apps/shop/stories/gaps.tsv
 e90e3701d345aa37a47741bc06cd387949d82a60 apps/shop/stories/many.tsv
 1b2ba85591a26c7ec1e30f7eb24ce8e848ab6b3f apps/shop/stories/shop.tsv
 baf0fc4be68e0fc38a3d618286992c58606b8966 apps/shop/stories/twice.tsv
