@@ -1,0 +1,17 @@
+Everybody can work out which addresses share a counter of @atMost. So somebody can keep another one from logging in,
+without ever writing the address of that one.
+
+expect: test FAILED
+shows: nobody_knows_who_shares_a_counter()
+
+--- a/runik/limit.odin
++++ b/runik/limit.odin
+@@ -72,7 +72,7 @@
+ 		type     = type,
+ 		counters = make([]u64, COUNTERS),
+ 	}
+-	crypto.rand_bytes(r.limit.key[:])
++	crypto.rand_bytes(r.limit.key[:0])
+ }
+ 
+ // one_too_many counts a request, and says in how many seconds its client may come back when it was one too many.
