@@ -1,5 +1,6 @@
 #!/bin/sh
-# Turns the contract.tsp of an app into contract.gen.odin and openapi.json next to it, and writes queries.txt.
+# Turns the contract.tsp of an app into contract.gen.odin, router.gen.odin and openapi.json next to it, and writes
+# queries.txt.
 #
 #   ./generate [app]     default notes
 #

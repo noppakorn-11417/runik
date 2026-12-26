@@ -49,8 +49,8 @@ before_body :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	if known := http.context_get(ctx, Admitted); known != nil {
 		who = known^
 	} else {
-		path, _, _ := strings.partition(ctx.req.line.target, "?")
-		who.route, _ = match(app.routes[:], method, path)
+		found: Found = ---
+		who.route = find_route(app, method, ctx.req.line.target, &found)
 	}
 	r := who.route
 	if r != nil && r.max_size > 0 {

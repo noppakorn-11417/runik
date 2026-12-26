@@ -251,6 +251,10 @@ interface Inputs {
   @route("/k")
   @post
   list_default(names?: string[] = #["a"]): void; //! a default is a number, true or false, a word of an enum, or a text without quotes, \ and line breaks
+
+  @route("/l/{a}/{b}/{c}/{d}/{e}/{f}/{g}/{h}/{i}/{j}/{k}/{l}/{m}/{n}/{o}/{p}/{q}")
+  @get
+  deep(@path a: int32, @path b: int32, @path c: int32, @path d: int32, @path e: int32, @path f: int32, @path g: int32, @path h: int32, @path i: int32, @path j: int32, @path k: int32, @path l: int32, @path m: int32, @path n: int32, @path o: int32, @path p: int32, @path q: int32): void; //! a path has at most 16 parameters
 }
 
 @route("/answers")

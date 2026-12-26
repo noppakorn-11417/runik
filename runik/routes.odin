@@ -3,6 +3,7 @@ package runik
 
 import "base:runtime"
 import "core:fmt"
+import "core:math/bits"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
@@ -501,11 +502,18 @@ bad_input :: proc(app: ^App, r: ^Route) -> (problem: string) {
 	if problem = bad_rule(request_type(r)); problem != "" {
 		return
 	}
-	path := r.path
+	path, params := r.path, 0
 	for segment in strings.split_iterator(&path, "/") {
-		if strings.has_prefix(segment, ":") && field_named(fields, segment[1:]) < 0 {
+		if !strings.has_prefix(segment, ":") {
+			continue
+		}
+		if field_named(fields, segment[1:]) < 0 {
 			return fmt.aprintf("the input has no field for %s", segment)
 		}
+		params += 1
+	}
+	if params > MOST_PARAMS {
+		return fmt.aprintf("a path has at most %d parameters", MOST_PARAMS)
 	}
 	for i in 0 ..< int(fields.field_count) {
 		if place_of(fields, i) == "headers" {
@@ -668,6 +676,21 @@ note_parts :: proc(r: ^Route) {
 		r.reads ||= field.place == "header" || field.place == "headers"
 	}
 	r.ruled = has_rule(type)
+	r.from_path = make([]Param, bits.count_ones(r.params))
+	k := 0
+	for part in r.parts {
+		if strings.has_prefix(part, ":") {
+			i := field_named(fields, part[1:])
+			r.from_path[k] = {i, 1, 0}
+			integer, is_integer := runtime.type_info_base(fields.types[i]).variant.(^runtime.Type_Info_Integer)
+			if is_integer && fields.types[i].id != Time {
+				unused := uint(64 - 8 * fields.types[i].size)
+				r.from_path[k].least = min(i64) >> unused if integer.signed else 0
+				r.from_path[k].most = max(i64) >> unused if integer.signed else i64(max(u64) >> unused)
+			}
+			k += 1
+		}
+	}
 }
 
 @(private)

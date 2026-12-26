@@ -192,7 +192,7 @@ Both adapters answer the same questions and pass the same tests. The contract de
 
 ## From the contract to the program
 
-1. **`./generate`** reads `contract.tsp` and writes `contract.gen.odin`, `openapi.json` and, for an app with a database, `database.gen.odin`. They are in git, so an app builds without Node. After that it writes `queries.txt` and `memory.txt`, which say what the queries do and how much memory each operation takes.
+1. **`./generate`** reads `contract.tsp` and writes `contract.gen.odin`, `router.gen.odin`, `openapi.json` and, for an app with a database, `database.gen.odin`. They are in git, so an app builds without Node. After that it writes `queries.txt` and `memory.txt`, which say what the queries do and how much memory each operation takes.
 2. **The compiler** holds the handlers to the contract. Each operation has types of its own, and so has the id of each table.
 3. **`./release`** builds the module, and then the program with the module, the queries, the pages and the files of `web/` inside. This one file is all that a server needs, besides libpq for Postgres and OpenSSL for HTTPS.
 4. **Opening** goes from the contract to the module, then to the tables, the rights and the queries, and last to the port. When something does not fit, the app says what, and does not open.
@@ -227,6 +227,7 @@ The files are in `runik/` when nothing else is said.
 | The way of a turn from its start to its end | `turn.odin` |
 | The line between the core and a database | `adapter.odin` |
 | What a contract tells the core | `contract.odin`, `routes.odin`, `tables.odin` |
+| Finding the operation for a request | `router.odin`, and the `router.gen.odin` of an app, which `runik-tsp/src/router.js` writes |
 | Input, JSON and forms | `bind.odin`, `json.odin`, `form.odin` |
 | Words, and the questions they become | `words.odin`, `question.odin` |
 | The sandbox | `sandbox.odin`, `guest.odin`, `wasmtime/` |

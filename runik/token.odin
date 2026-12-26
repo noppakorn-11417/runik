@@ -472,10 +472,10 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	since, now := tick_now(), time_now()
 	is_friend := is_welcome(app, ctx)
 	method := method_of(ctx)
-	path, _, _ := strings.partition(ctx.req.line.target, "?")
-	route, allow := match(app.routes[:], method, path)
+	found: Found = ---
+	route := find_route(app, method, ctx.req.line.target, &found)
 	if route == nil {
-		if !is_friend || !answer_ahead(app, ctx, allow, now, since) {
+		if !is_friend || !answer_ahead(app, ctx, found.allow, now, since) {
 			http.handle(next, ctx) // a file, or 404 or 405
 		}
 		return

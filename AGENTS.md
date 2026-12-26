@@ -20,7 +20,7 @@ You are done when the only step left says `WAITS` (exit code 2; 0 means nothing 
 | `caught` | the stories would notice a mistake: it makes your handlers and queries wrong in one place at a time, and with each mistake some story has to get another answer |
 | `accepted` | which contracts and stories a human has not accepted yet |
 
-Change nothing but handlers, queries, pages, files of `web/`, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` or `memory.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
+Change nothing but handlers, queries, pages, files of `web/`, stories and `uncaught.txt`. Leave `contract.tsp`, `contract.gen.odin`, `router.gen.odin`, `database.gen.odin`, `openapi.json`, `accepted.txt`, `vocabulary.txt` and `runik/` alone, and do not run `./accept`. Run `./generate` only when `./check` says that `queries.txt` or `memory.txt` is old. If the work needs a right, a field, a table or a failure that the contract does not have, stop and propose the change to `contract.tsp` as a diff.
 
 If `.odin/` is missing, run `./setup` once.
 
@@ -226,13 +226,13 @@ Plain Odin over values: `if`, `for`, `switch`, `defer`, `or_return`, structs, en
 
 Not available: other pointers, global variables (constants are fine), `context`, `using`, `matrix`, `when`, casts other than `T(x)`, attributes, other directives, and any import that is not in `vocabulary.txt`. If you cannot do without one of these, stop and say so.
 
-A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there are two: `contract.gen.odin` and `database.gen.odin`. Give your own files other names.
+A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there are three: `contract.gen.odin`, `router.gen.odin` and `database.gen.odin`. Give your own files other names.
 
 # Working on the framework
 
 `SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres` or `runik/sqlite`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
 
-What the router has to answer, whatever way it finds a route, is in `runik/router_suite`. Most of its cases come from the tests of three other routers and of the URL standards. When one of them disagrees with a change, the change is what others can see: ask first.
+What the router has to answer, whatever way it finds a route, is in `runik/router_suite`. Most of its cases come from the tests of three other routers and of the URL standards. When one of them disagrees with a change, the change is what others can see: ask first. `runik-tsp/suite/routers.js` gives every app of the suite the router that `./generate` would write for it, so the emitter answers the same questions as `match` in the core.
 
 `./dev` is in `runik/dev.odin`, `dev_darwin.odin` and `dev_linux.odin`, and in a few lines behind `when DEV` elsewhere. `DEV` is set in `runik/question.odin` and only `./dev` sets it, so neither a program of `./release` nor its module has any of it. The step `test` of `./check` compiles it for this system, the other one and the sandbox, since no other program does.
 

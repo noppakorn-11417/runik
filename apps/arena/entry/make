@@ -11,6 +11,6 @@ cd "$(dirname "$0")/../../.."
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "commit first: the entry is built from a commit" >&2; exit 1; }
 rm -rf "$to"
 mkdir -p "$to"
-cp -R apps/arena/arena.odin apps/arena/json.odin apps/arena/contract.tsp apps/arena/contract.gen.odin apps/arena/database.gen.odin apps/arena/data apps/arena/queries apps/arena/pages apps/arena/entry/README.md apps/arena/entry/meta.json apps/arena/entry/serve.sh "$to/"
+cp -R apps/arena/arena.odin apps/arena/json.odin apps/arena/contract.tsp apps/arena/contract.gen.odin apps/arena/router.gen.odin apps/arena/database.gen.odin apps/arena/data apps/arena/queries apps/arena/pages apps/arena/entry/README.md apps/arena/entry/meta.json apps/arena/entry/serve.sh "$to/"
 sed "s/^ARG COMMIT=.*/ARG COMMIT=$(git rev-parse HEAD)/" apps/arena/entry/Dockerfile >"$to/Dockerfile"
 echo "$to"

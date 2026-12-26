@@ -5,6 +5,7 @@ import { $bodyIgnore, setRoute } from "@typespec/http";
 import { readContract } from "./read.js";
 import { writeDatabase, writeOdin } from "./odin.js";
 import { writeOpenApi } from "./openapi.js";
+import { writeRouter } from "./router.js";
 
 export const $lib = createTypeSpecLibrary({
   name: "runik-tsp",
@@ -140,6 +141,8 @@ export async function $onEmit({ program, emitterOutputDir, options }) {
   const queries = (await readdir(folder).catch(() => [])).some((file) => file.endsWith(".sql"));
   const web = await webFolders(dirname(folder));
   await emitFile(program, { path: resolvePath(emitterOutputDir, "contract.gen.odin"), content: writeOdin(contract, runik, queries, web) });
+  // The sandbox gets a request that has its operation already, so it is built without the router.
+  await emitFile(program, { path: resolvePath(emitterOutputDir, "router.gen.odin"), content: writeRouter(contract, runik) });
   // The one line that picks the database is in a file of its own, which the sandbox is built without.
   if (contract.database !== undefined) {
     await emitFile(program, { path: resolvePath(emitterOutputDir, "database.gen.odin"), content: writeDatabase(contract, runik) });

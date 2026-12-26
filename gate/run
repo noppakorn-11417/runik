@@ -32,7 +32,7 @@ done
 	cd "$whole" || exit 1
 	.odin/odin build tools/lint -out:build/lint || exit 1
 	build/lint words >vocabulary.txt
-	for file in apps/notes/contract.tsp apps/notes/contract.gen.odin $(ls apps/notes/database.gen.odin apps/notes/uncaught.txt apps/notes/queries.txt apps/notes/memory.txt 2>/dev/null) apps/notes/stories/*; do
+	for file in apps/notes/contract.tsp apps/notes/contract.gen.odin $(ls apps/notes/router.gen.odin apps/notes/database.gen.odin apps/notes/uncaught.txt apps/notes/queries.txt apps/notes/memory.txt 2>/dev/null) apps/notes/stories/*; do
 		echo "$(git hash-object "$file") $file"
 	done >apps/notes/accepted.txt
 )

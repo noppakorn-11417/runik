@@ -354,6 +354,7 @@ Route :: struct {
 	parts:    []string, // of the path, between its slashes. The first is empty
 	params:   u64, // one bit for each part, set for a parameter
 	fields:   []Input_Field, // of the input, in the order of its type
+	from_path: []Param, // the fields that come in the path, in its order
 	whole:    int, // the field that is the whole body, or -1
 	asks:     bool, // a field comes in the query although there is a body
 	reads:    bool, // a field comes in a header
@@ -413,6 +414,13 @@ Feed :: struct {
 Input_Field :: struct {
 	name:  string, // as the client writes it
 	place: string, // "query", "header", "headers" for all of them, "body", "stream", or "" for one that comes from where the method says
+}
+
+// Param is a parameter of the path, read once when the app opens.
+@(private)
+Param :: struct {
+	field:       int, // of the input that it goes into
+	least, most: i64, // of the whole numbers that fit there. For a field of another type nothing is between them
 }
 
 @(private)

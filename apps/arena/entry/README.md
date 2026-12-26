@@ -5,7 +5,7 @@
 | File | What it is |
 |---|---|
 | `contract.tsp` | What the API promises, in TypeSpec: the operations, their inputs with limits and defaults, and which table each may read |
-| `contract.gen.odin`, `database.gen.odin` | Written from it by `./generate` of the framework. Nobody edits them |
+| `contract.gen.odin`, `router.gen.odin`, `database.gen.odin` | Written from it by `./generate` of the framework. Nobody edits them |
 | `arena.odin`, `json.odin` | The handlers |
 | `queries/` | The SQL. The app reads it when it is built, and Postgres checks it when the app starts |
 | `pages/fortunes.html` | The page, in Mustache |

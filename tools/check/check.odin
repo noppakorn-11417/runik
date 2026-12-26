@@ -1,7 +1,7 @@
 // check is the one command that says whether a change is right. ./check builds and runs it.
 //
 //	lint      handlers stay inside the safe part of Odin and use only the words of vocabulary.txt
-//	contract  contract.gen.odin and openapi.json are what contract.tsp says
+//	contract  contract.gen.odin, router.gen.odin and openapi.json are what contract.tsp says
 //	compile   every handler fits its contract, also in the sandbox, and every warning is an error
 //	queries   the database takes every query, a handler asks each file of queries/, and queries.txt says
 //	          what each one does now
@@ -194,7 +194,7 @@ lint :: proc() -> Step {
 	return {name = "lint", status = .failed, problems = problems_in(output)}
 }
 
-// The emitter needs Node. Without it, `accepted` still notices when one of the two files was edited.
+// The emitter needs Node. Without it, `accepted` still notices when one of the files was edited.
 contract :: proc() -> Step {
 	NAME :: "contract"
 	TSP :: "node_modules/.bin/tsp"
@@ -207,7 +207,7 @@ contract :: proc() -> Step {
 		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
 	}
 	problems: [dynamic]Problem
-	for name in ([]string{"contract.gen.odin", "openapi.json", "database.gen.odin"}) {
+	for name in ([]string{"contract.gen.odin", "router.gen.odin", "openapi.json", "database.gen.odin"}) {
 		have, _ := os.read_entire_file(in_app(name), context.allocator)
 		want, _ := os.read_entire_file(fmt.aprintf("build/contract/%s", name), context.allocator)
 		if string(have) != string(want) {
@@ -506,6 +506,12 @@ test :: proc() -> Step {
 	}
 	if has_node {
 		expect(&problems, EMITTER)
+		// The routers that the emitter writes have to answer what runik/router_suite asks, each for its own routes.
+		if expect(&problems, {"node", "runik-tsp/suite/routers.js", "build/routers"}) {
+			tests = {ODIN, "test", "build/routers"}
+			expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/routers_test"}))
+			expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/routers_test_asan"}))
+		}
 	}
 	if len(problems) > 0 {
 		os.remove(STAMP)
@@ -958,7 +964,7 @@ name_of :: proc(dir: string) -> string {
 }
 
 // accepted.txt has the git hash of every file that a human has to agree with. The contract is one, a story
-// is what the app promises to do with it, and vocabulary.txt is what a handler can reach. The two .gen.odin
+// is what the app promises to do with it, and vocabulary.txt is what a handler can reach. The .gen.odin
 // files are compiled into the app, and without Node nothing else compares them with the contract.
 accepted :: proc() -> Step {
 	problems: [dynamic]Problem
@@ -969,7 +975,7 @@ accepted :: proc() -> Step {
 
 	files: [dynamic]string
 	append(&files, in_app("contract.tsp"), in_app("contract.gen.odin"))
-	for name in ([]string{"database.gen.odin", "uncaught.txt", "queries.txt", "memory.txt"}) {
+	for name in ([]string{"router.gen.odin", "database.gen.odin", "uncaught.txt", "queries.txt", "memory.txt"}) {
 		if os.exists(in_app(name)) {
 			append(&files, in_app(name))
 		}

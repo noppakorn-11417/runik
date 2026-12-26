@@ -17,6 +17,7 @@ import "live"
 
 App :: struct {
 	routes:      [dynamic]Route,
+	router:      Made_Router, // that finds one of them for a request, see router.odin
 	tables:      [dynamic]^Table, // of the database
 	data:        [dynamic]^Table, // of @data, which no adapter sees: see data.odin
 	data_folder: string, // where the files of @data are read from, "" for those inside the program
@@ -216,8 +217,12 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	app.data.allocator = context.allocator
 	app.waiting.allocator = context.allocator
 	app.queries = make(map[u64]^Query)
+	app.router = the_router
 	contract(app)
 	note_names(app)
+	if app.router.find != nil && !is_made_for(app.router, app.routes[:]) {
+		complain(app, app.router.loc, "this router is for other routes than the contract has: run ./generate")
+	}
 	if app.problem == "" {
 		order_parts(app)
 		find_rooms(app)
@@ -272,6 +277,7 @@ close :: proc(app: ^App) {
 		delete(r.data_caps)
 		delete(r.parts)
 		delete(r.fields)
+		delete(r.from_path)
 		delete(r.before)
 		delete(r.after)
 		delete(r.gifts)
@@ -360,21 +366,18 @@ play :: proc(t: ^Turn) {
 // asks, or the input does not fit, the answer is in `out`. admit may have found the operation and the caller before.
 @(private)
 read_request :: proc(app: ^App, method, target: string, sent: Request_Headers, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
-	path, _, query := strings.partition(target, "?")
-	allow: string
-	if route = admitted.route; route == nil {
-		route, allow = match(app.routes[:], method, path)
-	}
+	found: Found = ---
+	route = find_route(app, method, target, &found)
 	if route == nil {
 		switch {
-		case allow == "":
+		case found.allow == "":
 			out^ = refuse(404, "not_found", "no such route")
 		case method == "OPTIONS":
 			out^ = {status = 200} // this only asks what the address can do
 		case:
 			out^ = refuse(405, "method_not_allowed", method)
 		}
-		out.allow = allow
+		out.allow = found.allow
 		return
 	}
 	if route.messages && admitted.route == nil {
@@ -386,7 +389,7 @@ read_request :: proc(app: ^App, method, target: string, sent: Request_Headers, b
 		return
 	}
 	problem: string
-	if input, problem = bind(route, path, query, sent, body); problem != "" {
+	if input, problem = bind(route, target, &found, sent, body); problem != "" {
 		out^ = refuse(400, "invalid", problem)
 		return
 	}

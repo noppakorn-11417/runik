@@ -117,6 +117,7 @@ const NOT_WRITTEN = [
 const REDIRECTS = [301, 302, 303, 307, 308];
 
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
+const MOST_PARAMETERS = 16; // MOST_PARAMS in runik/router.odin
 const BODILESS = ["get", "delete", "head"];
 const VERBS = ["@get", "@put", "@post", "@patch", "@delete", "@head"];
 
@@ -954,6 +955,7 @@ export function readContract(program, lib) {
     }
     if (/\{[+/#.;]/.test(http.uriTemplate)) refuse(op, "a parameter stands for one part of the path and nothing more");
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
+    if (http.path.split("{").length - 1 > MOST_PARAMETERS) refuse(op, `a path has at most ${MOST_PARAMETERS} parameters`);
 
     const caps = readCaps(op, verb);
     const around = readSteps(op);

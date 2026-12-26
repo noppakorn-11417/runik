@@ -1442,6 +1442,7 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 	Who :: struct {user: i64}
 	Waits :: struct {now: Time, wait: Wait}
 	Judged :: struct {item: Item `from:"answer"`}
+	Deep :: struct {a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q: int}
 
 	cases := []struct {
 		contract: proc(app: ^App),
@@ -1561,6 +1562,17 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 			step(app, "step first", type_of(s), s)
 			route(app, "GET /a", type_of(h), h, after = {"first"})
 		}, "GET /a: its step first needs a caller, and everybody may call it"},
+		{proc(app: ^App) {
+			h :: proc(caps: ^None, input: Deep) {}
+			route(app, "GET /:a/:b/:c/:d/:e/:f/:g/:h/:i/:j/:k/:l/:m/:n/:o/:p/:q", type_of(h), h)
+		}, "GET /:a/:b/:c/:d/:e/:f/:g/:h/:i/:j/:k/:l/:m/:n/:o/:p/:q: a path has at most 16 parameters"},
+		// The router was made before somebody added the last route.
+		{proc(app: ^App) {
+			nowhere :: proc "contextless" (target: string, method: Method, found: ^Found) -> int {return -1}
+			app.router = {find = nowhere, routes = hash.fnv64a(transmute([]byte)string("GET /a\n"))}
+			route(app, "GET /a", type_of(fixed), fixed)
+			route(app, "GET /b", type_of(fixed), fixed)
+		}, "this router is for other routes than the contract has: run ./generate"},
 	}
 	context.allocator = context.temp_allocator
 	for c in cases {

@@ -23,7 +23,7 @@ async function generate(file) {
       return `${line}: ${message}`;
     });
     const read = (name) => readFile(join(out, name), "utf8").catch(() => undefined);
-    return { told, odin: await read("contract.gen.odin"), openApi: await read("openapi.json") };
+    return { told, odin: await read("contract.gen.odin"), router: await read("router.gen.odin"), openApi: await read("openapi.json") };
   } finally {
     await rm(out, { recursive: true });
   }
@@ -41,9 +41,10 @@ async function generateText(text) {
 }
 
 test("a contract that uses everything comes out as expected", async () => {
-  const { told, odin } = await generate(join(here, "everything/contract.tsp"));
+  const { told, odin, router } = await generate(join(here, "everything/contract.tsp"));
   assert.deepEqual(told, []);
   assert.equal(odin, await readFile(join(here, "everything/contract.gen.odin"), "utf8"));
+  assert.equal(router, await readFile(join(here, "everything/router.gen.odin"), "utf8"));
 });
 
 test("everything else is refused, at the line where it is", async () => {

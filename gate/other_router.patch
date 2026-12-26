@@ -1,0 +1,16 @@
+Somebody edits the generated router, and PATCH deletes a note. No story goes through a URL, so none can tell.
+
+expect: contract FAILED, accepted WAITS
+shows: apps/notes/router.gen.odin:24: this is not what contract.tsp says: run ./generate
+
+--- a/apps/notes/router.gen.odin
++++ b/apps/notes/router.gen.odin
+@@ -21,7 +21,7 @@
+ 					if runik.ends(target, end_1) { // /notes/:id
+ 						found.end = end_1
+ 						if method == .GET {return 1}
+-						if method == .PATCH {return 3}
++						if method == .PATCH {return 4}
+ 						if method == .DELETE {return 4}
+ 						runik.other_methods(found, "GET, HEAD, PATCH, DELETE, OPTIONS")
+ 					}

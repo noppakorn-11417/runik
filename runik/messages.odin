@@ -62,7 +62,7 @@ connect :: proc(front: ^Front, ctx: ^http.Ctx, who: Admitted, id: u64) -> Outcom
 	if out, is_wrong := wrong_wish(ctx, wish); is_wrong {
 		return out
 	}
-	if problem := wrong_address(who.route, ctx.req.line.target, &ctx.req.headers); problem != "" {
+	if problem := wrong_address(front.app, who.route, ctx.req.line.target, &ctx.req.headers); problem != "" {
 		return refuse(400, "invalid", problem)
 	}
 	talk := new(Talk, store_allocator())

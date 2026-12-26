@@ -3,6 +3,7 @@ package runik
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:net"
 import "core:reflect"
 import "core:slice"
@@ -16,7 +17,7 @@ import "core:unicode/utf8"
 // Something in any other place is refused, because ignoring it would hide a mistake of the client. A field with
 // `from:"header"` comes in the header that is called like it, and one with `from:"headers"` gets all of them.
 @(private)
-bind :: proc(r: ^Route, path, query: string, sent: Request_Headers, body: string) -> (input: rawptr, problem: string) {
+bind :: proc(r: ^Route, target: string, found: ^Found, sent: Request_Headers, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input = new_value(type)
@@ -30,7 +31,7 @@ bind :: proc(r: ^Route, path, query: string, sent: Request_Headers, body: string
 		body = ""
 	}
 	reader: Reader
-	if read_parts(&reader, r, fields, input, given, path, query, sent, body) && nothing_missing(&reader, fields, input, given) {
+	if read_parts(&reader, r, fields, input, given, target, found, sent, body) && nothing_missing(&reader, fields, input, given) {
 		return input, broken_rule({input, type.id}) if r.ruled else ""
 	}
 	return nil, reader.problem
@@ -56,14 +57,15 @@ request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 // wrong_address says what is wrong with the path, the query or the headers of a request that brings no body yet, because it
 // asks for a WebSocket. The rest of the input comes with each message.
 @(private)
-wrong_address :: proc(r: ^Route, target: string, sent: Request_Headers) -> (problem: string) {
-	path, _, query := strings.partition(target, "?")
+wrong_address :: proc(app: ^App, r: ^Route, target: string, sent: Request_Headers) -> (problem: string) {
+	found: Found = ---
+	find_route(app, r.method, target, &found)
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input := new_value(type)
 	given := make([]bool, fields.field_count)
 	reader: Reader
-	if !read_parts(&reader, r, fields, input, given, path, query, sent, nil) {
+	if !read_parts(&reader, r, fields, input, given, target, &found, sent, nil) {
 		return reader.problem
 	}
 	comes_later := make([]bool, fields.field_count)
@@ -83,19 +85,21 @@ wrong_address :: proc(r: ^Route, target: string, sent: Request_Headers) -> (prob
 }
 
 @(private = "file")
-read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, sent: Request_Headers, body: Maybe(string)) -> bool {
-	if r.params != 0 {
-		values := path
-		for name in r.parts {
-			value, _ := strings.split_iterator(&values, "/")
-			if strings.has_prefix(name, ":") {
-				read_url_part(reader, r, fields, input, given, name[1:], value) or_return
-			}
+read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, target: string, found: ^Found, sent: Request_Headers, body: Maybe(string)) -> bool {
+	for param, k in r.from_path {
+		i, value := param.field, &found.values[k]
+		if value.is_number && param.least <= value.number && value.number <= param.most && !given[i] {
+			// The router has read this number on its way. The low bytes of it are the narrow one, as in read_scalar.
+			given[i] = true
+			mem.copy(rawptr(uintptr(input) + fields.offsets[i]), &value.number, fields.types[i].size)
+			continue
 		}
+		read_url_part(reader, r, fields, input, given, r.fields[i].name, target[value.from:value.to]) or_return
 	}
 	if r.reads {
 		read_headers(reader, r, fields, input, given, sent) or_return
 	}
+	query := target[min(found.end + 1, len(target)):]
 
 	if !has_body(r) {
 		if strings.trim_space(body.? or_else "") != "" {

@@ -117,3 +117,45 @@ shows: apps/notes/stories: no story shows GET /count succeeding
        "Runik.Id": {
          "type": "integer",
          "format": "int64",
+--- a/apps/notes/router.gen.odin
++++ b/apps/notes/router.gen.odin
+@@ -9,20 +9,27 @@
+ router :: proc "contextless" (target: string, method: runik.Method, found: ^runik.Found) -> int {
+ 	found.allow = ""
+ 	if runik.goes_on(target, 0) {
++		if runik.has_text(target, 0, "/count") {
++			if runik.ends(target, 6) { // /count
++				found.end = 6
++				if method == .GET {return 0}
++				runik.other_methods(found, "GET, HEAD, OPTIONS")
++			}
++		}
+ 		if runik.has_text(target, 0, "/notes") {
+ 			if runik.ends(target, 6) { // /notes
+ 				found.end = 6
+-				if method == .GET {return 0}
+-				if method == .POST {return 2}
++				if method == .GET {return 1}
++				if method == .POST {return 3}
+ 				runik.other_methods(found, "GET, HEAD, POST, OPTIONS")
+ 			}
+ 			if runik.goes_on(target, 6) {
+ 				if end_1 := runik.number_part(target, 7, &found.values[0]); end_1 > 7 {
+ 					if runik.ends(target, end_1) { // /notes/:id
+ 						found.end = end_1
+-						if method == .GET {return 1}
+-						if method == .PATCH {return 3}
+-						if method == .DELETE {return 4}
++						if method == .GET {return 2}
++						if method == .PATCH {return 4}
++						if method == .DELETE {return 5}
+ 						runik.other_methods(found, "GET, HEAD, PATCH, DELETE, OPTIONS")
+ 					}
+ 				}
+@@ -34,5 +41,5 @@
+ 
+ @(init, private = "file")
+ use_router :: proc "contextless" () {
+-	runik.routed_by(router, 0x1960974593a1b8b8)
++	runik.routed_by(router, 0xc9ec34e629aec098)
+ }
