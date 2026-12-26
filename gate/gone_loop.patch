@@ -1,29 +1,30 @@
-A thread ends as soon as its turn is over, while another one still wakes its event loop. That loop is gone then. The
-first ones that wake are slow here, so that it happens every time.
+A thread ends as soon as its turn is over, while another one still wakes its event loop, which is gone then. Whoever wakes
+one is slow here, so that it happens every time.
 
 expect: test FAILED
-shows: runtime assertion: err == nil
+shows: its event loop ends while somebody still wakes it
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -272,7 +272,6 @@
+@@ -272,7 +272,11 @@
  			nbio.tick()
  		}
  	}
 -	leave_thread(t.app)
++	when ODIN_TEST {
++		assert(sync.atomic_load(&calling_there) == 0, "its event loop ends while somebody still wakes it")
++	} else {
++		leave_thread(t.app) // so that only the tests have to notice it
++	}
  }
  
  // read_request finds the operation for a request and puts its input together. When there is none, or the
-@@ -565,6 +564,13 @@
+@@ -565,6 +569,9 @@
  call_there :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation, p: T)) {
  	sync.atomic_add(&calling_there, 1)
  	nbio.next_tick_poly(p, call, l = home)
-+	@(static) one_at_a_time: sync.Mutex
-+	@(static) slow: int
-+	if sync.guard(&one_at_a_time); slow < 50 {
-+		slow += 1
-+		time.sleep(2 * time.Millisecond) // whoever is slow here comes too late
-+		nbio.wake_up(home)
++	when ODIN_TEST {
++		time.sleep(2 * time.Millisecond) // whoever is slow here is still at it when the turn is over
 +	}
  	sync.atomic_sub(&calling_there, 1)
  }
