@@ -3,8 +3,8 @@ A story reads a note that needs more memory than memory.txt allows. Only a human
 expect: stories FAILED, accepted WAITS
 shows: GET /notes/:id needs more memory than 1 KB
 
---- a/notes/stories/notes.tsv
-+++ b/notes/stories/notes.tsv
+--- a/apps/notes/stories/notes.tsv
++++ b/apps/notes/stories/notes.tsv
 @@ -12,3 +12,6 @@
  2026-12-23T09:00:08Z	-	DELETE /notes/:id	{"id":2}	204	-	-
  2026-12-23T09:00:09Z	-	POST /notes	{"title":"tea"}	200	{"id":3,"title":"tea","body":""}	?

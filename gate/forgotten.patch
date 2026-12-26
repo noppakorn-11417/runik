@@ -1,14 +1,14 @@
 A switch forgets two values of an enum.
 
 expect: compile FAILED
-shows: notes/notes.odin:30: this switch forgets same, letters_only
+shows: apps/notes/notes.odin:30: this switch forgets same, letters_only
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -1,6 +1,7 @@
  package notes
  
- import "../runik"
+ import "../../runik"
 +import "core:strings"
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {

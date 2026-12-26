@@ -3,8 +3,8 @@ No story shows what happens to a stranger at an operation that has a step for th
 expect: test FAILED
 shows: no story shows GET /teams/:team/notes failing with 403 no_member
 
---- a/teams/stories/teams.tsv
-+++ b/teams/stories/teams.tsv
+--- a/apps/teams/stories/teams.tsv
++++ b/apps/teams/stories/teams.tsv
 @@ -9,5 +9,3 @@
  2026-12-25T09:00:06Z	{"login":1002,"user":2,"role":"admin"}	GET /teams/:team/notes	{"team":8}	200	[{"id":3002,"team":8,"title":"milk"}]	-
 -2026-12-25T09:00:07Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":8}	403	{"error":"no_member","message":"this is not your team"}	-

@@ -1,6 +1,6 @@
 package notes
 
-import "../runik"
+import "../../runik"
 
 notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)

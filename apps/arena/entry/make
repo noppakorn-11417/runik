@@ -1,0 +1,16 @@
+#!/bin/sh
+# Puts the entry together that goes into a clone of https://github.com/MDA2AV/HttpArena:
+#
+#   apps/arena/entry/make ../HttpArena
+#
+# Its Dockerfile names the commit of this repository, so everything has to be committed, and pushed before
+# anybody else can build it.
+set -eu
+to=${1:?usage: apps/arena/entry/make <clone of HttpArena>}/frameworks/runik
+cd "$(dirname "$0")/../../.."
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "commit first: the entry is built from a commit" >&2; exit 1; }
+rm -rf "$to"
+mkdir -p "$to"
+cp -R apps/arena/arena.odin apps/arena/json.odin apps/arena/contract.tsp apps/arena/contract.gen.odin apps/arena/database.gen.odin apps/arena/data apps/arena/queries apps/arena/pages apps/arena/entry/README.md apps/arena/entry/meta.json apps/arena/entry/serve.sh "$to/"
+sed "s/^ARG COMMIT=.*/ARG COMMIT=$(git rev-parse HEAD)/" apps/arena/entry/Dockerfile >"$to/Dockerfile"
+echo "$to"

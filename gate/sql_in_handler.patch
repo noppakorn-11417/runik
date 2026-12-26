@@ -1,12 +1,12 @@
 The SQL stands in the handler, where nobody checks it.
 
 expect: lint FAILED, queries FAILED, stories FAILED
-shows: notes/notes.odin:6: the text of a query is a file of its own
+shows: apps/notes/notes.odin:6: the text of a query is a file of its own
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -3,7 +3,7 @@
- import "../runik"
+ import "../../runik"
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 -	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)

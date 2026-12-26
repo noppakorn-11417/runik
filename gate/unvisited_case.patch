@@ -1,12 +1,12 @@
 A case of a switch that no story goes into. Nothing in it can be made wrong, so no mistake shows that it never runs.
 
 expect: caught FAILED
-shows: notes/notes.odin:7: no story goes into `case "all":`
+shows: apps/notes/notes.odin:7: no story goes into `case "all":`
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -3,6 +3,10 @@
- import "../runik"
+ import "../../runik"
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 +	switch input.q {

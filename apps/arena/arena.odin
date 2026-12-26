@@ -1,6 +1,6 @@
 package arena
 
-import "../runik"
+import "../../runik"
 import "core:slice"
 
 arena_items :: proc(caps: ^Arena_Items_Caps, input: Arena_Items_Request) -> Items {

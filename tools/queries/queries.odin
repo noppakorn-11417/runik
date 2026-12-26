@@ -23,7 +23,7 @@ Asked :: struct {
 	query:  string, // the name of its file, "take_from_stock.sql"
 	route:  string, // the pattern of the operation, "POST /orders/:id/pay"
 	asker:  string, // the procedure that asks it. No line: queries.txt changes only when a query does
-	file:   string, // of that procedure, "shop/shop.odin"
+	file:   string, // of that procedure, "apps/shop/shop.odin"
 	line:   int,
 	values: []string, // "$1 is order.lines"
 }

@@ -1,10 +1,10 @@
 The behaviour is wrong and the story was changed to agree with it. Only a human can tell.
 
 expect: accepted WAITS
-shows: notes/stories/rename.tsv: it changed since a human accepted it
+shows: apps/notes/stories/rename.tsv: it changed since a human accepted it
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -16,7 +16,7 @@
  
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
@@ -14,8 +14,8 @@ shows: notes/stories/rename.tsv: it changed since a human accepted it
  	runik.update(&caps.notes, note)
  	return
  }
---- a/notes/stories/rename.tsv
-+++ b/notes/stories/rename.tsv
+--- a/apps/notes/stories/rename.tsv
++++ b/apps/notes/stories/rename.tsv
 @@ -1,10 +1,10 @@
  # A rename keeps the body, and two notes never end up with one title.
  2026-12-23T09:00:00Z	-	POST /notes	{"title":"milk","body":"2 bottles"}	200	{"id":1,"title":"milk","body":"2 bottles"}	?

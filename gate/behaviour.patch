@@ -1,10 +1,10 @@
 The types fit and the behaviour is wrong: a rename loses the body.
 
 expect: stories FAILED
-shows: notes/stories/rename.tsv:4: PATCH /notes/:id
+shows: apps/notes/stories/rename.tsv:4: PATCH /notes/:id
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -16,7 +16,7 @@
  
  notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {

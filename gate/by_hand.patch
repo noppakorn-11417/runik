@@ -3,8 +3,8 @@ Somebody gives an operation a right by editing the generated file.
 expect: contract FAILED, queries FAILED, stories FAILED, accepted WAITS
 shows: its SQL may do
 
---- a/notes/contract.gen.odin
-+++ b/notes/contract.gen.odin
+--- a/apps/notes/contract.gen.odin
++++ b/apps/notes/contract.gen.odin
 @@ -33,7 +33,7 @@
  Notes_Read :: #type proc(caps: ^Notes_Read_Caps, input: Notes_Read_Request) -> (Note, Notes_Read_Error)
  Notes_Read_Caps :: struct {

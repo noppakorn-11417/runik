@@ -1,7 +1,7 @@
 // Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.
 package hello
 
-import "../runik"
+import "../../runik"
 
 Language_Id :: distinct runik.Id
 

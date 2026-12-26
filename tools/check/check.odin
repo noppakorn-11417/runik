@@ -73,6 +73,9 @@ main :: proc() {
 			app = strings.trim_suffix(arg, "/")
 		}
 	}
+	if in_here := fmt.aprintf("apps/%s", app); os.exists(in_here) {
+		app = in_here // for one of these the name is enough
+	}
 	dir, _ := os.get_working_directory(context.allocator)
 	root = fmt.aprintf("%s/", dir)
 	if _, exit_code := run({"test", "-f", in_app("contract.gen.odin")}); exit_code != 0 {
@@ -199,7 +202,7 @@ contract :: proc() -> Step {
 		return {name = NAME, status = .skipped, note = "./generate installs what it needs to read contract.tsp"}
 	}
 	os.remove("build/contract/database.gen.odin") // the emitter writes it only for an app with a database
-	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "runik-tsp", "--pretty=false", "--option", fmt.aprintf("runik-tsp.emitter-output-dir=%sbuild/contract", root)})
+	output, exit_code := run({TSP, "compile", in_app("contract.tsp"), "--emit", "runik-tsp", "--pretty=false", "--option", fmt.aprintf("runik-tsp.emitter-output-dir=%sbuild/contract", root), "--option", fmt.aprintf("runik-tsp.runik=%srunik", strings.repeat("../", strings.count(app, "/") + 1))})
 	if exit_code != 0 {
 		return {name = NAME, status = .failed, problems = problems_in(output, only_places = true)}
 	}
@@ -220,7 +223,7 @@ contract :: proc() -> Step {
 compile :: proc() -> Step {
 	NAME :: "compile"
 	EXPLAINABLE := []string{"-json-errors"}
-	native := odin({ODIN, "build", app}, STRICT, {fmt.aprintf("-out:build/%s", app)})
+	native := odin({ODIN, "build", app}, STRICT, {fmt.aprintf("-out:build/%s", name_of(app))})
 	for command in ([][]string{native, module_of(app)}) {
 		if output, exit_code := run(odin(command, EXPLAINABLE)); exit_code != 0 {
 			return {name = NAME, status = .failed, problems = explain(output)}
@@ -358,7 +361,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json hello/*.odin hello/stories/* hello/web/* hello/data/* shop/*.odin shop/*/* arena/*.odin arena/*/* teams/*.odin teams/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json apps/hello/*.odin apps/hello/stories/* apps/hello/web/* apps/hello/data/* apps/shop/*.odin apps/shop/*/* apps/arena/*.odin apps/arena/*/* apps/teams/*.odin apps/teams/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -454,7 +457,7 @@ test :: proc() -> Step {
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/sqlite_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sqlite_test_asan"}))
 	for other in ON_BOTH {
-		copy := fmt.aprintf("build/on_sqlite/%s_sqlite", other)
+		copy := fmt.aprintf("build/on_sqlite/%s_sqlite", name_of(other))
 		if expect(&problems, {"sh", "-c", ON_SQLITE, other, copy}) && expect(&problems, module_of(copy)) && expect(&problems, program_of(copy)) {
 			expect(&problems, {program_path(copy), "stories", fmt.aprintf("%s/stories", other)})
 		}
@@ -475,7 +478,7 @@ test :: proc() -> Step {
 	}
 	// The other apps of this project show what notes does not: hello has no database, and nothing of one inside.
 	for other in OTHERS {
-		if other != "hello" && database == "" {
+		if other != "apps/hello" && database == "" {
 			continue
 		}
 		if expect(&problems, module_of(other)) && expect(&problems, program_of(other)) {
@@ -492,7 +495,7 @@ test :: proc() -> Step {
 	// No other program has what ./dev builds in, the watching of files of the other system neither.
 	OTHER_SYSTEM :: "-target:linux_arm64" when ODIN_OS == .Darwin else "-target:darwin_arm64"
 	for target in ([]string{"", OTHER_SYSTEM, "-target:freestanding_wasm64p32"}) {
-		expect(&problems, odin({ODIN, "check", "notes", "-define:RUNIK_DEV=true"}, {target} if target != "" else nil, STRICT))
+		expect(&problems, odin({ODIN, "check", "apps/notes", "-define:RUNIK_DEV=true"}, {target} if target != "" else nil, STRICT))
 	}
 	if has_node {
 		expect(&problems, EMITTER)
@@ -505,16 +508,17 @@ test :: proc() -> Step {
 	return outcome
 }
 
-OTHERS := []string{"hello", "shop", "arena", "teams"}
+OTHERS := []string{"apps/hello", "apps/shop", "apps/arena", "apps/teams"}
 
 // These run on both databases, with the same handlers and the same stories. Only the line that picks the
 // database is another one, and the queries: runik/sqlite has them in its SQL.
-ON_BOTH := []string{"notes", "shop", "teams"}
+ON_BOTH := []string{"apps/notes", "apps/shop", "apps/teams"}
 ON_SQLITE :: `set -e
 rm -rf "$1"
 mkdir -p "$1/queries"
-for file in "$0"/*.odin; do sed 's#"\.\./runik#"../../../runik#; s#/postgres"#/sqlite"#' "$file" >"$1/$(basename "$file")"; done
-[ ! -d "runik/sqlite/$0" ] || cp "runik/sqlite/$0"/*.sql "$1/queries/"
+for file in "$0"/*.odin; do sed 's#"\.\./\.\./runik#"../../../runik#; s#/postgres"#/sqlite"#' "$file" >"$1/$(basename "$file")"; done
+ours="runik/sqlite/$(basename "$0")"
+[ ! -d "$ours" ] || cp "$ours"/*.sql "$1/queries/"
 [ ! -d "$0/web" ] || cp -R "$0/web" "$1/"`
 
 // ALL_OF_ODIN is an app whose handlers use everything the lint allows.
@@ -820,7 +824,7 @@ uncaught :: proc(dir: string) -> (problems: []Problem, note: string) {
 }
 
 // mistake_at gives the number of the mistake that the compiler complains about in a line such as
-// "build/wrong/notes/notes.odin(12:80) Error: ...". In the copy its number stands before what is wrong, or
+// "build/wrong/apps/notes/notes.odin(12:80) Error: ...". In the copy its number stands before what is wrong, or
 // right there when the wrong and the right one do not fit together.
 mistake_at :: proc(complaint: string) -> (number: string) {
 	file, _, rest := strings.partition(complaint, "(")
@@ -1035,7 +1039,7 @@ split_place :: proc(line: string) -> (file: string, number: int, message: string
 	if at := strings.index(line, ":1: "); strings.has_prefix(line, "web/") && at > 0 && !strings.contains_any(line[:at], " \t") {
 		return line[:at], 1, line[at + 4:], true
 	}
-	// The end of a file name comes first: "notes/notes.odin(" or "notes/contract.tsp:".
+	// The end of a file name comes first: "apps/notes/notes.odin(" or "apps/notes/contract.tsp:".
 	for suffix in ([]string{".odin", ".tsp", ".tsv", ".txt", ".js", ".sql", ".html", ".json"}) {
 		at := strings.index(line, suffix)
 		if at < 0 || strings.contains_any(line[:at], " \t") {
@@ -1049,7 +1053,7 @@ split_place :: proc(line: string) -> (file: string, number: int, message: string
 		for end + 1 + digits < len(line) && line[end + 1 + digits] >= '0' && line[end + 1 + digits] <= '9' {
 			digits += 1
 		}
-		// A whole file has no line: "shop/queries/old.sql: no story runs it".
+		// A whole file has no line: "apps/shop/queries/old.sql: no story runs it".
 		if digits == 0 && strings.has_prefix(line[end:], ": ") {
 			return line[:end], 0, line[end + 2:], true
 		}

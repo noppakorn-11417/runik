@@ -1,6 +1,6 @@
 package teams
 
-import "../runik"
+import "../../runik"
 
 teams_session_of :: proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (session: Session, err: Teams_Session_Of_Error) {
 	login := runik.read(&caps.logins, input.login, Logged_Out{"log in again"}) or_return

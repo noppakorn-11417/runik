@@ -1,10 +1,10 @@
 A handler asks whether a note is there and does not look at the answer.
 
 expect: compile FAILED
-shows: notes/notes.odin:18: nobody looks at what runik.exists says
+shows: apps/notes/notes.odin:18: nobody looks at what runik.exists says
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -15,6 +15,7 @@
  }
  

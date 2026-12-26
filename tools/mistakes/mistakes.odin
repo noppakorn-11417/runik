@@ -6,17 +6,17 @@
 //
 // It prints a line for each mistake, counted from 1, with four columns and a tab between them:
 //
-//	notes/notes.odin	15	notes_list	`len(found) < limit` is `len(found) <= limit`, the second of 2
+//	apps/notes/notes.odin	15	notes_list	`len(found) < limit` is `len(found) <= limit`, the second of 2
 //
 // The mistakes in the queries of the app come after those of its handlers. Each wrong query is a file of its
 // own in <dir>/wrong_queries, and the name of the query stands where the handler does:
 //
-//	shop/queries/orders.sql	14	orders.sql	`limit $5` is left out
+//	apps/shop/queries/orders.sql	14	orders.sql	`limit $5` is left out
 //
 // The steps come last: each operation does without each of its steps once. Nothing in the copy changes for that,
 // because the program leaves the step out. <dir>/left_out.tsv tells it which one each number means:
 //
-//	teams/contract.gen.odin	58	team_notes_list	`member` does not run before GET /teams/:team/notes
+//	apps/teams/contract.gen.odin	58	team_notes_list	`member` does not run before GET /teams/:team/notes
 //
 // Lines of the copy have the same numbers as in the app. Not made are mistakes that another one covers: who
 // notices that a condition is always true and that it is always false also notices that it is turned around.

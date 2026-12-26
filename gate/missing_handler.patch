@@ -3,8 +3,8 @@ Nobody wrote the handler of an operation.
 expect: compile FAILED
 shows: this handler is missing: notes_delete :: proc(caps: ^Notes_Delete_Caps, input: Notes_Delete_Request)
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -20,7 +20,3 @@
  	runik.update(&caps.notes, note)
  	return

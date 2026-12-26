@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """probe.py <port>: sends requests that RFC 9110 and RFC 9112 speak about, right ones and wrong ones, as raw bytes,
-and says where the server does something else than the RFC allows. Written for apps with the routes of arena/:
+and says where the server does something else than the RFC allows. Written for apps with the routes of apps/arena/:
 GET /baseline11?a=1&b=2 -> 3, POST /baseline11?a=1&b=2 + a number, POST /echo -> the body.
 
 Each case: name, level, the bytes, and what may come back, one expectation or several with `|`:

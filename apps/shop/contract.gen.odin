@@ -1,7 +1,7 @@
 // Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.
 package shop
 
-import "../runik"
+import "../../runik"
 
 Customer_Id :: distinct runik.Id
 Order_Id :: distinct runik.Id

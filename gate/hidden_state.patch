@@ -3,8 +3,8 @@ A handler remembers something outside the tables, so a replay gives another answ
 expect: lint FAILED, stories FAILED
 shows: these differences appear only the second time it runs
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -10,8 +10,11 @@
  	return runik.read(&caps.notes, input.id, Not_Found{"no such note"})
  }

@@ -7,8 +7,8 @@ WORKDIR /runik
 RUN git init -q . && git fetch -q --depth 1 "$SOURCE" "$COMMIT" && git -c advice.detachedHead=false checkout -q FETCH_HEAD
 RUN ./setup
 # The framework has this app among its examples. Only the files next to this Dockerfile are used.
-RUN rm -r arena
-COPY . arena/
+RUN rm -r apps/arena
+COPY . apps/arena/
 RUN ./release arena
 
 FROM debian:trixie-slim

@@ -111,7 +111,7 @@ jobs:
           # A new branch has nothing before it, and then everything counts as changed.
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=$(git hash-object -t tree /dev/null)
           git diff --name-only "$BEFORE" HEAD >"$RUNNER_TEMP/changed"
-          if grep -qE '^(runik|runik-tsp|tools|gate|notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
+          if grep -qE '^(runik|runik-tsp|tools|gate|apps/notes|\.github)/|^(setup|check|accept|generate|release|fuzz|package-lock\.json|vocabulary\.txt)$' "$RUNNER_TEMP/changed"; then
             echo "framework=yes" >>"$GITHUB_OUTPUT"
           fi
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Prints the folder of an app. For one of apps/ its name is enough, and everything else is a folder already.
+#
+#   tools/app <name or folder>
+[ -d "apps/$1" ] && echo "apps/$1" || echo "${1%/}"

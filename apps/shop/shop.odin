@@ -1,6 +1,6 @@
 package shop
 
-import "../runik"
+import "../../runik"
 import "core:slice"
 
 DAY :: 24 * 60 * 60 * 1_000_000

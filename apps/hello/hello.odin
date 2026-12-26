@@ -1,6 +1,6 @@
 package hello
 
-import "../runik"
+import "../../runik"
 import "core:fmt"
 import "core:strings"
 

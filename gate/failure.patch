@@ -1,10 +1,10 @@
 A handler fails in a way that its contract does not mention.
 
 expect: compile FAILED
-shows: notes/notes.odin:10: the contract does not let this operation fail with Title_Taken
+shows: apps/notes/notes.odin:10: the contract does not let this operation fail with Title_Taken
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -7,7 +7,7 @@
  }
  

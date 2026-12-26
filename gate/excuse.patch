@@ -1,10 +1,10 @@
 An excuse for a mistake that a story does notice.
 
 expect: caught FAILED, accepted WAITS
-shows: notes/uncaught.txt:3: a story notices this one: take this line away
+shows: apps/notes/uncaught.txt:3: a story notices this one: take this line away
 
 --- /dev/null
-+++ b/notes/uncaught.txt
++++ b/apps/notes/uncaught.txt
 @@ -0,0 +1,4 @@
 +# Mistakes that no request can show, and why.
 +

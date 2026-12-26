@@ -1,7 +1,7 @@
 // Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.
 package arena
 
-import "../runik"
+import "../../runik"
 
 Item_Id :: distinct runik.Id
 Fortune_Id :: distinct runik.Id

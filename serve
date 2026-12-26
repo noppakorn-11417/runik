@@ -13,6 +13,7 @@ case ${1:-} in
 	shift
 	;;
 esac
+app=$(tools/app "$app")
 name=$(basename "$app")
 ./release "$app"
 DATABASE_URL=$(tools/database "$name" "$("build/${name}_release" database)")

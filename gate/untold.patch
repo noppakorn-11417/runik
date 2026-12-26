@@ -2,10 +2,10 @@ The last line of a story is taken away. The query did not change, but now nobody
 no order.
 
 expect: caught FAILED, accepted WAITS
-shows: notes/queries/list.sql:5: no story notices when `order by id` is left out
+shows: apps/notes/queries/list.sql:5: no story notices when `order by id` is left out
 
---- a/notes/stories/changed_first.tsv
-+++ b/notes/stories/changed_first.tsv
+--- a/apps/notes/stories/changed_first.tsv
++++ b/apps/notes/stories/changed_first.tsv
 @@ -2,4 +2,3 @@
  2026-12-23T09:00:00Z	-	POST /notes	{"title":"eggs"}	200	{"id":1,"title":"eggs","body":""}	?
  2026-12-23T09:00:01Z	-	POST /notes	{"title":"milk"}	200	{"id":2,"title":"milk","body":""}	?

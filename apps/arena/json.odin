@@ -1,6 +1,6 @@
 package arena
 
-import "../runik"
+import "../../runik"
 import "core:slice"
 
 arena_reorder :: proc(caps: ^Arena_Reorder_Caps, input: Arena_Reorder_Request) -> runik.Json {

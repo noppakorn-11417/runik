@@ -1,7 +1,7 @@
 // Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.
 package teams
 
-import "../runik"
+import "../../runik"
 
 User_Id :: distinct runik.Id
 Login_Id :: distinct runik.Id

@@ -1,12 +1,12 @@
 A handler never ends.
 
 expect: stories FAILED
-shows: notes/stories/changed_first.tsv:5: notes_list GET /notes {"limit":1} is still running after 5s
+shows: apps/notes/stories/changed_first.tsv:5: notes_list GET /notes {"limit":1} is still running after 5s
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -3,6 +3,7 @@
- import "../runik"
+ import "../../runik"
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 +	for i := 0; i >= 0; {}

@@ -1,10 +1,10 @@
 # Adding a feature
 
-The contract comes first. `notes/contract.tsp` says what every operation takes, what it answers and which tables it may touch, and a human has agreed to it. `notes/contract.gen.odin` says the same in Odin. You write the handlers, and the stories that show what they do.
+The contract comes first. `apps/notes/contract.tsp` says what every operation takes, what it answers and which tables it may touch, and a human has agreed to it. `apps/notes/contract.gen.odin` says the same in Odin. You write the handlers, and the stories that show what they do.
 
 1. Run `./check`. For every operation without a handler it gives the first line to write.
-2. Write each handler in an `.odin` file in `notes/`, an existing one or a new one that starts with `package notes`.
-3. Show it in a story in `notes/stories/`, an existing one or a new one.
+2. Write each handler in an `.odin` file in `apps/notes/`, an existing one or a new one that starts with `package notes`.
+3. Show it in a story in `apps/notes/stories/`, an existing one or a new one.
 4. Run `./check` again and fix everything that says `FAILED`. Each problem comes with a file and a line. `./check --json` gives the same as JSON. `./check --strict` counts a step that was skipped, or ran only in part, as `FAILED`, as CI does.
 
 You are done when the only step left says `WAITS` (exit code 2; 0 means nothing changed, 1 means something `FAILED`). That one waits for a human to run `./accept`.
@@ -29,7 +29,7 @@ If `.odin/` is missing, run `./setup` once.
 ```odin
 package notes
 
-import "../runik"
+import "../../runik"
 
 notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (note: Note, err: Notes_Rename_Error) {
 	note = runik.read(&caps.notes, input.id, Not_Found{"no such note"}) or_return
@@ -79,7 +79,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - `// Whoever listens at /teams/:team/notes/live hears a Note_Made that it tells.` stands above an operation with `@tells`. Call `runik.tell` wherever it changes what somebody sees there. The fields of what you tell say who hears it, here everybody at the address of its `team`. Nobody hears of a request that fails, and a story shows it behind the rows, in the last column: `[["put","notes",{...}],["tell","/teams/:team/notes/live",{"team":7,"note":{...}}]]`.
 - An operation with a `Live` in the contract returns its first message, as any `GET` returns its answer. It runs again from time to time, to see whether somebody may still listen, so a right that somebody can lose belongs in it or in a step before it.
 - An operation that answers with `Cookie<Session>` or `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key. One that answers with `NoCookie<Session>` returns nothing, and the framework takes the cookie away. Both are a 204, and a story has the `Session` as the answer all the same.
-- When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `teams/teams.odin` does it.
+- When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `apps/teams/teams.odin` does it.
 - In a story the hash of a password is `plain:` and the password: `"password":"plain:eggs"`. Show a wrong password and an address that nobody has.
 - `caps.caller` says who somebody is, and not what they may do. Whether a row is theirs is for the handler to look at, or for a step before it, as in `runik.find(&caps.members, "user", caps.caller.user)`. Put a stranger in a story for each of these.
 - A step is an operation without an address, such as `step member` in `contract.gen.odin`, and you write its handler like any other. It runs before or after the operations that name it, as a part of their request: when it fails, the client gets its failure and nothing is saved. `// Before it: member, which can answer No_Member.` stands above an operation that has one. What a step has looked at, its handler does not look at again.
@@ -114,7 +114,7 @@ reverse_lists :: proc(value: runik.Json) {
 
 ## Queries
 
-A query is a file of its own in `notes/queries/`, in the SQL of the database that the contract names, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or, on Postgres, `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on. On SQLite they are `?1` and `?2`.
+A query is a file of its own in `apps/notes/queries/`, in the SQL of the database that the contract names, and all of that SQL is yours. It is one `select`, `insert`, `update`, `delete` or, on Postgres, `merge`. Start it with a comment that says what it does with `$1`, `$2` and so on. On SQLite they are `?1` and `?2`.
 
 ```sql
 -- Notes after $2 whose title contains $1, in the order they were made. At most $3.
@@ -145,13 +145,13 @@ An operation with `@page("pages/list.html")` in the contract answers with that p
 
 ## Files for the browser
 
-What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /app.js`, and `web/index.html` also answers `GET /`. The files are inside the program, each with an ETag, and a browser that has a file hears 304.
+What is in `apps/notes/web/` goes to a browser as it is: `web/app.js` answers `GET /app.js`, and `web/index.html` also answers `GET /`. The files are inside the program, each with an ETag, and a browser that has a file hears 304.
 
 - A file cannot have the path of an operation: the app does not open, and says which two are in the way of each other.
 - After a new folder below `web/`, run `./generate`. A new file in a folder that is there needs nothing.
 - A page that fetches an operation uses the paths of `openapi.json`, without a library.
-- A page opens the WebSocket of an operation with `new WebSocket(location.origin.replace("http", "ws") + path)`. `x-messages` in `openapi.json` says what to send and what comes back. The answers come in the order of the messages, and one with a field `error` is a failure. When the connection closes with 4401, the login is over, and after everything else the page opens a new one when it needs it. `find` in `teams/web/notes.js` does all of that.
-- A page that listens at an address with a `Live` has to come back when its connection ends, because it hears nothing until it does. Copy `teams/web/listen.js` for that, and call it as `show` in `teams/web/notes.js` does. Something can be in the first message and come again behind it, so look at the id before you add it. `x-live` in `openapi.json` says what comes behind the answer of the `GET`.
+- A page opens the WebSocket of an operation with `new WebSocket(location.origin.replace("http", "ws") + path)`. `x-messages` in `openapi.json` says what to send and what comes back. The answers come in the order of the messages, and one with a field `error` is a failure. When the connection closes with 4401, the login is over, and after everything else the page opens a new one when it needs it. `find` in `apps/teams/web/notes.js` does all of that.
+- A page that listens at an address with a `Live` has to come back when its connection ends, because it hears nothing until it does. Copy `apps/teams/web/listen.js` for that, and call it as `show` in `apps/teams/web/notes.js` does. Something can be in the first message and come again behind it, so look at the id before you add it. `x-live` in `openapi.json` says what comes behind the answer of the `GET`.
 
 ## Trying it while it runs
 
@@ -166,7 +166,7 @@ A model with `@data("dataset")` in the contract has its rows in `data/dataset.js
 
 ## Stories
 
-A story is a file `notes/stories/<name>.tsv` that starts from an empty app. Each line is one request and what has to come back, in seven columns with one tab between them:
+A story is a file `apps/notes/stories/<name>.tsv` that starts from an empty app. Each line is one request and what has to come back, in seven columns with one tab between them:
 
 ```
 time	caller	operation	input	status	response	writes
@@ -177,7 +177,7 @@ time	caller	operation	input	status	response	writes
 
 - The first line above only names the columns. It is not part of a story.
 - `time` is what `caps.now` will be, and a time in the JSON is written the same way. The lines run in the order of the file.
-- `caller` is who sends the request, as JSON: `{"login":1001,"user":1,"role":"member"}`, which the handler gets as `caps.caller`. It is `-` for an operation that everybody may call. `teams/stories/teams.tsv` has some.
+- `caller` is who sends the request, as JSON: `{"login":1001,"user":1,"role":"member"}`, which the handler gets as `caps.caller`. It is `-` for an operation that everybody may call. `apps/teams/stories/teams.tsv` has some.
 - `operation` is the pattern in `contract.gen.odin`, and `input` is one JSON object with the path, query and body together. A story does not go through a URL. The framework picks the operation for one, and there `/notes/overdue` wins over `/notes/:id`.
 - A line can also ask a step by itself: `step member` with `{"team":7}`. `caps.operation` is then the step itself.
 - `response` is JSON, or `-` when there is none. An error is `{"error":"<the failure in lower case>","message":"<your text>"}`.
@@ -191,7 +191,7 @@ time	caller	operation	input	status	response	writes
 
 Write down what the feature should answer before you run it. Together the stories have to show every operation succeed, every failure in its `_Error`, and every failure of its steps; `./check` names what is missing. That is the minimum. Pick requests where a wrong handler would answer something else: a filter needs a row that matches and one that does not, an order needs rows added in another order.
 
-`caught` names every mistake that no story notices, such as "no story notices when `order by id` is left out". Think of a request that gets another answer with that mistake, and add it to a story. It also lets each operation do without each of its steps: "no story notices when `member` does not run before GET /teams/:team/notes" wants a request there that this step refuses, or a row that it writes. When there is none, because the mistake changes no answer and no row, write it down in `notes/uncaught.txt` with the reason below it. A human reads the reason:
+`caught` names every mistake that no story notices, such as "no story notices when `order by id` is left out". Think of a request that gets another answer with that mistake, and add it to a story. It also lets each operation do without each of its steps: "no story notices when `member` does not run before GET /teams/:team/notes" wants a request there that this step refuses, or a row that it writes. When there is none, because the mistake changes no answer and no row, write it down in `apps/notes/uncaught.txt` with the reason below it. A human reads the reason:
 
 ```
 order.sql: `join` is `left join`

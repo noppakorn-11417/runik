@@ -47,11 +47,11 @@ $ ./serve notes
 
 | App | Description |
 |---|---|
-| [`notes/`](notes) | Minimal app exercising every core feature |
-| [`shop/`](shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
-| [`arena/`](arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
-| [`teams/`](teams) | Logins, steps and WebSockets: notes that only the members of a team can read, who made them, every new one as soon as somebody makes it, and a search while somebody types |
-| [`hello/`](hello) | Database-free app using `@data` and embedded `web/` assets |
+| [`apps/notes/`](apps/notes) | Minimal app exercising every core feature |
+| [`apps/shop/`](apps/shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
+| [`apps/arena/`](apps/arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
+| [`apps/teams/`](apps/teams) | Logins, steps and WebSockets: notes that only the members of a team can read, who made them, every new one as soon as somebody makes it, and a search while somebody types |
+| [`apps/hello/`](apps/hello) | Database-free app using `@data` and embedded `web/` assets |
 
 ## Documentation
 

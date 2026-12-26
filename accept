@@ -7,7 +7,7 @@
 # The question on the terminal prevents an accident, and not somebody who wants to get past it. What protects
 # the accepted files is that others read their difference in version control.
 cd "$(dirname "$0")" || exit 1
-app=${1:-notes}
+app=$(tools/app "${1:-notes}")
 
 ./check "$app"
 case $? in

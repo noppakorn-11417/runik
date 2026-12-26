@@ -1,12 +1,12 @@
 A handler changes a table that its contract only lets it read.
 
 expect: compile FAILED
-shows: notes/notes.odin:6: the contract does not let this operation delete Note
+shows: apps/notes/notes.odin:6: the contract does not let this operation delete Note
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -3,6 +3,7 @@
- import "../runik"
+ import "../../runik"
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
 +	runik.drop(&caps.notes, 1)

@@ -5,7 +5,7 @@
 #   ./release [app]     default notes
 set -eu
 cd "$(dirname "$0")"
-app=${1:-notes}
+app=$(tools/app "${1:-notes}")
 name=$(basename "$app")
 mkdir -p build
 tools/module "$app" "build/$name.wasm"

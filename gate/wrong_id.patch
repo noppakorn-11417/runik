@@ -1,10 +1,10 @@
 A handler looks for a note with an id that is not one of a note.
 
 expect: compile FAILED
-shows: notes/notes.odin:25: the type of this id is Id, and it has to be Note_Id
+shows: apps/notes/notes.odin:25: the type of this id is Id, and it has to be Note_Id
 
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -22,5 +22,5 @@
  }
  

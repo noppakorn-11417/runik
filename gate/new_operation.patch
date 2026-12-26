@@ -1,10 +1,10 @@
 A new operation has a handler and no story, so nobody has seen what it does.
 
 expect: stories FAILED, accepted WAITS
-shows: notes/stories: no story shows GET /count succeeding
+shows: apps/notes/stories: no story shows GET /count succeeding
 
---- a/notes/contract.gen.odin
-+++ b/notes/contract.gen.odin
+--- a/apps/notes/contract.gen.odin
++++ b/apps/notes/contract.gen.odin
 @@ -11,8 +11,21 @@
  	body:  string,
  }
@@ -35,8 +35,8 @@ shows: notes/stories: no story shows GET /count succeeding
  	runik.route(app, "GET /notes", Notes_List, notes_list)
  	runik.route(app, "GET /notes/:id", Notes_Read, notes_read)
  	runik.route(app, "POST /notes", Notes_Create, notes_create, taken = {Title_Taken})
---- a/notes/contract.tsp
-+++ b/notes/contract.tsp
+--- a/apps/notes/contract.tsp
++++ b/apps/notes/contract.tsp
 @@ -17,6 +17,16 @@
    @unique(TitleTaken) title: string;
    body: string;
@@ -54,12 +54,12 @@ shows: notes/stories: no story shows GET /count succeeding
  
  @route("/notes")
  interface Notes {
---- a/notes/notes.odin
-+++ b/notes/notes.odin
+--- a/apps/notes/notes.odin
++++ b/apps/notes/notes.odin
 @@ -1,6 +1,10 @@
  package notes
  
- import "../runik"
+ import "../../runik"
 +
 +notes_count :: proc(caps: ^Notes_Count_Caps) -> Count {
 +	return {i64(len(runik.find(&caps.notes)))}
@@ -67,8 +67,8 @@ shows: notes/stories: no story shows GET /count succeeding
  
  notes_list :: proc(caps: ^Notes_List_Caps, input: Notes_List_Request) -> []Note {
  	return runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q, input.after.? or_else 0, input.limit)
---- a/notes/openapi.json
-+++ b/notes/openapi.json
+--- a/apps/notes/openapi.json
++++ b/apps/notes/openapi.json
 @@ -6,6 +6,25 @@
    },
    "tags": [],

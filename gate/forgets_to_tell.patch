@@ -3,8 +3,8 @@ A handler makes a note and forgets to tell those who listen.
 expect: test FAILED
 shows: ["tell","/teams/:team/notes/live"
 
---- a/teams/teams.odin
-+++ b/teams/teams.odin
+--- a/apps/teams/teams.odin
++++ b/apps/teams/teams.odin
 @@ -41,7 +41,7 @@
  
  team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note {

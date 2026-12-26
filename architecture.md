@@ -4,7 +4,7 @@ Each connection belongs to one thread, and so does every request that comes in o
 
 An app is a contract, handlers and stories. The contract, `contract.tsp`, says what every operation takes, what it answers and what it may touch. A handler is the procedure behind one operation. A story is a file with requests and what has to come back, and it is how an app is tested.
 
-[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it. [websockets.md](websockets.md) is the design for WebSockets, and what they cost.
+[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it.
 
 ## Follow a request
 
@@ -15,7 +15,7 @@ An app is a contract, handlers and stories. The contract, `contract.tsp`, says w
 
 ## Dependency rule
 
-The core names no database. It is every file that lies directly in [runik/](runik). A test reads all of them, and fails when the name of a database turns up. What the core knows of a database is the struct `Adapter` in [adapter.odin](runik/adapter.odin): its name, how to open and close it, how to begin, ask and finish a turn, and two more for the stories and the checks. The package of an adapter gives its `Adapter` to the core before `main` starts, so an app picks its database with one import, which `./generate` writes from `@database("postgres")` or `@database("sqlite")` in the contract. An app without a database, such as [hello/](hello), has no adapter. The module with the handlers does not have that import, so they are built the same way for every database. In the other direction an adapter may use what the core knows of tables, rows and JSON.
+The core names no database. It is every file that lies directly in [runik/](runik). A test reads all of them, and fails when the name of a database turns up. What the core knows of a database is the struct `Adapter` in [adapter.odin](runik/adapter.odin): its name, how to open and close it, how to begin, ask and finish a turn, and two more for the stories and the checks. The package of an adapter gives its `Adapter` to the core before `main` starts, so an app picks its database with one import, which `./generate` writes from `@database("postgres")` or `@database("sqlite")` in the contract. An app without a database, such as [apps/hello/](apps/hello), has no adapter. The module with the handlers does not have that import, so they are built the same way for every database. In the other direction an adapter may use what the core knows of tables, rows and JSON.
 
 Each library that does not come from Odin is there for one purpose:
 
@@ -35,7 +35,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 
 | Responsibility | Where |
 |---|---|
-| The example apps: contracts, handlers, queries, pages, stories | [notes/](notes), [shop/](shop), [arena/](arena), [teams/](teams), [hello/](hello) |
+| The example apps: contracts, handlers, queries, pages, stories | [apps/notes/](apps/notes), [apps/shop/](apps/shop), [apps/arena/](apps/arena), [apps/teams/](apps/teams), [apps/hello/](apps/hello) |
 | From `contract.tsp` to Odin and OpenAPI | [runik-tsp/](runik-tsp) |
 | What handlers and generated contracts are written with | `words.odin`, `question.odin` and `contract.odin` in [runik/](runik) |
 | Turns, input and answers, the sandbox, stories, the log | the other files of [runik/](runik) |

@@ -1,7 +1,7 @@
 // Generated from contract.tsp. Do not edit: change contract.tsp and run ./generate.
 package notes
 
-import "../runik"
+import "../../runik"
 
 Note_Id :: distinct runik.Id
 
