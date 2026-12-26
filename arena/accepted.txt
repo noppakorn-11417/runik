@@ -1,8 +1,8 @@
 # What a human accepted, by the git hash of each file. ./accept writes this.
-866afc023c7a997840c2d1ef13949f7ce386675b arena/contract.tsp
-7b86451e3b761f2edd80f7b4a263854e91ae1b95 arena/contract.gen.odin
+d34e2d521676188815e7ca3eab6a90180a07a803 arena/contract.tsp
+f507757ae4148e445ea82c2c294d3f5e3a451c2f arena/contract.gen.odin
 aa8163f43579c101d384cc6d197e2f5685af7071 arena/database.gen.odin
-19b6f63fe0e6fa457e774b0f8e75759d0ce695a2 arena/memory.txt
+24200148941f0bacd0e45c4aa599a883cb256639 arena/memory.txt
 10b8ce86617915bf7b8e142844c970a695d206f3 arena/queries.txt
 fd98ddceae8f08525ae9102ac4f48badf02c2d3a arena/uncaught.txt
 5cfcce126216bb42ee1b91b3a4bfeec435b4b4a1 arena/stories/delay.tsv
@@ -11,5 +11,5 @@ ce8b459000ac656be6b38d5b0b6fa481e3bdef67 arena/stories/echo.tsv
 ba18be76940ee41c04db445566e7ab3a0f645e1e arena/stories/items.tsv
 8c6cf322e313f430b9454eb8126d3cc499bc9948 arena/stories/json.tsv
 0573047516ce9c718ceb56fb50282c8b22f7d79e arena/stories/many_items.tsv
-4ab7a6c0017b0fc4c0fa5e2adc4e91ef762b9365 arena/stories/numbers.tsv
+6cc04f337b7cba1ef873e68a6420aeec8d295387 arena/stories/numbers.tsv
 b858399e2e298a28c4a9f831703bacbdfb38fe07 arena/stories/prices.tsv
