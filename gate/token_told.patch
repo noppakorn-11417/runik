@@ -5,10 +5,10 @@ shows: a_token_stays_at_the_door
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -548,5 +548,6 @@
+@@ -571,5 +571,6 @@
  		}
  	} else if app.keys != nil {
- 		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), "text/plain; charset=utf-8", true
+ 		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), PLAIN_TEXT, true
 -	}
 -}
 +		t.out.response, _ = to_json(t.out.page)

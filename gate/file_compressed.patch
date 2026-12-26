@@ -1,0 +1,17 @@
+A file is compressed, and whoever asks for a part of it gets bytes that belong nowhere.
+
+expect: test FAILED
+first: runik
+shows: :a_client_gets_a_part_of_a_file()]
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -517,7 +517,7 @@
+ 	}
+ 	if out.is_file {
+ 		// It goes out as it is, so that a part of it is a part of the same bytes.
+-		http.respond_file_content(ctx, "", transmute([]byte)body)
++		http.respond_file_content(ctx, "", compress(ctx, transmute([]byte)body))
+ 		return
+ 	}
+ 	http.respond_bytes(ctx, compress(ctx, transmute([]byte)body))

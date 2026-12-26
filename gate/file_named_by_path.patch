@@ -1,0 +1,17 @@
+A file goes out under a name with a path in it, and a careless program saves it there.
+
+expect: test FAILED
+first: runik
+shows: :a_file_has_a_type_and_a_name()] "../../etc/passwd" is called
+
+--- a/runik/file.odin
++++ b/runik/file.odin
+@@ -73,7 +73,7 @@
+ 			break
+ 		}
+ 		switch r {
+-		case '/', '\\', 0 ..< 0x20, 0x7f ..< 0xa0, 0x202a ..= 0x202e, 0x2066 ..= 0x2069, utf8.RUNE_ERROR:
++		case 0 ..< 0x20, 0x7f ..< 0xa0, 0x202a ..= 0x202e, 0x2066 ..= 0x2069, utf8.RUNE_ERROR:
+ 			strings.write_byte(&plain, '_')
+ 			strings.write_byte(&exact, '_')
+ 		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '.', '-', '_', '~', '!', '#', '$', '&', '+', '^', '`', '|':

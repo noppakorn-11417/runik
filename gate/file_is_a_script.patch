@@ -1,0 +1,17 @@
+A file goes out as JavaScript because its type has one of its older names. Then a page can load what somebody has uploaded as a script.
+
+expect: test FAILED
+first: runik
+shows: :a_file_has_a_type_and_a_name()] "application/x-javascript"
+
+--- a/runik/file.odin
++++ b/runik/file.odin
+@@ -40,7 +40,7 @@
+ 	case "jscript", "livescript":
+ 		return PLAIN_TEXT
+ 	}
+-	if strings.contains(second, "javascript") || strings.contains(second, "ecmascript") {
++	if second == "javascript" {
+ 		return PLAIN_TEXT
+ 	}
+ 	return fmt.aprintf("%s; %s", kind, parameters) if parameters != "" else kind

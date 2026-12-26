@@ -8,10 +8,10 @@ shows: :an_answer_has_a_status_and_headers()] GET /drawing
 +++ b/runik/headers.odin
 @@ -258,7 +258,7 @@
  	}
- 	if r.content != "" {
+ 	if r.content != "" || t.out.is_file {
  		http.set_header(ctx, "X-Content-Type-Options", "nosniff")
--		if runs_scripts(r.content) {
-+		if false && runs_scripts(r.content) {
+-		if runs_scripts(t.out.content) {
++		if t.out.is_file && runs_scripts(t.out.content) {
  			// Opened by itself it would run in the name of the app. This one is on top of what the contract may say.
  			http.headers_add(&ctx.res.headers, "Content-Security-Policy", "sandbox")
  		}
