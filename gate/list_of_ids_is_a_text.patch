@@ -1,0 +1,18 @@
+openapi.json says of a list of ids that it goes out as a text, because one id does. A client that is made of it does not read
+the list.
+
+expect: test FAILED
+first: emitter
+shows: a list of ids is JSON
+
+--- a/runik-tsp/src/names.js
++++ b/runik-tsp/src/names.js
+@@ -17,7 +17,7 @@
+ export const isPlain = (name) => /^[a-z][a-z0-9_]*$/.test(name);
+ 
+ // Whether an Odin type is the id of a row. []Note_Id is a list of them.
+-export const isId = (type) => /^\w+_Id$/.test(type);
++export const isId = (type) => type.endsWith("_Id");
+ 
+ // Words of the language, which cannot name anything.
+ export const KEYWORDS = new Set(

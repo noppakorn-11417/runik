@@ -31,7 +31,7 @@ import {
   isHeader,
   isStatusCode,
 } from "@typespec/http";
-import { KEYWORDS, TYPES, isPlain, snake, typeName } from "./names.js";
+import { KEYWORDS, TYPES, isId, isPlain, snake, typeName } from "./names.js";
 
 const SCALARS = {
   string: "string",
@@ -775,6 +775,7 @@ export function readContract(program, lib) {
   // The names of an operation in the generated file: its type and its handler.
   function readNames(op) {
     const name = claim(typeName(`${op.interface?.name ?? op.namespace.name}_${op.name}`), op);
+    for (const end of ["Caps", "Request", "Error"]) claim(`${name}_${end}`, op);
     return { name, handler: claim(name.toLowerCase(), op) };
   }
 
@@ -1057,8 +1058,11 @@ export function readContract(program, lib) {
     if (hasBody && (REDIRECTS.includes(status) || status === 204 || status === 205)) contradict(op, `an answer with a ${status} has no body`);
     if (body === "runik.File" && (content !== undefined || names.includes("content-disposition"))) contradict(op, "a File says itself of what type it is, and what it is called");
     else if (page !== undefined && content !== undefined) contradict(op, "a page is always text/html");
-    else if (streamsOut === undefined && content !== undefined && !(content === "application/json" ? body !== "string" && body !== SCALARS.bytes : ["string", SCALARS.bytes].includes(body))) {
-      contradict(op, `the framework writes this body as JSON: only a string or bytes can be ${content.split(";")[0]}`);
+    else if (streamsOut === undefined && content !== undefined && !["string", SCALARS.bytes].includes(body) && (content !== "application/json" || goesOutBare(body))) {
+      contradict(op, goesOutBare(body) ? `the framework writes this body as text/plain: only a string or bytes can be ${content.split(";")[0]}`
+        : `the framework writes this body as JSON: only a string or bytes can be ${content.split(";")[0]}`);
+    } else if (streamsOut === undefined && content === "application/json" && ["string", SCALARS.bytes].includes(body)) {
+      contradict(op, "nobody looks whether a text or bytes are JSON: answer with a model, a list or unknown");
     }
     // Without a word a cache that many people share may keep what one of them got with a cookie.
     const [, caching] = says.find(([name]) => name === "cache-control") ?? [];
@@ -1121,7 +1125,13 @@ export function readContract(program, lib) {
     if (status !== undefined && status !== 200) contradict(op, `${what} has the status 200, and not ${status}`);
     const header = answer?.fields.find(({ from }) => from === "header")?.wire ?? says.map(([name]) => name).find((name) => ["etag", "last-modified"].includes(name));
     if (header !== undefined) contradict(op, `${what} has gone before the handler knows all of it, so it has no header like ${header}: only those that are always the same`);
-    if (content !== undefined && !isBare(streamsOut)) contradict(op, `each row of this stream is a line of JSON, so its type is application/jsonl, and not ${content.split(";")[0]}`);
+    if (content === "application/json") contradict(op, "a stream is no JSON as a whole: leave out its type, and rows go out as application/jsonl");
+    else if (content !== undefined && !isBare(streamsOut)) contradict(op, `each row of this stream is a line of JSON, so its type is application/jsonl, and not ${content.split(";")[0]}`);
+  }
+
+  // Whether an answer of this Odin type goes out as a text and not as JSON: one text, number, bool or time.
+  function goesOutBare(type) {
+    return type !== SCALARS.bytes && Object.values(SCALARS).includes(type) || isId(type) || contract.scalars.some(({ name }) => name === type);
   }
 
   // Whether a stream is made of texts or bytes, and not of JSON.

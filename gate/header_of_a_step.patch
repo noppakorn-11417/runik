@@ -6,12 +6,12 @@ shows: the document says which headers come and go
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -134,7 +134,7 @@
-     const { responses } = operation;
+@@ -176,7 +176,7 @@
      for (const parameter of [...before, ...after].flatMap((step) => headersOf.get(step))) {
        const { parameters } = operation;
--      if (!parameters.some(({ in: place, name }) => place === "header" && name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
-+      if (!parameters.some(({ in: place, name }) => true || name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
+       const isThere = ({ in: place, name }) => place === "header" && name.toLowerCase() === itself(parameter).name.toLowerCase();
+-      if (!parameters.some((other) => isThere(itself(other)))) parameters.push(parameter);
++      if (!parameters.some((other) => true || isThere(itself(other)))) parameters.push(parameter);
      }
      if (verb === "WS") {
        if (input.length > 0) alsoAnswers(responses, 400);

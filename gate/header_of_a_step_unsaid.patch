@@ -1,0 +1,18 @@
+A step reads a header that it has from a model with a name. openapi.json does not say so, and every client made of it
+gets a 400.
+
+expect: test FAILED
+first: emitter
+shows: a header that a step reads out of a model
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -164,7 +164,7 @@
+   const headersOf = new Map();
+   for (const step of contract.steps) {
+     const { parameters = [] } = Object.values(document.paths[step.path])[0];
+-    headersOf.set(step, parameters.filter((parameter) => itself(parameter).in === "header"));
++    headersOf.set(step, parameters.filter((parameter) => parameter.in === "header"));
+     delete document.paths[step.path];
+   }
+ 

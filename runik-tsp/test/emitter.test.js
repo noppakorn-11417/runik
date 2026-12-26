@@ -184,6 +184,39 @@ test("a cookie goes out without a body, and a page of another site hears no", as
   assert.deepEqual(Object.keys(JSON.parse(without.openApi).paths["/a"].post.responses), ["204", "401"], "no browser brings a header by itself");
 });
 
+test("the document says what the server does", async () => {
+  const { told, openApi } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service @database("sqlite") namespace Said;
+    @table("notes") model Note { id: Id; title: string; }
+    model ApiKey { @header("X-Api-Key") key: string; }
+    model Invalid { line: int32; }
+    model TooLarge is Failure<413, "too_large">;
+    @step op check(...ApiKey): void;
+    @before(check) @get @route("/a") op a(@query q: string): Invalid[];
+    @form @post @route("/b") op b(text: string, photos?: File[]): void;
+    @maxSize("1KB") @post @route("/c") op c(text: string): void | TooLarge;
+    @post @creates(Note) @route("/d") op d(title: string): Note.id;
+    @get @route("/e") op e(): { @header("X-Count") count: int32 };
+    @get @route("/f") op f(): Note.id[];
+    @get @route("/g") op g(): { @header contentType: "application/json"; @body ids: Note.id[] };`);
+  assert.deepEqual(told, []);
+  const { paths, components } = JSON.parse(openApi);
+  const headers = paths["/a"].get.parameters.map((one) => one.$ref === undefined ? one : components.parameters[one.$ref.split("/").at(-1)]).filter((one) => one.in === "header");
+  assert.deepEqual(headers.map(({ name, required }) => [name, required]), [["X-Api-Key", true]], "a header that a step reads out of a model");
+  assert.deepEqual(Object.keys(components.schemas.Invalid.properties), ["line"], "the model of the contract, and not the one of the framework");
+  assert.deepEqual(paths["/a"].get.responses["400"].content["application/json"].schema, { $ref: "#/components/schemas/Runik.Invalid" });
+  const { content } = paths["/b"].post.requestBody;
+  for (const { schema } of Object.values(content)) {
+    const { properties } = schema.$ref === undefined ? schema : components.schemas[schema.$ref.split("/").at(-1)];
+    assert.equal(properties.photos.type, "array", "a list of files that may be missing is still a list");
+  }
+  assert.notEqual(paths["/c"].post.responses["413"].content, undefined, "a failure of its own with the status of ours");
+  assert.deepEqual(Object.keys(paths["/d"].post.responses["200"].content), ["text/plain"], "an id is a number");
+  for (const path of ["/f", "/g"]) assert.deepEqual(Object.keys(paths[path].get.responses["200"].content), ["application/json"], "a list of ids is JSON");
+  assert.deepEqual(Object.keys(paths["/e"].get.responses), ["200"]);
+});
+
 test("a field can have the name of a type", async () => {
   const { told, odin } = await generateText(`
     import "@typespec/http"; import "runik-tsp"; using Http; using Runik;

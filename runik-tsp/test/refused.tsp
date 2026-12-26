@@ -862,6 +862,18 @@ interface Said {
   @route("/ab") @post rooted(@bodyRoot thing: Rooted): void; //! the framework cannot do @bodyRoot in a request: write @body, and next to it what comes in a header or the query
 }
 model Heard6 { text: string; }
+
+scalar Label extends string;
+model PathsSendRequest { text: string; } // the name that the input of Paths.send has
+@route("/paths")
+interface Paths {
+  @route("/fine/a-b.c_d~e/items:all,(x)") @get fine(): void;
+  @route("/send") @post send(text: string): PathsSendRequest; //! Paths_Send_Request is already the name of something else in the generated file
+  @route("/number") @get number(): { @header contentType: "application/json"; @body count: int32 }; //! the framework writes this body as text/plain: only a string or bytes can be application/json
+  @route("/label") @get label(): { @header contentType: "application/json"; @body label: Label }; //! the framework writes this body as text/plain: only a string or bytes can be application/json
+  @route("/text") @get text(): { @header contentType: "application/json"; @body text: string }; //! nobody looks whether a text or bytes are JSON: answer with a model, a list or unknown
+  @route("/lines") @get lines(): { @header contentType: "application/json"; @body lines: Stream<string> }; //! a stream is no JSON as a whole: leave out its type, and rows go out as application/jsonl
+}
 model SeenChild extends Seen { @header("X-Child") child: string; } //! the framework has no inheritance: write `...Seen` to take over its parts
 model Rooted { @header("X-A") a: string; title: string; }
 

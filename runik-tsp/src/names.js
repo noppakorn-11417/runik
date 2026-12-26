@@ -16,6 +16,9 @@ export const typeName = (name) =>
 
 export const isPlain = (name) => /^[a-z][a-z0-9_]*$/.test(name);
 
+// Whether an Odin type is the id of a row. []Note_Id is a list of them.
+export const isId = (type) => /^\w+_Id$/.test(type);
+
 // Words of the language, which cannot name anything.
 export const KEYWORDS = new Set(
   `import foreign package typeid when where if else for switch in not_in do case break continue fallthrough

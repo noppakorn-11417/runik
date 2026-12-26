@@ -6,11 +6,11 @@ shows: the document has no step
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -124,7 +124,6 @@
+@@ -165,7 +165,6 @@
    for (const step of contract.steps) {
      const { parameters = [] } = Object.values(document.paths[step.path])[0];
-     headersOf.set(step, parameters.filter((parameter) => parameter.in === "header"));
+     headersOf.set(step, parameters.filter((parameter) => itself(parameter).in === "header"));
 -    delete document.paths[step.path];
    }
  
-   for (const { pattern, verb: written, input, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
+   for (const { pattern, verb: written, data, input, form, streamsIn, streamsOut, pieces, maxSize, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {

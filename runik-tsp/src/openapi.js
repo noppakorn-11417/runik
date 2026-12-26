@@ -3,6 +3,7 @@
 // none with 401, one that a page of another site sends with 403, and one too many with 429.
 
 import { getOpenAPI3 } from "@typespec/openapi3";
+import { isId } from "./names.js";
 
 const failure = (code, description) => ({
   type: "object",
@@ -55,11 +56,12 @@ function describeForm(document, content, input) {
   const { schema } = content["application/json"];
   const json = schema.$ref === undefined ? schema : document.components.schemas[schema.$ref.split("/").at(-1)];
   const files = input.filter(({ type }) => type.includes("runik.File"));
-  const isList = (name) => input.find(({ wire }) => wire === name).type.startsWith("[]");
+  const holdsList = (type) => /^(Maybe\()?\[\]/.test(type);
+  const isList = (name) => holdsList(input.find(({ wire }) => wire === name).type);
   const required = json.required?.filter((name) => !isList(name)) ?? [];
   const form = { ...json, properties: { ...json.properties }, required: required.length > 0 ? required : undefined };
   for (const { wire, type } of files) {
-    const as = (file) => type.startsWith("[]") ? { ...json.properties[wire], items: file } : file;
+    const as = (file) => holdsList(type) ? { ...json.properties[wire], items: file } : file;
     form.properties[wire] = as({ contentMediaType: "application/octet-stream" });
     json.properties[wire] = as(FILE);
   }
@@ -142,7 +144,8 @@ export async function writeOpenApi(program, contract) {
   // An operation can have a failure of its own with the same status.
   const used = {};
   const alsoAnswers = (responses, status, ...others) => {
-    const [name, schema] = OURS[status];
+    const [ourName, schema] = OURS[status];
+    const name = document.components?.schemas?.[ourName] === undefined ? ourName : `Runik.${ourName}`; // the contract has its own
     const ours = { $ref: `#/components/schemas/${name}` };
     const own = responses[status]?.content["application/json"].schema;
     const all = [ours, ...others, own].filter((one) => one !== undefined);
@@ -157,21 +160,24 @@ export async function writeOpenApi(program, contract) {
 
   const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
   // The headers that a step reads are sent with the operations where it runs.
+  // One that comes out of a model with a name stands somewhere else in the document.
+  const itself = (parameter) => parameter.$ref === undefined ? parameter : document.components.parameters[parameter.$ref.split("/").at(-1)];
   const headersOf = new Map();
   for (const step of contract.steps) {
     const { parameters = [] } = Object.values(document.paths[step.path])[0];
-    headersOf.set(step, parameters.filter((parameter) => parameter.in === "header"));
+    headersOf.set(step, parameters.filter((parameter) => itself(parameter).in === "header"));
     delete document.paths[step.path];
   }
 
-  for (const { pattern, verb: written, input, form, streamsIn, streamsOut, pieces, maxSize, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
+  for (const { pattern, verb: written, data, input, form, streamsIn, streamsOut, pieces, maxSize, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
     const operation = place[written];
     const { responses } = operation;
     for (const parameter of [...before, ...after].flatMap((step) => headersOf.get(step))) {
       const { parameters } = operation;
-      if (!parameters.some(({ in: place, name }) => place === "header" && name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
+      const isThere = ({ in: place, name }) => place === "header" && name.toLowerCase() === itself(parameter).name.toLowerCase();
+      if (!parameters.some((other) => isThere(itself(other)))) parameters.push(parameter);
     }
     if (verb === "WS") {
       if (input.length > 0) alsoAnswers(responses, 400);
@@ -188,7 +194,14 @@ export async function writeOpenApi(program, contract) {
       operation.requestBody.required = false;
     }
     if (streamsOut) describeStream(responses[status].content, pieces);
-    if (maxSize !== undefined) responses["413"] = { description: `The body has more than ${maxSize.said}.` };
+    if (maxSize !== undefined) {
+      const tooLarge = `The body has more than ${maxSize.said}.`;
+      responses["413"] = responses["413"] === undefined ? { description: tooLarge } : { ...responses["413"], description: `${responses["413"].description} Or: ${tooLarge}` };
+    }
+    // To TypeSpec the id of a row is a model of its own. It goes out like any other number.
+    if (isId(data) && page === undefined && responses[status]?.content?.["application/json"] !== undefined) {
+      responses[status].content = { "text/plain": responses[status].content["application/json"] };
+    }
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses[status].content = { "text/html": { schema: { type: "string" } } };
     if (verb === "GET" && status === 200 && answer?.fields.some(({ from, wire }) => from === "header" && ["etag", "last-modified"].includes(wire))) {
