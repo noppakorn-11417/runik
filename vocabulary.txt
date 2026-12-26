@@ -6,6 +6,7 @@ runik.Json
 runik.Json_Member
 runik.MILLISECOND
 runik.MINUTE
+runik.Password
 runik.SECOND
 runik.Time
 runik.create
@@ -13,9 +14,12 @@ runik.drop
 runik.execute
 runik.exists
 runik.find
+runik.fits
+runik.hash
 runik.query
 runik.query_one
 runik.read
+runik.tell
 runik.update
 runik.wait
 core:fmt.aprintf
