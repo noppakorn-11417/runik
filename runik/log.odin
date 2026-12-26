@@ -84,9 +84,31 @@ level_word :: proc(level: runtime.Logger_Level) -> string {
 write_one_line :: proc(b: ^strings.Builder, text: string) {
 	rest := text
 	for at := strings.index_any(rest, "\r\n"); at >= 0; at = strings.index_any(rest, "\r\n") {
-		strings.write_string(b, rest[:at])
+		write_without_hashes(b, rest[:at])
 		strings.write_string(b, `\n` if rest[at] == '\n' else `\r`)
 		rest = rest[at + 1:]
+	}
+	write_without_hashes(b, rest)
+}
+
+// write_without_hashes leaves out what comes behind the beginning of the hash of a password. A handler that writes a row
+// to the log with %v does not think of the one in it, and more people read a log than a table.
+@(private = "file")
+write_without_hashes :: proc(b: ^strings.Builder, text: string) {
+	rest := text
+	for at := strings.index(rest, HASH_BEGINS); at >= 0; at = strings.index(rest, HASH_BEGINS) {
+		end := at + len(HASH_BEGINS)
+		strings.write_string(b, rest[:end])
+		strings.write_string(b, "...")
+		for end < len(rest) {
+			switch rest[end] {
+			case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '+', '/', '=', ',', '$':
+				end += 1
+				continue
+			}
+			break
+		}
+		rest = rest[end:]
 	}
 	strings.write_string(b, rest)
 }
