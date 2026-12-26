@@ -5,16 +5,12 @@ shows: these differences appear only in the sandbox
 
 --- a/runik/guest.odin
 +++ b/runik/guest.odin
-@@ -235,10 +235,8 @@
- 
+@@ -380,7 +380,7 @@
  @(private)
  chance_from_host :: proc(_: rawptr, mode: runtime.Random_Generator_Mode, p: []byte) {
--	if chance == nil {
--		chance = new(runtime.Default_Random_State)
--		runtime.default_random_generator_proc(chance, .Reset, answer(Seed, {verb = .Seed})[:])
--	}
-+	chance = new(runtime.Default_Random_State)
-+	runtime.default_random_generator_proc(chance, .Reset, answer(Seed, {verb = .Seed})[:])
- 	runtime.default_random_generator_proc(chance, mode, p)
- }
- 
+ 	desk := this_app.desk
+-	if desk.chance == 0 {
++	if desk.free != 0 {
+ 		chance := new(runtime.Default_Random_State)
+ 		runtime.default_random_generator_proc(chance, .Reset, answer(Seed, {verb = .Seed})[:])
+ 		desk.chance = address_of(chance)

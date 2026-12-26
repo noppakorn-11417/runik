@@ -124,14 +124,29 @@ MOST_MISTAKES :: 65536
 @(private)
 Passed :: [MOST_MISTAKES / 64]u64
 
-// Start is the answer to the first question of a turn in the sandbox. It is the answer to a Finish too, as long as
-// something comes after what is finished: a step, or the handler. So the program says what runs next, and not the module.
+// Start says what a turn in the sandbox runs. It is the answer to a Finish too, as long as something comes after what is
+// finished: a step, or the handler. So the program says what runs next, and not the module.
 @(private)
 Start :: struct {
 	operation: int, // which one of the contract, or DESCRIBE when the instance is new
 	now:       Time,
 	whole:     int, // the operation that it is a part of
+	input:     int, // the address of its input. 0 when it has to ask for that
 }
+
+// Desk is where the memory of a turn in the sandbox begins, and all that changes in the module while it runs. The host puts
+// there what the turn runs first, and the input behind it, so the module does not have to ask for them. Below the desk
+// nothing changes, so nothing there has to be put back after a turn.
+@(private)
+Desk :: struct {
+	start:     Start,
+	free, end: int, // of the memory that is left. 0 when the host has put nothing here
+	chance:    u64, // the address of the generator of the turn, once it has one
+}
+
+// The desk of a module begins on a page of the processor. There are larger ones than this, and then it is only slower.
+@(private)
+DESK_PAGE :: 16 * 1024
 
 @(private)
 DESCRIBE :: -1

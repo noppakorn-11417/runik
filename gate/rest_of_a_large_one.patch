@@ -2,7 +2,7 @@ The kernel takes a part of a large message, and the rest of it is forgotten.
 
 expect: test FAILED
 first: runik/live
-shows: :a_wrong_frame_takes_no_answer_away()]
+shows: :who_does_not_read_is_not_read()] got Message with 50000 bytes
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin

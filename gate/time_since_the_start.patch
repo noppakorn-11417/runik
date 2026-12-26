@@ -1,0 +1,17 @@
+The turn of a message gets the time since the machine started, and not the one on the wall.
+
+expect: test FAILED
+first: runik
+shows: :a_message_has_its_time()] it came between
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -252,7 +252,7 @@
+ 		apart = i64(time_now()) - live.now() / 1000
+ 		looked = came
+ 	}
+-	return Time(came / 1000 + apart)
++	return Time(came / 1000 + min(apart, 0))
+ }
+ 
+ // answer_with sends what became of a message. An answer that is a text or bytes has no place for a failure, so that one ends the

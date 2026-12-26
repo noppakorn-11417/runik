@@ -190,7 +190,7 @@ answer_message :: proc(c: ^live.Connection) {
 			return
 		}
 	}
-	now, id := time_now(), next_request()
+	now, id := time_now() if DEV else time_it_came(), next_request()
 	since: time.Tick // which is for the log, and for @atMost
 	if !front.app.quiet || who.route.limit.times > 0 {
 		since = tick_now()
@@ -238,6 +238,21 @@ answer_message :: proc(c: ^live.Connection) {
 		keep_what_was_found((^Talk)(c.data), t)
 		answer_with(t, c)
 	}
+}
+
+// time_it_came is the time of the messages that are read at the moment. Those that came together have the same one, so nobody
+// looks at the clock for each of them. How far the two clocks are apart is looked at once in a millisecond, because somebody
+// can set the one on the wall.
+@(private = "file")
+time_it_came :: proc() -> Time {
+	@(thread_local)
+	apart, looked: i64
+	came := live.came_at()
+	if came - looked > i64(time.Millisecond) {
+		apart = i64(time_now()) - live.now() / 1000
+		looked = came
+	}
+	return Time(came / 1000 + apart)
 }
 
 // answer_with sends what became of a message. An answer that is a text or bytes has no place for a failure, so that one ends the

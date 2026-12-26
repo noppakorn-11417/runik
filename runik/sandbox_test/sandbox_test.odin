@@ -10,7 +10,6 @@ import "core:hash"
 import "core:nbio"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -1098,17 +1097,28 @@ a_constant_stays :: proc(t: ^testing.T) {
 	}
 }
 
-// After a turn only what a handler could have changed is copied back: what lies behind the constants, and the rest of
-// their last page. That is little, as long as all constants of the module are found: .rodata, and .odinti with the types.
+// A turn changes nothing but its stack and its own memory, so nothing is copied back after it. When a handler writes into a
+// variable of the app all the same, the page of that is copied from then on, and no other.
 @(test)
-constants_are_not_copied_after_a_turn :: proc(t: ^testing.T) {
+nothing_is_copied_after_a_turn :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	app: runik.App
 	expect_open(t, &app)
 	defer runik.close(&app)
-	data, fixed := len(app.sandbox.data), app.sandbox.fixed
-	copied := data - (fixed[1] - fixed[0])
-	testing.expectf(t, copied < int(posix.sysconf(._PAGESIZE)) + 8 * 1024, "%d of the %d bytes of data are copied back after every turn", copied, data)
+	copied :: proc(app: ^runik.App) -> (n: int) {
+		for place in app.sandbox.idle {
+			n += place.room.count if place.room != nil else 0
+		}
+		return
+	}
+	for way in ([]Way{.none, .much, .litter, .deep, .constants}) {
+		testing.expect_value(t, ask(&app, way).status, 200)
+		testing.expectf(t, copied(&app) == 0, "%v: %d pages are copied back after every turn", way, copied(&app))
+	}
+	for _ in 0 ..< 3 {
+		ask(&app, .remember)
+	}
+	testing.expect_value(t, copied(&app), 1)
 }
 
 // The processor keeps the constants of a module read-only, so they are not copied after every turn. A module made

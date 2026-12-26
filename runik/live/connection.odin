@@ -384,6 +384,11 @@ NO_CODE :: 1005
 @(private)
 NO_CLOSE :: 1006
 
+// came_at is when the messages came that this thread reads at the moment, on the clock of `now`.
+came_at :: proc() -> i64 {
+	return worker.now
+}
+
 // open_for is how long a connection has been open, which is nothing for one that never was.
 open_for :: proc(c: ^Connection) -> time.Duration {
 	return time.Duration(now() - c.opened) if c.opened != 0 else 0

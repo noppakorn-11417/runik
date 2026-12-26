@@ -1,0 +1,17 @@
+Many go on in the same round, and the clock is only looked at after every eighth of them, however long each one takes.
+
+expect: test FAILED
+first: runik/live
+shows: :a_slow_answer_keeps_no_other_waiting()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -162,7 +162,7 @@
+ 			}
+ 			// To look at the clock takes as long as half a small message. So it is left out for some of the next ones, when
+ 			// they are far from having waited too long even if each takes twice as long as those before.
+-			looks = i + 1 + int(clamp((ANSWERS_WAIT - waited) / (2 * each), 0, 8))
++			looks = i + 1 + int(clamp(waited + each, 8, 8))
+ 		}
+ 	}
+ 	w.used = 0

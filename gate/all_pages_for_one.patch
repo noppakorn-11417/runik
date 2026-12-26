@@ -1,0 +1,17 @@
+A handler has written into one page of the data, and from then on all of it is copied back after every turn.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :nothing_is_copied_after_a_turn()] expected copied(&app) to be 1, got 0
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -396,7 +396,7 @@
+ 			if page >= room.constants[0] && page < room.constants[1] {
+ 				intrinsics.volatile_store(&room.broken, true)
+ 			}
+-			if room.count == len(room.moved) {
++			if room.count >= 0 {
+ 				unfix(room) // so many that all of them may as well be copied
+ 				return
+ 			}

@@ -1,0 +1,17 @@
+A handler writes into a global variable, and nobody puts back what was there.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :nothing_is_remembered()] expected ask(&app, .remember).status to be 200, got 409
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -596,7 +596,7 @@
+ 	mem.zero(room.base, min(room.top, s.data_at))
+ 	still := room.still if room.still[0] < room.still[1] else {s.heap_at, s.heap_at}
+ 	copy_back(s, room, s.data_at, still[0])
+-	for page in room.moved[:room.count] {
++	for page in room.moved[:0] {
+ 		copy_back(s, room, int(page), int(page) + faults.page)
+ 	}
+ 	copy_back(s, room, still[1], s.heap_at)

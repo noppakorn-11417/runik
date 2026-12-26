@@ -4,6 +4,7 @@ package runik
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -63,6 +64,10 @@ take :: proc(caps: ^Nobody_Asks, input: Find) {}
 @(private = "file")
 tick :: proc(caps: ^Nobody_Asks) {}
 @(private = "file")
+what_time :: proc(caps: ^Nobody_Asks) -> i64 {
+	return i64(caps.now)
+}
+@(private = "file")
 who_am_i :: proc(caps: ^Known) -> Member {
 	return caps.caller
 }
@@ -70,6 +75,7 @@ who_am_i :: proc(caps: ^Known) -> Member {
 // Every handler is there twice: for a request, and for the messages of a WebSocket.
 @(private = "file")
 contract_with_messages :: proc(app: ^App) {
+	route(app, "WS /ws/now", type_of(what_time), what_time)
 	route(app, "POST /find/:team", type_of(find), find)
 	route(app, "WS /ws/find/:team", type_of(find), find)
 	route(app, "POST /shout", type_of(shout), shout)
@@ -297,6 +303,26 @@ a_message_gets_the_answer_of_a_request :: proc(t: ^testing.T) {
 			}
 		}
 		hang_up(client)
+	}
+}
+
+// The time of a turn is when its message came, although nobody looks at the clock for each one.
+@(test)
+a_message_has_its_time :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	start_with_keys(t, &w, contract = contract_with_messages)
+	defer stop_with_keys(&w)
+	context.allocator = context.temp_allocator
+	client := open_socket(t, w.server.endpoint.port, "/ws/now")
+	defer hang_up(client)
+	for _ in 0 ..< 5 {
+		before := i64(time_now())
+		say_over(client, "")
+		got := hear(client)
+		after := i64(time_now())
+		told, _ := strconv.parse_i64(strings.trim_prefix(got, "text "))
+		testing.expectf(t, told >= before - 2 && told <= after + 2, "it came between %d and %d, and its turn says %s", before, after, got)
+		time.sleep(3 * time.Millisecond)
 	}
 }
 

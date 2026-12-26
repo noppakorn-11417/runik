@@ -69,7 +69,7 @@ Sandbox :: struct {
 	data_at: int, // where the data of the module begins in its memory. Below it is the stack
 	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
 	fixed:   [2]int, // the pages between these addresses hold only constants, see fixed_pages. Empty when none do
-	heap_at: int, // where the memory that a turn is given begins
+	heap_at: int, // where the memory that a turn is given begins, with its desk
 	idle:    [64]Idle, // a place for every thread
 }
 
@@ -96,9 +96,13 @@ Room :: struct {
 	base:   [^]byte, // of its memory, which never moves
 	stack:  wasmtime.Global, // how far its stack goes down
 	top:    int, // where its stack began in the last run: SMALL_STACK, or all of it
-	fixed:  []byte, // the part of its memory that the processor keeps read-only: the pages of constants
+	constants: [2]int, // Sandbox.fixed, for on_fault
+	still:  [2]int, // between these addresses the processor lets nobody write: the pages of the data. See on_fault
+	moved:  [32]u32, // those pages all the same, once a turn has written there. They are copied back after every turn
+	count:  int, // of them
 	trap:   ^wasmtime.Trap, // that has stopped a run before, see trap_to_stop
-	broken: bool, // something wrote there all the same, see on_fault
+	seen:   [8]About_Type,
+	broken: bool, // something wrote into the constants, see on_fault
 }
 
 // Visit is one turn in a room, from its first question to its last.
@@ -113,6 +117,8 @@ Visit :: struct {
 	given:   int, // bytes that went in
 	taken:   int, // bytes of rows and responses that came out
 	used:    int, // the end of the memory that was handed out
+	work:    int, // what this side has done for it before it ran
+	one:     [1]rawptr, // the values of an answer that has one
 	strain:  int, // the largest part of a limit that it used, in percent
 	is_late: bool, // the starts before this one have left it less than one may do
 	is_done: bool,
@@ -129,9 +135,16 @@ Answer :: struct {
 	type:    ^runtime.Type_Info, // of each value
 	values:  []rawptr,
 	is_list: bool,
-	are_all: bool, // `texts` says all that a value points at
-	texts:   Texts,
+	seen:    ^About_Type, // of the type
 	size:    int,
+}
+
+// About_Type is what a room has found out about a type of what goes in: every turn of an operation gets the same ones.
+@(private)
+About_Type :: struct {
+	type:    ^runtime.Type_Info,
+	texts:   Texts,
+	are_all: bool, // they are all that a value points at
 }
 
 // A string or a slice in the memory of the module.
@@ -341,15 +354,22 @@ fixed_pages :: proc(module: []byte) -> (fixed: [2]int) {
 	return
 }
 
-// fix has the processor keep the pages of constants of a room read-only. Then they are not copied after a turn.
+// fix has the processor keep all whole pages below the desk of a room read-only. Nothing changes there in a turn, unless the
+// app has a variable of its own. So nothing has to be copied after a turn but the pages where somebody did write.
 @(private = "file")
 fix :: proc(s: ^Sandbox, room: ^Room) {
-	if s.fixed[0] < s.fixed[1] && len(room.fixed) == 0 {
-		pages := room.base[s.fixed[0]:s.fixed[1]]
-		if posix.mprotect(raw_data(pages), len(pages), {.READ}) == .OK {
-			room.fixed = pages
-		}
+	start, end := mem.align_forward_int(s.data_at, faults.page), mem.align_backward_int(s.heap_at, faults.page)
+	if start < end && posix.mprotect(&room.base[start], uint(end - start), {.READ}) == .OK {
+		room.still, room.constants = {start, end}, s.fixed
 	}
+}
+
+@(private = "file")
+unfix :: proc "contextless" (room: ^Room) {
+	if room.still[0] < room.still[1] {
+		posix.mprotect(&room.base[room.still[0]], uint(room.still[1] - room.still[0]), {.READ, .WRITE})
+	}
+	room.still, room.count = {}, 0
 }
 
 @(private = "file", thread_local)
@@ -358,22 +378,31 @@ running: ^Room // whose handler runs on this thread, for on_fault
 @(private = "file")
 faults: struct {
 	once:      sync.Once,
-	page:      int,
+	page:      int, // the size of one
 	segv, bus: posix.sigaction_t, // what was there before on_fault
 }
 
-// on_fault is where the processor refuses an access, before wasmtime. A write into the constants of the room
-// whose handler runs on this thread makes the page writable, and is done then. It may come from the code of the
-// module, or from a copy that wasmtime does in its own code, where a fault would end the whole program. The room
-// is marked, and the turn fails. Every other fault goes on to wasmtime, and through it to whatever came first.
+// on_fault is where the processor refuses an access, before wasmtime. A write into the data of the room whose handler runs
+// on this thread makes the page writable, and is done then. It may come from the code of the module, or from a copy that
+// wasmtime does in its own code, where a fault would end the whole program. From then on the page is copied back after every
+// turn. When it holds constants the room is marked too, and the turn fails. Every other fault goes on to wasmtime, and
+// through it to whatever came first.
 @(private = "file")
 on_fault :: proc "c" (signal: posix.Signal, info: ^posix.siginfo_t, state: rawptr) {
 	at := uintptr(info.si_addr)
-	if room := running; room != nil && len(room.fixed) > 0 {
-		if start := uintptr(raw_data(room.fixed)); at >= start && at < start + uintptr(len(room.fixed)) {
-			page := at - at % uintptr(faults.page)
-			posix.mprotect(rawptr(page), uint(faults.page), {.READ, .WRITE})
-			intrinsics.volatile_store(&room.broken, true)
+	if room := running; room != nil {
+		if inside := int(at - uintptr(room.base)); at >= uintptr(room.base) && inside >= room.still[0] && inside < room.still[1] {
+			page := inside - inside % faults.page
+			if page >= room.constants[0] && page < room.constants[1] {
+				intrinsics.volatile_store(&room.broken, true)
+			}
+			if room.count == len(room.moved) {
+				unfix(room) // so many that all of them may as well be copied
+				return
+			}
+			posix.mprotect(&room.base[page], uint(faults.page), {.READ, .WRITE})
+			room.moved[room.count] = u32(page)
+			room.count += 1
 			return
 		}
 	}
@@ -475,6 +504,9 @@ start_of :: proc(t: ^Turn) -> Start {
 run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, all_of_it: bool) -> (problem: string) {
 	v := &room.visit
 	v.start, v.turn, v.outside = start_of(t), t, context
+	if !hand_over(s, room, t) {
+		return v.problem
+	}
 	// A run that was stopped at a question has left the pointer down there, because nobody went back through
 	// the procedures it was in.
 	room.top = s.data_at if all_of_it else SMALL_STACK
@@ -492,6 +524,40 @@ run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, all_of_it: bool) -> (proble
 		problem = WROTE_CONSTANTS
 	}
 	return
+}
+
+// hand_over puts what a turn runs first where its memory begins, and the input of that behind it. For the limits that is
+// the same as if the module had asked for them.
+@(private = "file")
+hand_over :: proc(s: ^Sandbox, room: ^Room, t: ^Turn) -> bool {
+	v := &room.visit
+	memory := memory_of(v, room.inside)
+	free := s.heap_at + size_of(Desk)
+	if free > len(memory) {
+		return true
+	}
+	if r := runs_now(t); r.input != nil {
+		context.allocator = allocator_of(&v.scratch)
+		prepare(v, {type = request_type(r), values = one_value(v, input_of(t))}) or_return
+		if free + v.answer.size <= len(memory) {
+			write_answer(memory, free, &v.answer)
+			v.start.input = free
+			free = mem.align_forward_int(free + v.answer.size, 8)
+			v.work = WORK_OF_ASKING + v.answer.size / BYTES_FOR_ONE_WORK
+		} else {
+			v.given -= v.answer.size
+		}
+		v.answer = {}
+	}
+	(^Desk)(&memory[s.heap_at])^ = {
+		start = v.start,
+		free  = free,
+		end   = len(memory),
+	}
+	v.used = free
+	v.given += size_of(Start)
+	v.work += WORK_OF_ASKING + size_of(Start) / BYTES_FOR_ONE_WORK
+	return true
 }
 
 // enter finds a room that is as good as new.
@@ -526,21 +592,19 @@ leave :: proc(s: ^Sandbox, room: ^Room) {
 @(private = "file")
 put_back :: proc(s: ^Sandbox, room: ^Room) {
 	v := &room.visit
-	end := s.data_at + len(s.data)
 	// Above where its stack began, the last run cannot have written: the stack grows down.
 	mem.zero(room.base, min(room.top, s.data_at))
-	// The constants that the processor keeps read-only are as they were. The rest of the data is copied back.
-	fixed := s.fixed if len(room.fixed) > 0 else {end, end}
-	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), min(fixed[0], end) - s.data_at)
-	if fixed[1] < end {
-		mem.copy_non_overlapping(&room.base[fixed[1]], &s.data[fixed[1] - s.data_at], end - fixed[1])
+	still := room.still if room.still[0] < room.still[1] else {s.heap_at, s.heap_at}
+	copy_back(s, room, s.data_at, still[0])
+	for page in room.moved[:room.count] {
+		copy_back(s, room, int(page), int(page) + faults.page)
 	}
-	after := max(end, fixed[1])
-	mem.zero(&room.base[after], max(v.used - after, 0))
+	copy_back(s, room, still[1], s.heap_at)
+	mem.zero(&room.base[s.heap_at], max(v.used - s.heap_at, 0))
 	when SANITIZED {
-		// The module says itself how much it used, and where its stack is, and the processor guards the constants.
+		// The module says itself how much it used, and where its stack is, and the processor says what was written below that.
 		// ./check does not take the word of either.
-		memory := memory_of(v, room.inside)
+		memory, end := memory_of(v, room.inside), s.data_at + len(s.data)
 		assert(mem.check_zero(memory[:s.data_at]) && mem.compare(memory[s.data_at:end], s.data) == 0 && mem.check_zero(memory[end:]), "a turn left something in its memory for the next one")
 	}
 	empty_memory(&v.scratch)
@@ -548,6 +612,17 @@ put_back :: proc(s: ^Sandbox, room: ^Room) {
 		scratch = v.scratch,
 		memory  = v.memory,
 	}
+}
+
+// copy_back is for a part of what lies between the stack and the desk. What was zero there is not in the data.
+@(private = "file")
+copy_back :: proc(s: ^Sandbox, room: ^Room, start, end: int) {
+	if start >= end {
+		return
+	}
+	middle := clamp(s.data_at + len(s.data), start, end)
+	mem.copy_non_overlapping(&room.base[start], raw_data(s.data)[start - s.data_at:], middle - start)
+	mem.zero(&room.base[middle], end - middle)
 }
 
 // make_room makes an instance and lets it get ready: it reads its contract and describes it.
@@ -588,10 +663,7 @@ make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 @(private = "file")
 close_room :: proc(room: ^Room) {
 	if room != nil {
-		// The pool wipes the memory of an instance that is closed, in its own code.
-		if len(room.fixed) > 0 {
-			posix.mprotect(raw_data(room.fixed), len(room.fixed), {.READ, .WRITE})
-		}
+		unfix(room) // the pool wipes the memory of an instance that is closed, in its own code
 		if room.trap != nil {
 			wasmtime.trap_delete(room.trap)
 		}
@@ -615,7 +687,7 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 	}
 	may_do := min(limit, ALL_STARTS * limit - before)
 	v.is_late = may_do < limit
-	wasmtime.context_set_fuel(room.inside, u64(may_do))
+	wasmtime.context_set_fuel(room.inside, u64(max(may_do - v.work, 0)))
 	trap: ^wasmtime.Trap
 	error: ^wasmtime.Error
 	if v.turn == nil {
@@ -811,9 +883,9 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	t := v.turn
 	#partial switch q.verb {
 	case .Start:
-		return prepare(v, {type = type_info_of(Start), values = one_value(&v.start)})
+		return prepare(v, {type = type_info_of(Start), values = one_value(v, &v.start)})
 	case .Describe:
-		if t != nil || q.limit < 0 || q.limit > len(memory) {
+		if t != nil || q.limit < 0 || q.limit > len(memory) || q.used > u64(len(memory)) || q.used % align_of(Desk) != 0 {
 			return stop(v, "it describes its contract at the wrong time")
 		}
 		v.sees, v.used, v.heap_at = q.value, q.limit, int(q.used)
@@ -833,7 +905,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	when MISTAKES {
 		#partial switch q.verb {
 		case .Mistake:
-			return prepare(v, {type = type_info_of(int), values = one_value(&t.attempt.mistake)})
+			return prepare(v, {type = type_info_of(int), values = one_value(v, &t.attempt.mistake)})
 		case .Passed:
 			bytes := reach(v, memory, q.value, 1, size_of(Passed)) or_return
 			if t.attempt.passed != nil {
@@ -846,12 +918,12 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 	r := runs_now(t) // what it may do is what this one may, and not what the others around it may
 	#partial switch q.verb {
 	case .Input:
-		return prepare(v, {type = request_type(r), values = one_value(input_of(t))})
+		return prepare(v, {type = request_type(r), values = one_value(v, input_of(t))})
 	case .Caller:
 		if r.caller == nil {
 			return stop(v, "it asks who is calling, and its caps have no caller")
 		}
-		return prepare(v, {type = type_info_of(r.caller), values = one_value(caller_of(t))})
+		return prepare(v, {type = type_info_of(r.caller), values = one_value(v, caller_of(t))})
 	case .Gift:
 		for gift in r.gifts {
 			if gift.step != q.limit {
@@ -862,7 +934,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			if value == nil {
 				value = new_value(type) // of a step that caught has left out
 			}
-			return prepare(v, {type = type, values = one_value(value)})
+			return prepare(v, {type = type, values = one_value(v, value)})
 		}
 		return stop(v, "it asks for what a step before it has returned, and there is no such step")
 	case .Finish:
@@ -899,7 +971,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		}
 		if conclude(t, data, done.failure, done.message) {
 			v.start = start_of(t)
-			return prepare(v, {type = type_info_of(Start), values = one_value(&v.start)})
+			return prepare(v, {type = type_info_of(Start), values = one_value(v, &v.start)})
 		}
 		v.is_done = true
 		t.needed = v.used - t.app.sandbox.heap_at
@@ -909,7 +981,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		copy_out(v, memory, q.value, type_info_of(Log_Line), &line, 0) or_return
 		return add_line(t, line.level, line.text, line.file, line.line) || stop(v, "it logs at a level that core:log does not have")
 	case .Seed:
-		return prepare(v, {type = type_info_of(Seed), values = one_value(seed_of(t))})
+		return prepare(v, {type = type_info_of(Seed), values = one_value(v, seed_of(t))})
 	case .Wait:
 		if !r.waits {
 			return stop(v, "it waits, and its operation has no @waits")
@@ -933,7 +1005,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		if !goes_on {
 			return stop(v, STOPPED)
 		}
-		return prepare(v, {type = type_info_of(Password_Answer), values = one_value(new_clone(Password_Answer{hashed.made, hashed.is_right}))})
+		return prepare(v, {type = type_info_of(Password_Answer), values = one_value(v, new_clone(Password_Answer{hashed.made, hashed.is_right}))})
 	case .Tell:
 		type: typeid
 		for grant in r.grants {
@@ -1096,23 +1168,29 @@ crossing_type :: proc(id: u64) -> ^runtime.Type_Info {
 STOPPED :: "stopped"
 
 @(private = "file")
-one_value :: proc(value: rawptr) -> []rawptr {
-	values := make([]rawptr, 1)
-	values[0] = value
-	return values
+one_value :: proc(v: ^Visit, value: rawptr) -> []rawptr {
+	v.one[0] = value
+	return v.one[:]
 }
 
 // prepare works out how much room an answer needs.
 @(private = "file")
 prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 	v.answer = answer
-	texts := &v.answer.texts
-	v.answer.are_all = add_texts(texts, answer.type, 0)
+	seen := &container_of(v, Room, "visit").seen
+	about := &seen[uintptr(answer.type) / size_of(runtime.Type_Info) % len(seen)]
+	if about.type != answer.type {
+		about^ = {
+			type = answer.type,
+		}
+		about.are_all = add_texts(&about.texts, answer.type, 0)
+	}
+	v.answer.seen = about
 	size := size_of(Slice_Inside) if answer.is_list else 0
 	size += len(answer.values) * mem.align_forward_int(answer.type.size, 8)
 	for value in answer.values {
-		if v.answer.are_all {
-			for at in texts.at[:texts.count] {
+		if about.are_all {
+			for at in about.texts.at[:about.texts.count] {
 				size += len((^string)(uintptr(value) + at)^)
 			}
 		} else {
@@ -1223,14 +1301,14 @@ write_answer :: proc(memory: []byte, to: int, answer: ^Answer) {
 	}
 	size := answer.type.size
 	free := at + len(answer.values) * size
-	texts := &answer.texts
+	texts := &answer.seen.texts
 	for value, i in answer.values {
 		if size == 0 {
 			break
 		}
 		row := rawptr(&memory[at + i * size])
 		mem.copy(row, value, size)
-		if answer.are_all {
+		if answer.seen.are_all {
 			for text in texts.at[:texts.count] {
 				copy_text_in(memory, &free, rawptr(uintptr(row) + text))
 			}

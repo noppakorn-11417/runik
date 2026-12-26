@@ -26,9 +26,8 @@ import "../ws"
 @(private)
 SHARED :: 128 * mem.Kilobyte
 
-// now is read for every message. On Linux time.tick_now makes a call to the kernel for it, and the C library reads the same
+// now is read for every round. On Linux time.tick_now makes a call to the kernel for it, and the C library reads the same
 // clock without one.
-@(private)
 now :: proc "contextless" () -> i64 {
 	when ODIN_OS == .Linux {
 		at: posix.timespec
@@ -145,16 +144,25 @@ round :: proc() {
 			batch[n] = c
 			n += 1
 		}
-		since, sent := w.now, 0
+		since, sent, looks := w.now, 0, 0
 		for c, i in batch[:n] {
 			answer_all(c)
-			if w.now = now(); i == n - 1 || w.now - since > ANSWERS_WAIT {
+			if i < looks && i < n - 1 {
+				continue
+			}
+			w.now = now()
+			waited := w.now - since
+			each := max(waited / i64(i + 1 - sent), 1)
+			if i == n - 1 || waited > ANSWERS_WAIT {
 				for done in batch[sent:i + 1] {
 					flush(done)
 					wait(done)
 				}
-				since, sent = w.now, i + 1
+				since, sent, waited = w.now, i + 1, 0
 			}
+			// To look at the clock takes as long as half a small message. So it is left out for some of the next ones, when
+			// they are far from having waited too long even if each takes twice as long as those before.
+			looks = i + 1 + int(clamp((ANSWERS_WAIT - waited) / (2 * each), 0, 8))
 		}
 	}
 	w.used = 0

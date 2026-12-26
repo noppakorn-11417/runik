@@ -27,7 +27,8 @@ App :: struct {
 	data:        [dynamic]typeid, // of @data, in that order too
 	routes:      [dynamic]Operation, // in that order too
 	fingerprint: u64,
-	kept:        uintptr, // where the memory ends that the contract still needs
+	kept:        int, // where the memory ends that the contract still needs
+	desk:        ^Desk, // of every turn. Before the first one it is somewhere else
 }
 
 // Operation is what is needed in here of a Route. The host copies all of it back after every turn, so it is no more than
@@ -76,32 +77,45 @@ run :: proc "contextless" (contract: proc(app: ^App)) {
 	context.assertion_failure_proc = crash
 	context.logger = {log_to_host, nil, .Debug, {}}
 	context.random_generator = {chance_from_host, nil}
-	if !this_app.is_ready {
-		memory.free = uintptr(&__heap_base)
-	}
-	memory.end = uintptr(intrinsics.wasm_memory_size(0)) * PAGE // an earlier turn may have asked for more
-
-	start := answer(Start, {verb = .Start})
-	if start.operation != DESCRIBE {
+	if this_app.is_ready {
+		start := &this_app.desk.start
+		if this_app.desk.free == 0 { // the input had no room
+			this_app.desk.free = int(uintptr(this_app.desk)) + size_of(Desk)
+			this_app.desk.end = intrinsics.wasm_memory_size(0) * PAGE
+			start = answer(Start, {verb = .Start})
+		}
 		for start != nil {
 			start = perform(&this_app.routes[start.operation], start)
 		}
 		return
 	}
+
+	first := Desk {
+		free = int(uintptr(&__heap_base)),
+		end  = intrinsics.wasm_memory_size(0) * PAGE,
+	}
+	this_app.desk = &first
+	assert(answer(Start, {verb = .Start}).operation == DESCRIBE)
 	#force_no_inline runtime._startup_runtime()
-	this_app.kept = memory.free
+	this_app.kept = first.free
 	contract(&this_app)
 	this_app.is_ready = true
-	described := Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(memory.free)}
+	// Every turn has its desk on a page behind all of this, and always some room there.
+	desk := (first.free + DESK_PAGE - 1) &~ (DESK_PAGE - 1)
+	if missing := desk + PAGE - first.end; missing > 0 {
+		assert(intrinsics.wasm_memory_grow(0, uintptr(missing + PAGE - 1) / PAGE) >= 0, OUT_OF_MEMORY)
+	}
+	described := Question{verb = .Describe, value = this_app.fingerprint, limit = int(uintptr(&__global_base)), used = u64(desk)}
 	when DEV {
 		// The list is only for this question. Memory that is not zero after it would be copied before every turn.
-		before := memory.free
+		before := first.free
 		types := types_of_app()
 		described.id = Id(address_of(&types))
+		this_app.desk = (^Desk)(uintptr(desk))
 		ask_host(&described)
-		runtime.mem_zero(rawptr(before), int(memory.free - before))
-		memory.free = before
+		runtime.mem_zero(rawptr(uintptr(before)), first.free - before)
 	} else {
+		this_app.desk = (^Desk)(uintptr(desk))
 		ask_host(&described)
 	}
 }
@@ -128,14 +142,14 @@ when DEV {
 add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.tables, row_type)
 	mix_table(&app.fingerprint, name, row_type)
-	app.kept = memory.free
+	app.kept = app.desk.free
 }
 
 @(private)
 add_data :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source_Code_Location) {
 	append(&app.data, row_type)
 	mix_table(&app.fingerprint, name, row_type)
-	app.kept = memory.free
+	app.kept = app.desk.free
 }
 
 // add_token does nothing in here: a handler gets who is calling, and nothing of the token.
@@ -156,8 +170,8 @@ add_route :: proc(app: ^App, route: Route) {
 	count := copy(gifts[:], r.gifts[:])
 	assert(count == len(r.gifts), "too many steps before an operation")
 	// What has been added to memory since the last one is the lists of this Route, and nobody needs those any more.
-	runtime.mem_zero(rawptr(app.kept), int(memory.free - app.kept))
-	memory.free = app.kept
+	runtime.mem_zero(rawptr(uintptr(app.kept)), app.desk.free - app.kept)
+	app.desk.free = app.kept
 	append(&app.routes, Operation {
 		pattern         = r.pattern,
 		call            = r.call,
@@ -177,7 +191,7 @@ add_route :: proc(app: ^App, route: Route) {
 		o.gifts = make([]Gift, count)
 		copy(o.gifts, gifts[:count])
 	}
-	app.kept = memory.free
+	app.kept = app.desk.free
 }
 
 @(private)
@@ -201,7 +215,7 @@ perform :: proc(r: ^Operation, start: ^Start) -> (next: ^Start) {
 	}
 	input: rawptr
 	if r.input != nil {
-		input = answer(byte, {verb = .Input})
+		input = rawptr(uintptr(start.input)) if start.input != 0 else answer(byte, {verb = .Input})
 	}
 	when MISTAKES {
 		switched_on = answer(int, {verb = .Mistake})^
@@ -216,7 +230,7 @@ perform :: proc(r: ^Operation, start: ^Start) -> (next: ^Start) {
 finish :: proc(t: ^Turn, results: ..any) {
 	done := Finish {
 		frames = address_of(t),
-		used   = u64(memory.free),
+		used   = u64(this_app.desk.free),
 	}
 	for result in results {
 		if !is_failure(result.id) {
@@ -280,7 +294,7 @@ when MISTAKES {
 @(private)
 ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	question := question
-	question.used = u64(memory.free)
+	question.used = u64(this_app.desk.free)
 	for row_type, i in this_app.tables {
 		if row_type == Row {
 			question.table = i
@@ -309,7 +323,7 @@ ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Want
 		row    = transmute(u64)typeid_of(Row),
 		values = list,
 		wants  = wants,
-		used   = u64(memory.free),
+		used   = u64(this_app.desk.free),
 	}
 	rows := answer([]Row, {verb = .Query, value = address_of(&about)})
 	return rows^ if rows != nil else nil
@@ -319,13 +333,13 @@ ask_sql :: proc(sql: ^Sql($Allowed, $Error), key: u64, $Row: typeid, wants: Want
 // the turn here, and runs it again from the start when it has.
 @(private)
 ask_to_wait :: proc(w: ^Wait, duration: Time) {
-	ask_host(&Question{verb = .Wait, limit = int(duration), used = u64(memory.free)})
+	ask_host(&Question{verb = .Wait, limit = int(duration), used = u64(this_app.desk.free)})
 }
 
 // ask_to_tell is how runik.tell reaches the host from in here.
 @(private)
 ask_to_tell :: proc(to: ^Tell($What), what: ^What) {
-	ask_host(&Question{verb = .Tell, id = Id(transmute(i64)typeid_of(What)), value = address_of(what), used = u64(memory.free)})
+	ask_host(&Question{verb = .Tell, id = Id(transmute(i64)typeid_of(What)), value = address_of(what), used = u64(this_app.desk.free)})
 }
 
 // ask_of_password is how runik.hash and runik.fits reach the host from in here. When nobody has worked out the hash yet,
@@ -333,7 +347,7 @@ ask_to_tell :: proc(to: ^Tell($What), what: ^What) {
 @(private)
 ask_of_password :: proc(passwords: ^Passwords($Error), verb: Verb, hash: Password, text: string) -> (made: Password, is_right: bool) {
 	asked := Password_Question{string(hash), text}
-	said := answer(Password_Answer, {verb = verb, value = address_of(&asked), used = u64(memory.free)})
+	said := answer(Password_Answer, {verb = verb, value = address_of(&asked), used = u64(this_app.desk.free)})
 	return Password(said.made), said.is_right
 }
 
@@ -364,15 +378,14 @@ log_to_host :: proc(_: rawptr, level: runtime.Logger_Level, text: string, _: run
 // chance is the generator of the turn. It gets its seed from the host the first time a handler wants a number,
 // and that is the same seed again when the handler starts again.
 @(private)
-chance: ^runtime.Default_Random_State
-
-@(private)
 chance_from_host :: proc(_: rawptr, mode: runtime.Random_Generator_Mode, p: []byte) {
-	if chance == nil {
-		chance = new(runtime.Default_Random_State)
+	desk := this_app.desk
+	if desk.chance == 0 {
+		chance := new(runtime.Default_Random_State)
 		runtime.default_random_generator_proc(chance, .Reset, answer(Seed, {verb = .Seed})[:])
+		desk.chance = address_of(chance)
 	}
-	runtime.default_random_generator_proc(chance, mode, p)
+	runtime.default_random_generator_proc(rawptr(uintptr(desk.chance)), mode, p)
 }
 
 // crash is what a failed bounds check or assertion of the handler comes to.
@@ -385,11 +398,6 @@ crash :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 
 @(private)
 PAGE :: 64 * 1024
-
-@(private)
-memory: struct {
-	free, end: uintptr,
-}
 
 // The linker puts these where the data of the module begins and where it ends. The stack is below it.
 foreign {
@@ -409,11 +417,12 @@ take_memory :: proc(_: rawptr, mode: runtime.Allocator_Mode, size, alignment: in
 		if size <= old_size {
 			return ([^]byte)(old_memory)[:size], nil
 		}
-		at := uintptr(old_memory)
-		if old_memory == nil || at + uintptr(old_size) != memory.free {
-			at = (memory.free + uintptr(alignment - 1)) & ~uintptr(alignment - 1)
+		desk := this_app.desk
+		at := int(uintptr(old_memory))
+		if old_memory == nil || at + old_size != desk.free {
+			at = (desk.free + alignment - 1) &~ (alignment - 1)
 		}
-		if missing := i64(at) + i64(size) - i64(memory.end); missing > 0 {
+		if missing := at + size - desk.end; missing > 0 {
 			// Asking the host is slow, so it is better to ask for more than this.
 			pages := uintptr((missing + PAGE - 1) / PAGE)
 			if intrinsics.wasm_memory_grow(0, max(pages, 16)) >= 0 {
@@ -421,13 +430,13 @@ take_memory :: proc(_: rawptr, mode: runtime.Allocator_Mode, size, alignment: in
 			} else if intrinsics.wasm_memory_grow(0, pages) < 0 {
 				crash(OUT_OF_MEMORY, "", loc)
 			}
-			memory.end += pages * PAGE
+			desk.end += int(pages) * PAGE
 		}
-		memory.free = at + uintptr(size)
-		if old_memory != nil && at != uintptr(old_memory) {
-			runtime.mem_copy_non_overlapping(rawptr(at), old_memory, old_size)
+		desk.free = at + size
+		if old_memory != nil && at != int(uintptr(old_memory)) {
+			runtime.mem_copy_non_overlapping(rawptr(uintptr(at)), old_memory, old_size)
 		}
-		return ([^]byte)(at)[:size], nil
+		return ([^]byte)(uintptr(at))[:size], nil
 	}
 	return nil, .Mode_Not_Implemented
 }

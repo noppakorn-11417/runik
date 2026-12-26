@@ -5,12 +5,12 @@ shows: a turn left something in its memory for the next one
 
 --- a/runik/sandbox.odin
 +++ b/runik/sandbox.odin
-@@ -516,7 +516,7 @@
+@@ -593,7 +593,7 @@
+ put_back :: proc(s: ^Sandbox, room: ^Room) {
  	v := &room.visit
- 	end := s.data_at + len(s.data)
  	// Above where its stack began, the last run cannot have written: the stack grows down.
 -	mem.zero(room.base, min(room.top, s.data_at))
 +	mem.zero(room.base, min(room.top, s.data_at) - 1024)
- 	// The constants that the processor keeps read-only are as they were. The rest of the data is copied back.
- 	fixed := s.fixed if len(room.fixed) > 0 else {end, end}
- 	mem.copy_non_overlapping(&room.base[s.data_at], raw_data(s.data), min(fixed[0], end) - s.data_at)
+ 	still := room.still if room.still[0] < room.still[1] else {s.heap_at, s.heap_at}
+ 	copy_back(s, room, s.data_at, still[0])
+ 	for page in room.moved[:room.count] {
