@@ -1,0 +1,17 @@
+A handler that gets all headers also gets the cookie, and with it the token of the caller.
+
+expect: test FAILED
+first: runik
+shows: :all_headers_are_a_list()]
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -103,7 +103,7 @@
+ 
+ // These carry a login, or half of one, and a handler has no business with it. It finds who is calling in caps.caller.
+ @(private = "file")
+-OF_LOGINS := [?]string{"authorization", "cookie", "proxy-authorization"}
++OF_LOGINS := [?]string{"authorization", "proxy-authorization"}
+ 
+ // read_all_headers reads every other header of a request, in the order of their names. One that came twice is there twice, in the
+ // order in which it came.

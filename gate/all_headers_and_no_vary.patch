@@ -1,0 +1,18 @@
+The answer to a request whose headers are all read does not say so. A cache would give it to somebody else.
+
+expect: test FAILED
+first: runik
+shows: :all_headers_are_a_list()]
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -480,8 +480,7 @@
+ 		case "header":
+ 			append(&names, field.name)
+ 		case "headers":
+-			r.varies = strings.clone("*")
+-			return
++			continue
+ 		}
+ 	}
+ 	r.varies = strings.join(names[:], ", ")

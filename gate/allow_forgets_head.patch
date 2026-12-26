@@ -1,0 +1,18 @@
+Allow leaves out HEAD, which every address with a GET answers.
+
+expect: test FAILED
+first: runik
+shows: :an_address_says_what_it_can_do()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -419,9 +419,6 @@
+ 		}
+ 		if !slice.contains(methods[:], r.method) {
+ 			append(&methods, r.method)
+-			if r.method == "GET" {
+-				append(&methods, "HEAD")
+-			}
+ 		}
+ 	}
+ 	if len(methods) > 0 {

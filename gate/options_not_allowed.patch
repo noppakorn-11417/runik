@@ -1,0 +1,17 @@
+An OPTIONS hears that it is not allowed, so nobody can ask what an address can do.
+
+expect: test FAILED
+first: runik
+shows: :an_address_says_what_it_can_do()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -369,8 +369,6 @@
+ 		switch {
+ 		case allow == "":
+ 			out^ = refuse(404, "not_found", "no such route")
+-		case method == "OPTIONS":
+-			out^ = {status = 200} // this only asks what the address can do
+ 		case:
+ 			out^ = refuse(405, "method_not_allowed", method)
+ 		}

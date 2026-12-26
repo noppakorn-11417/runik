@@ -1,0 +1,16 @@
+A contract has an operation with a Live that gets all headers, and nobody hears that they are gone when it runs again.
+
+expect: test FAILED
+first: emitter
+shows: whoever goes on listening is looked at again when their request is long over
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -1122,7 +1122,6 @@
+     else if (verb !== "get") contradict(op, `somebody goes on listening after a GET, and this is a ${verb.toUpperCase()}`);
+     if (pages.has(op)) contradict(op, "somebody goes on listening to JSON, and not to a page");
+     if (waits.has(op)) contradict(op, "an operation that somebody goes on listening to cannot have @waits");
+-    if (input.some(({ from }) => from === "headers")) contradict(op, "whoever goes on listening is looked at again when their request is long over: take the headers that you need by their names, and not @headers");
+     if (data === SCALARS.bytes || data === "runik.File") contradict(op, `the first message is a text, so it cannot be ${data === "runik.File" ? "a File" : "bytes"}`);
+     if (then === null) return; // it was refused already
+     const { name, fields } = contract.models.find((model) => model.name === models.get(then));
