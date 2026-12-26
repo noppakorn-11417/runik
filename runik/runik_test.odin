@@ -2174,6 +2174,128 @@ chunked_body_limit_does_not_depend_on_packets :: proc(t: ^testing.T) {
 	}
 }
 
+// The data of many chunks is moved together when they come at once. So what a body means must not depend on how it comes: whole,
+// byte by byte, or cut anywhere. That holds for the wrong ones as well, and for the request behind it.
+@(test)
+chunks_mean_the_same_however_they_come :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({
+			port         = 0,
+			thread_count = 1,
+			body_limits  = {max_size = 3000},
+			handlers     = {http.body_parser, http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+				body, _ := http.body_parser_collect(ctx)
+				http.respond_plain(ctx, fmt.tprintf("<%s>", body))
+			})},
+		}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	port := running.server.endpoint.port
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+
+	small, plain: strings.Builder
+	for i in 0 ..< 300 {
+		n := 1 + i % 3
+		fmt.sbprintf(&small, "%x\r\n", n)
+		for j in 0 ..< n {
+			letter := byte('a' + (i + j) % 26)
+			strings.write_byte(&small, letter)
+			strings.write_byte(&plain, letter)
+		}
+		strings.write_string(&small, "\r\n")
+	}
+	long := strings.repeat("0123456789abcdef!", 61) // 1,037 bytes, more than a copy byte by byte
+	Case :: struct {
+		chunks: string,
+		want:   string, // what comes back in <>, or the status of a refusal
+	}
+	cases := []Case {
+		{fmt.tprintf("%s0\r\n\r\n", strings.to_string(small)), strings.to_string(plain)},
+		{fmt.tprintf("1\r\na\r\n40D\r\n%s\r\n2\r\nbc\r\n40d\r\n%s\r\n0\r\n\r\n", long, long), fmt.tprintf("a%sbc%s", long, long)},
+		{"0003\r\nabc\r\n0000000000002\r\nde\r\n1\r\nf\r\n000\r\n\r\n", "abcdef"},
+		{"3;name=value\r\nabc\r\n1 ;x\r\nd\r\n1\r\ne\r\n0;last\r\nX-Sum: 5\r\n\r\n", "abcde"},
+		{"4\r\n\r\n1\r\r\n2\r\n\r\n\r\n0\r\n\r\n", "\r\n1\r\r\n"}, // data that looks like what comes between
+		{"1\r\nab\r\n1\r\nc\r\n0\r\n\r\n", "400"},
+		{"1\r\naXX1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\n\r1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n1XXb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n1\rXb\r\n0\r\n\r\n", "400"},
+		{"1\r\na1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\n1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n1\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\ng\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n-1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\n0x1\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\nffffffffffffffffff\r\nb\r\n0\r\n\r\n", "400"},
+		{"1\r\na\r\nffffffff\r\nb\r\n0\r\n\r\n", "413"},
+		{fmt.tprintf("40d\r\n%s\r\n40d\r\n%s\r\n40d\r\n%s\r\n0\r\n\r\n", long, long, long), "413"},
+	}
+	for c in cases {
+		request := fmt.tprintf("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n%sGET /next HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", c.chunks)
+		for way in 0 ..< 5 {
+			socket, err := net.dial_tcp(net.IP4_Loopback, port)
+			fmt.assertf(err == nil, "%v", err)
+			for rest := request; len(rest) > 0; {
+				n := len(rest)
+				switch way {
+				case 0:
+				case 1: n = 1
+				case:   n = min(n, 1 + rand.int_max(len(request) / 3))
+				}
+				if _, send_err := net.send_tcp(socket, transmute([]byte)rest[:n]); send_err != nil {
+					break // it was refused already
+				}
+				rest = rest[n:]
+			}
+			answer := rest_of(socket)
+			if len(c.want) == 3 {
+				testing.expectf(t, strings.has_prefix(answer, fmt.tprintf("HTTP/1.1 %s ", c.want)), "way %d: %q got %q and not %s", way, c.chunks[:min(60, len(c.chunks))], answer[:min(60, len(answer))], c.want)
+			} else {
+				both := strings.contains(answer, fmt.tprintf("\r\n\r\n<%s>", c.want)) && strings.has_suffix(answer, "\r\n\r\n<>")
+				testing.expectf(t, both, "way %d: %q got %q", way, c.chunks[:min(60, len(c.chunks))], answer)
+			}
+		}
+	}
+}
+
+// With many threads several sockets listen on a port, and Linux lets any number of them. So a second server has to find out by
+// itself that there is one already, or the two would share the clients and nobody would hear of it.
+@(test)
+two_servers_never_share_a_port :: proc(t: ^testing.T) {
+	line := []http.Handler{http.handler_404}
+	first := http.server_make({port = 0, thread_count = 20, handlers = line})
+	defer http.server_destroy(&first)
+	testing.expect_value(t, http.listen(&first), nil)
+	for threads in ([]int{1, 20}) {
+		second := http.server_make({port = first.endpoint.port, thread_count = threads, handlers = line})
+		defer http.server_destroy(&second)
+		testing.expectf(t, http.listen(&second) != nil, "a second server with %d threads listens on port %d as well", threads, first.endpoint.port)
+	}
+	http.server_destroy(&first)
+	again := http.server_make({port = 0, thread_count = 20, handlers = line})
+	defer http.server_destroy(&again)
+	testing.expect_value(t, http.listen(&again), nil)
+}
+
 // A thread may end as soon as its turn is over, and whoever let the turn go on may still be waking the event loop of
 // that thread. So play comes back when that is done too. Without it this test does not get far: a loop that is gone
 // cannot be woken, and that ends the program.

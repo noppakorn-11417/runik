@@ -1,0 +1,17 @@
+When many chunks come at once, nobody looks at what stands between the data of one and the size of the next. Two servers behind each other can then see different requests.
+
+expect: test FAILED
+first: runik
+shows: :chunks_mean_the_same_however_they_come()] way
+
+--- a/runik/http/scanner.odin
++++ b/runik/http/scanner.odin
+@@ -950,7 +950,7 @@
+ // it is not all there, is anything else, or says that no chunk comes any more.
+ @(private="file")
+ _size_of_next_chunk :: proc(data: []byte) -> (size, line: int) {
+-	if len(data) < 5 || data[0] != '\r' || data[1] != '\n' {
++	if len(data) < 5 {
+ 		return
+ 	}
+ 	at := 2

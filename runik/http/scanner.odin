@@ -598,7 +598,7 @@ _scanner_on_received :: proc(s: ^Scanner, received: int, err: nbio.TCP_Recv_Erro
 Callback invoked with request body chunks from `body`.
 
 Both `Content-Length` and `Transfer-Encoding: chunked` follow the same stream contract:
-every data chunk invokes `is_partial = true` with a non-empty `body` slice, and the final EOF
+every piece of data invokes `is_partial = true` with a non-empty `body` slice, and the final EOF
 invocation passes `body == nil` and `is_partial = false`. `cb` will not be invoked if the client
 disconnects, times out, exceeds limits, or sends a malformed body (register cleanup with
 `response_defer`).
@@ -904,14 +904,84 @@ _body_chunked_on_size :: proc(c: ^Connection, data: []byte) {
 
 	body_req.total_size += size
 	body_req.curr_size = size
-	_scan_body(c, split_at_most(size), _body_chunked_on_body, hint = size)
+	if joined := _body_chunked_join(&c.scanner, body_req, max_size); len(joined) > 0 {
+		_body_chunked_give(c, body_req, joined)
+	} else {
+		_scan_body(c, split_at_most(size), _body_chunked_on_body, hint = size)
+	}
+}
+
+// _body_chunked_join moves the data of the chunks that have come together, over the lines between them, and takes all of it
+// from the buffer. A body in chunks of one byte is one piece then, and not one for each byte, which took twenty times as long. It
+// stops in front of everything but a plain size with its line ends. The scans look at that, and refuse it if it is wrong.
+@(private="file")
+_body_chunked_join :: proc(s: ^Scanner, body_req: ^_Body_Request, max_size: int) -> (data: []byte) {
+	buf := s.buf[:s.write_head]
+	at, end := s.read_head, s.read_head
+	for {
+		n := min(body_req.curr_size, len(buf) - at)
+		if n > 16 {
+			copy(buf[end:], buf[at:][:n])
+		} else {
+			for i in 0 ..< n {
+				buf[end + i] = buf[at + i]
+			}
+		}
+		at += n
+		end += n
+		body_req.curr_size -= n
+		if body_req.curr_size > 0 {
+			break
+		}
+		size, line := _size_of_next_chunk(buf[at:])
+		if line == 0 || max_size > 0 && size > max_size - body_req.total_size {
+			break
+		}
+		at += line
+		body_req.total_size += size
+		body_req.curr_size = size
+	}
+	data = buf[s.read_head:end]
+	s.read_head = at
+	return
+}
+
+// _size_of_next_chunk reads the end of a chunk and the size of the next one, "\r\n1f\r\n". `line` is how long that is, or 0 when
+// it is not all there, is anything else, or says that no chunk comes any more.
+@(private="file")
+_size_of_next_chunk :: proc(data: []byte) -> (size, line: int) {
+	if len(data) < 5 || data[0] != '\r' || data[1] != '\n' {
+		return
+	}
+	at := 2
+	for ; at < min(len(data), 10); at += 1 {
+		digit := int(data[at])
+		switch digit {
+		case '0' ..= '9': digit -= '0'
+		case 'a' ..= 'f': digit -= 'a' - 10
+		case 'A' ..= 'F': digit -= 'A' - 10
+		case:             digit = -1
+		}
+		if digit < 0 {
+			break
+		}
+		size = size << 4 | digit
+	}
+	if size == 0 || len(data) < at + 2 || data[at] != '\r' || data[at + 1] != '\n' {
+		return 0, 0
+	}
+	return size, at + 2
 }
 
 @(private="file")
 _body_chunked_on_body :: proc(c: ^Connection, data: []byte) {
 	body_req := context_get(&c.ctx, _Body_Request)
 	body_req.curr_size -= len(data)
+	_body_chunked_give(c, body_req, data)
+}
 
+@(private="file")
+_body_chunked_give :: proc(c: ^Connection, body_req: ^_Body_Request, data: []byte) {
 	if _body_cb(c, data, is_partial=true) {
 		return
 	}
