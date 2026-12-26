@@ -127,10 +127,11 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(every !== undefined ? [`every = "${every}"`] : []),
       ].join(", ")})`),
-    ...operations.map(({ pattern, name, handler, taken, status, says, content, page, takes, login, gives, hears, before, after, limit }) =>
+    ...operations.map(({ pattern, name, handler, taken, form, status, says, content, page, takes, login, gives, hears, before, after, limit }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
+        ...(form ? ["form = true"] : []),
         ...(status !== undefined ? [`status = ${status}`] : []),
         ...(says.length > 0 ? [`says = {${says.map(([header, value]) => `{"${header}", ${JSON.stringify(value)}}`).join(", ")}}`] : []),
         ...(content !== undefined && content !== "application/json" ? [`content = "${content}"`] : []),

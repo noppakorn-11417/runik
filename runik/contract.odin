@@ -134,12 +134,12 @@ At_Most :: struct {
 // `hears` a client can go on listening after the answer, and this is the type of all that comes behind it.
 // `before` and `after` are the steps around the handler, by their names in the contract and in the order in which they
 // run. What the client gets besides the body and is the same every time stands here too: the `status`, the headers in `says`,
-// and with `content` the type of a text or of bytes.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, status := 0, says: [][2]string = nil, content := "", page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// and with `content` the type of a text or of bytes. With `form` it also takes what a form of HTML sends.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, form := false, status := 0, says: [][2]string = nil, content := "", page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
 	r.file, r.takes, r.login, r.gives, r.at_most = page, takes, login, gives, at_most
-	r.status, r.content, r.says = status, content, slice.clone(says)
+	r.status, r.content, r.says, r.form = status, content, slice.clone(says), form
 	for type in hears {
 		r.hears = type // there is one at most
 	}
@@ -334,6 +334,7 @@ Route :: struct {
 	whole:    int, // the field that is the whole body, or -1
 	asks:     bool, // a field comes in the query although there is a body
 	reads:    bool, // a field comes in a header
+	form:     bool, // it takes a form too
 	ruled:    bool, // something in the input has a rule
 	loc:      runtime.Source_Code_Location,
 }

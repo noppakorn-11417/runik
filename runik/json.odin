@@ -545,6 +545,18 @@ nothing_missing :: proc(r: ^Reader, t: ^runtime.Type_Info_Struct, out: rawptr, g
 	return true
 }
 
+// room_for_next makes sure that one more element fits into a list that grows, and says where it goes.
+@(private)
+room_for_next :: proc(list: ^runtime.Raw_Slice, room: ^int, t: ^runtime.Type_Info_Slice) -> rawptr {
+	if list.len == room^ {
+		room^ = max(4, room^ * 2)
+		data, _ := mem.alloc(room^ * t.elem_size, t.elem.align)
+		mem.copy(data, list.data, list.len * t.elem_size)
+		list.data = data
+	}
+	return rawptr(uintptr(list.data) + uintptr(list.len * t.elem_size))
+}
+
 @(private = "file")
 read_slice :: proc(r: ^Reader, t: ^runtime.Type_Info_Slice, out: rawptr) -> bool {
 	if !next(r, '[') {
@@ -554,14 +566,8 @@ read_slice :: proc(r: ^Reader, t: ^runtime.Type_Info_Slice, out: rawptr) -> bool
 	room := 0
 	is_first := true
 	for (more(r, &is_first, ']') or_return) {
-		if list.len == room {
-			room = max(4, room * 2)
-			data, _ := mem.alloc(room * t.elem_size, t.elem.align)
-			mem.copy(data, list.data, list.len * t.elem_size)
-			list.data = data
-		}
 		append(&r.path, list.len)
-		read_value(r, t.elem, rawptr(uintptr(list.data) + uintptr(list.len * t.elem_size))) or_return
+		read_value(r, t.elem, room_for_next(&list, &room, t)) or_return
 		pop(&r.path)
 		list.len += 1
 	}

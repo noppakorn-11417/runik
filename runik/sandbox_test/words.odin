@@ -70,9 +70,9 @@ use_words :: proc(caps: ^Use_Words_Caps, input: Use_Words_Request) -> []string {
 	append(&said, strings.to_lower(text), strings.to_upper(text), strings.trim_space(text), replaced)
 	append(&said, strings.concatenate({text, part}), strings.trim_prefix(text, part), strings.trim_suffix(text, part))
 	append(&said, strings.join(strings.fields(text), "|"), strings.join(strings.split(text, part), "|"), strings.join(strings.split_lines(text), "|"))
-	append(&said, fmt.aprintf("%v %v %v %v %v %v %v",
+	append(&said, fmt.aprintf("%v %v %v %v %v %v %v %v",
 		strings.contains(text, part), strings.count(text, part), strings.equal_fold(text, part), strings.has_prefix(text, part),
-		strings.has_suffix(text, part), strings.index(text, part), utf8.rune_count_in_string(text),
+		strings.has_suffix(text, part), strings.index(text, part), utf8.rune_count_in_string(text), utf8.valid_string(text),
 	))
 
 	// Each seed gives other numbers, so only what does not depend on them is said. The stories of

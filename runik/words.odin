@@ -40,6 +40,14 @@ Json_Member :: struct {
 // numbers is []u8, and this is not one.
 Bytes :: distinct []byte
 
+// File is what somebody has picked in a form, or sends as it is. Its name and its type are what the client says: the name
+// can be anything, and nobody has looked whether the bytes are what the type says. In JSON the bytes are base64.
+File :: struct {
+	contents:     Bytes,
+	content_type: Maybe(string) `json:"contentType"`,
+	filename:     Maybe(string),
+}
+
 // Password is the hash of a password, for a field of a table. `hash` makes one, and `fits` says whether a text is the
 // password it was made of. Nobody can read that out of it.
 Password :: distinct string

@@ -41,6 +41,33 @@ function addLimits(schema) {
   for (const part of Object.values(schema)) addLimits(part);
 }
 
+// In JSON the bytes of a file are base64, and in a form they are as they are.
+const FILE = {
+  type: "object",
+  description: "A file, with its bytes as base64.",
+  required: ["contents"],
+  properties: { contentType: { type: "string" }, filename: { type: "string" }, contents: { type: "string", contentEncoding: "base64" } },
+};
+
+// What a form sends has the same fields as the JSON, but a list that is empty does not come at all. Only
+// `multipart/form-data` has room for a file.
+function describeForm(document, content, input) {
+  const { schema } = content["application/json"];
+  const json = schema.$ref === undefined ? schema : document.components.schemas[schema.$ref.split("/").at(-1)];
+  const files = input.filter(({ type }) => type.includes("runik.File"));
+  const isList = (name) => input.find(({ wire }) => wire === name).type.startsWith("[]");
+  const required = json.required?.filter((name) => !isList(name)) ?? [];
+  const form = { ...json, properties: { ...json.properties }, required: required.length > 0 ? required : undefined };
+  for (const { wire, type } of files) {
+    const as = (file) => type.startsWith("[]") ? { ...json.properties[wire], items: file } : file;
+    form.properties[wire] = as({ contentMediaType: "application/octet-stream" });
+    json.properties[wire] = as(FILE);
+  }
+  const same = files.length === 0 && required.length === (json.required ?? []).length;
+  if (files.length === 0) content["application/x-www-form-urlencoded"] = { schema: same ? schema : form };
+  content["multipart/form-data"] = { schema: same ? schema : form };
+}
+
 // The answer that brings a cookie, or takes it away.
 const withCookie = (description) => ({
   description: "There is no content to send for this request, but the headers may be useful.",
@@ -127,7 +154,7 @@ export async function writeOpenApi(program, contract) {
     delete document.paths[step.path];
   }
 
-  for (const { pattern, verb: written, input, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
+  for (const { pattern, verb: written, input, form, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
     const operation = place[written];
@@ -145,6 +172,7 @@ export async function writeOpenApi(program, contract) {
       continue;
     }
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
+    if (form) describeForm(document, operation.requestBody.content, input);
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses[status].content = { "text/html": { schema: { type: "string" } } };
     if (verb === "GET" && status === 200 && answer?.fields.some(({ from, wire }) => from === "header" && ["etag", "last-modified"].includes(wire))) {

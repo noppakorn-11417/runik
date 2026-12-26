@@ -74,6 +74,7 @@ CORE := []string {
 	"core:strings.trim_space",
 	"core:strings.trim_suffix",
 	"core:unicode/utf8.rune_count_in_string",
+	"core:unicode/utf8.valid_string",
 }
 
 // Names of the language itself. Everything else a handler mentions must be declared by the app.

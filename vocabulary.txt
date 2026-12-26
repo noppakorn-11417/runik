@@ -1,6 +1,7 @@
 # Every outside name a handler may use. ./check builds this from runik/words.odin
 # and tools/lint/lint.odin. A change needs ./accept.
 runik.Bytes
+runik.File
 runik.Id
 runik.Json
 runik.Json_Member
@@ -72,3 +73,4 @@ core:strings.trim_prefix
 core:strings.trim_space
 core:strings.trim_suffix
 core:unicode/utf8.rune_count_in_string
+core:unicode/utf8.valid_string

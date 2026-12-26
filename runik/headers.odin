@@ -95,7 +95,7 @@ read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Stru
 	return true
 }
 
-@(private = "file")
+@(private)
 header_of :: proc(sent: Sent, name: string) -> (text: string, count: int) {
 	add :: proc(text: ^string, count: ^int, value: string) {
 		text^ = value if count^ == 0 else strings.concatenate({text^, ", ", value})

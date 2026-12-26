@@ -55,6 +55,18 @@ headers_show :: proc(caps: ^Headers_Show_Caps, input: Headers_Show_Request) -> (
 	return {etag = `W/"1"`, customer = {customer.id, customer.name}}, nil
 }
 
+forms_keep :: proc(caps: ^Forms_Keep_Caps, input: Forms_Keep_Request) -> (answer: Forms_Keep_Answer, err: Forms_Keep_Error) {
+	if len(input.photo.contents) == 0 {
+		return {}, Not_Found{"there is nothing in it"}
+	}
+	log.infof("%s: %s of %d bytes, and %d more", input.caption, input.photo.filename.? or_else "a file", len(input.photo.contents), len(input.more))
+	return {location = input.next}, nil
+}
+
+forms_rename :: proc(caps: ^Forms_Rename_Caps, input: Forms_Rename_Request) {
+	log.info("LOUD" if input.is_loud else "quiet", input.name)
+}
+
 everything_known_program :: proc(caps: ^Everything_Known_Program_Caps, input: Everything_Known_Program_Request) -> Everything_Known_Program_Error {
 	return Owes_Us{"nobody knows it"} if input.key == "" else nil
 }

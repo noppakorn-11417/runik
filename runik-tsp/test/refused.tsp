@@ -809,3 +809,39 @@ interface Said {
   @route("/q") @get hash(): { @header etag: string; @body password: Password }; //! the hash of a password stays in its table, and this holds one
 }
 model Heard6 { text: string; }
+
+model Inner { text: string; }
+model WithFile { photo: File; }
+
+@route("/forms")
+interface Forms {
+  @form
+  @post
+  @route("/a")
+  all(
+    data: bytes, //! a form has no bytes: take a File
+    inner: Inner, //! a form has no models inside: each field is one value, a File, or a list of these
+    list: Inner[], //! a form has no models inside: each field is one value, a File, or a list of these
+    lists: string[][], //! a form has no models inside: each field is one value, a File, or a list of these
+    any: unknown, //! a form has no models inside: each field is one value, a File, or a list of these
+    png: File<"image/png">, //! the framework takes any File: look at its content_type in the handler
+    text: File<string, string>, //! the framework takes any File: look at its content_type in the handler
+    isNew: boolean, //! a box that is not ticked does not come at all, so say what it is then: isNew?: boolean = false
+    isOld?: boolean = true, //! a box that is not ticked does not come at all, and then isOld would be true: its default is false
+    choices: boolean[],
+    files: File[],
+  ): void;
+
+  @form @post @route("/b") one(@body text: string): void; //! a form has fields with names, so the body cannot be one value
+  @form @post @route("/c") whole(@body inner: Outer): void;
+  @form @get @route("/d") asked(@query text: string): void; //! a GET has no body, and what a form sends with it comes in the query: leave out @form
+  @form @delete @route("/e") dropped(@query text: string): void; //! a DELETE has no body, and what a form sends with it comes in the query: leave out @form
+  @form @messages @route("/f") said(text: string): void; //! a message is no form, because a script sends it: leave out @form
+  @post @route("/g") json(photo: File): void; //! a File comes in a form: put @form on the operation, or take bytes
+  @post @route("/h") inside(@body with: WithFile): void; //! a File comes in a form: put @form on the operation, or take bytes
+  @get @route("/i") out(): File; //! the framework cannot answer with a File yet
+  @get @route("/j") deep(): WithFile; //! the framework cannot answer with a File yet
+}
+model Outer {
+  inner: Inner; //! a form has no models inside: each field is one value, a File, or a list of these
+}

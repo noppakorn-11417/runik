@@ -269,6 +269,8 @@ add_route :: proc(app: ^App, route: Route) {
 	if app.problem == "" {
 		if problem := bad_input(app, &r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
+		} else if problem = wrong_form(&r) if r.form else ""; problem != "" {
+			complain(app, r.loc, "%s: %s", r.pattern, problem)
 		}
 	}
 	if app.problem == "" {

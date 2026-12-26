@@ -409,6 +409,40 @@ interface Headers {
   show(@path id: Customer.id): SeenCustomer | NotFound;
 }
 
+/** What a form can have comes in a model too. */
+model Renaming {
+  name: string;
+  isLoud?: boolean = false;
+}
+
+@route("/forms")
+interface Forms {
+  /** Takes everything that a form can have, and sends the browser to a page. */
+  @form
+  @post
+  @route("/{id}")
+  keep(
+    @path id: Customer.id,
+    @query next?: string = "/",
+    @minLength(1) @maxLength(80) caption: string,
+    count?: int32 = 1,
+    price?: float64,
+    until?: utcDateTime,
+    state?: OrderState,
+    isNew?: boolean = false,
+    isOld?: boolean,
+    tags: string[],
+    @maxItems(3) counts: int64[],
+    photo: File,
+    @maxItems(4) more: File[],
+    last?: File,
+  ): SeeOther | NotFound;
+
+  @form
+  @put
+  rename(@body form: Renaming): void;
+}
+
 @route("/talk")
 interface Talk {
   /** Finds orders while a customer types. The address comes once, and the rest with each message. */

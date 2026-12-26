@@ -72,7 +72,7 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@messages", "@tells", "@hashes", "@atMost", "@useAuth", "@before", "@after",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@form", "@messages", "@tells", "@hashes", "@atMost", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
   Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@tells", "@hashes", "@useAuth"],
@@ -141,6 +141,7 @@ export function readContract(program, lib) {
   const uniques = program.stateMap(lib.stateKeys.uniques);
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
+  const forms = program.stateSet(lib.stateKeys.forms);
   const messages = program.stateSet(lib.stateKeys.messages);
   const hears = program.stateMap(lib.stateKeys.hears);
   const tells = program.stateMap(lib.stateKeys.tells);
@@ -185,6 +186,8 @@ export function readContract(program, lib) {
 
   const isPassword = (type) => type.kind === "Scalar" && type.name === "Password" && type.namespace?.name === "Runik";
 
+  const isFile = (type) => type.kind === "Model" && type.name === "File" && type.namespace?.name === "Http" && type.namespace.namespace?.name === "TypeSpec";
+
   // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
   const idOf = (property) => {
     for (let at = property; at; at = at.sourceProperty) {
@@ -221,6 +224,10 @@ export function readContract(program, lib) {
         if (isRecordModelType(type)) {
           refuse(target, "the framework has no maps: use a list of models that have a name and a value");
           return "int";
+        }
+        if (isFile(type)) {
+          if (type.templateMapper?.args.some((arg, i) => getTypeName(arg.type ?? arg) !== ["string", "bytes"][i])) refuse(target, "the framework takes any File: look at its content_type in the handler");
+          return "runik.File";
         }
         if (models.has(type)) {
           if (isMoreThanBody(type)) contradict(target, `${type.name} has a status or headers, so it is a whole answer, and nothing to keep`);
@@ -933,6 +940,7 @@ export function readContract(program, lib) {
     const { after } = around;
     const answers = readAnswers(op, caps, [...around.before, ...after].filter((step) => step !== lookUp).flatMap((step) => [...step.errors, ...step.taken]));
     const input = readInput(http);
+    if (forms.has(op)) checkForm(op, verb, http);
     addHeaders(op, input, [...around.before, ...after]);
     const takes = readCarriers(op);
     const before = lookUpFirst(op, around, takes, answers.gives);
@@ -962,6 +970,7 @@ export function readContract(program, lib) {
       input,
       page,
       waits: waits.has(op),
+      form: forms.has(op),
       hashes: hashes.has(op),
       limit: readLimit(op, input),
       takes,
@@ -999,6 +1008,29 @@ export function readContract(program, lib) {
     const [, caching] = says.find(([name]) => name === "cache-control") ?? [];
     if (takes.length > 0 && caching !== undefined && !/(^|[ ,])(private|no-store)($|[ ,])/i.test(caching)) {
       contradict(op, `who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not ${JSON.stringify(caching)}`);
+    }
+  }
+
+  // A form of HTML sends one text or one file for each field, and nothing at all for a box that is not ticked.
+  function checkForm(op, verb, http) {
+    if (messages.has(op)) return contradict(op, "a message is no form, because a script sends it: leave out @form");
+    if (BODILESS.includes(verb)) return contradict(op, `a ${verb.toUpperCase()} has no body, and what a form sends with it comes in the query: leave out @form`);
+    const isBoolean = (type) => type?.kind === "Scalar" && (type.name === "boolean" && type.namespace?.name === "TypeSpec" || isBoolean(type.baseScalar));
+    const check = (property) => {
+      const isList = property.type.kind === "Model" && isArrayModelType(property.type);
+      const type = isList ? property.type.indexer.value : property.type;
+      if (isBytes(type)) refuse(property, "a form has no bytes: take a File");
+      else if (!isFile(type) && !["Scalar", "Enum", "ModelProperty"].includes(type.kind)) refuse(property, "a form has no models inside: each field is one value, a File, or a list of these");
+      else if (!isList && isBoolean(type) && !property.optional) contradict(property, `a box that is not ticked does not come at all, so say what it is then: ${property.name}?: boolean = false`);
+      else if (!isList && isBoolean(type) && property.defaultValue?.value === true) contradict(property, `a box that is not ticked does not come at all, and then ${property.name} would be true: its default is false`);
+    };
+    // TypeSpec also has the properties of a File among those of the operation.
+    for (const { kind, property } of http.parameters.properties.filter(({ property }) => op.parameters.properties.get(property.name) === property)) {
+      if (kind === "bodyProperty") check(property);
+      else if (kind === "body" || kind === "bodyRoot") {
+        if (models.has(property.type)) for (const inner of property.type.properties.values()) check(inner);
+        else contradict(property, "a form has fields with names, so the body cannot be one value");
+      }
     }
   }
 
@@ -1100,6 +1132,7 @@ export function readContract(program, lib) {
 
     for (const property of http.operation.parameters.properties.values()) {
       keepHash(property.type, property);
+      if (!forms.has(http.operation) && holds(property.type, isFile)) refuse(property, "a File comes in a form: put @form on the operation, or take bytes");
       const part = http.parameters.properties.find((candidate) => candidate.property === property);
       switch (part?.kind) {
         case "path":
@@ -1185,6 +1218,7 @@ export function readContract(program, lib) {
     }
     const [succeeds] = answers;
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
+    if (holds(succeeds, isFile)) refuse(op, "the framework cannot answer with a File yet");
     if (isMoreThanBody(succeeds)) {
       if (hearsThen !== undefined) contradict(op, "what somebody goes on listening to has no status and no headers of its own");
       const { fields, body, ...rest } = readParts(succeeds);

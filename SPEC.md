@@ -11,7 +11,7 @@ One request is one turn, and so is one message of a [WebSocket](#websockets). It
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
 - `runik/postgres` and `runik/sqlite` are the adapters. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
 - An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes`, `shop` and `teams` on both in that way.
-- Examples in this project: `apps/notes/`, a small app that uses each word of the framework; `apps/shop/`, an app that needs real SQL; `apps/arena/`, an app that answers with HTML pages and reads tables that somebody else made; `apps/teams/`, an app with logins and steps, where notes belong to a team; `apps/hello/`, an app without a database, with a page in `web/` that calls its operation.
+- Examples in this project: `apps/notes/`, a small app that uses each word of the framework; `apps/shop/`, an app that needs real SQL; `apps/arena/`, an app that answers with HTML pages and reads tables that somebody else made; `apps/teams/`, an app with logins and steps, where notes belong to a team; `apps/hello/`, an app without a database, with a page in `web/` that calls its operation, and a form that works without a script.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
 They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
@@ -33,7 +33,7 @@ They are apart so that an app can use all of the SQL of the database it picked, 
 
 1. **Match** finds the operation from the method and the path. When two fit, the one with the earlier fixed segment wins over a parameter. When there is none, the answer is 404, and when the path is right and the method is not, 405.
 2. **Who is calling** is known before anything else is read, for an operation that needs a login, see [Logins](#logins). Whoever has none gets 401. In an app with cookies, a request that a page of another site has sent gets 403 before that, unless it is a `GET`.
-3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). Any of them can come [in a header](#headers-and-status) (`@header`). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query, headers and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
+3. **Bind** makes the input. Each field comes from one place: from the path when the pattern has that name, and otherwise from the body for POST, PUT and PATCH, or from the query for GET and DELETE. For POST, PUT and PATCH a field can also come from the query (`@query` in the contract, `from:"query"` in its tag). Any of them can come [in a header](#headers-and-status) (`@header`). And the body can be one value instead of a JSON object (`@body number: int64`, `from:"body"`): a text, a number, a bool or a time is `text/plain` and is read as strictly as a part of the URL (`20`, not ` 20` and not `20\n`), `bytes` are `application/octet-stream` and taken as they come, anything else is JSON. A text has to be UTF-8 without a zero character, bytes can be anything. Names are unique over path, query, headers and body, so a story still writes the input as one object. A value has to fit its type exactly (`5.0` counts as the integer 5, because JSON has only one kind of number). A field that the client did not send, but that has a default in the contract (`limit?: int32 = 50`), gets that value, so the handler, a record and a replay see the value that was really used. A form of HTML is [another way to send a body](#forms). The answer is 400, and nothing is saved, when a field is missing (except a `Maybe`), sent twice, unknown, `null`, of the wrong type, out of range, or against its `rule`.
 4. **How often** somebody may ask is counted now, for an operation with `@atMost`, see [Passwords](#passwords). One too many gets 429.
 5. **Steps before the handler** run, for an operation that has any, see [Steps](#steps). Each can end the request with a failure. When the token of the caller is old, the first one looks up who that is by now.
 6. **Handler** runs in a sandbox where nothing is left of the turn before. It asks the database with the words of the framework: `read`, `exists`, `find`, `create`, `update` and `drop`, or with SQL of the app through `query`, `query_one` and `execute`. It sees what it has just written itself, and other turns do not see it yet. When it returns a failure, everything it wrote is undone.
@@ -258,6 +258,36 @@ create(title: string): {
 - **Behind a login** a `Cache-Control` has to say `private` or `no-store`. Without one it is `private, no-cache`.
 - **The framework writes some itself,** and `./generate` refuses them: `Content-Length`, `Content-Encoding`, `Vary`, `Set-Cookie`, `Date`, those of CORS and those about the connection.
 - A token, a message, an answer with a `Live` and a step have no status and no headers of their own.
+
+## Forms
+
+An operation with `@form` also takes what a `<form>` of HTML sends, as `application/x-www-form-urlencoded` or as `multipart/form-data`, without a script. It takes JSON as before, and the `Content-Type` says which it is. The handler cannot tell them apart, and a story writes the input as JSON.
+
+```typespec
+@form
+@post
+@route("/count")
+@page("pages/counted.html")
+count(@maxLength(2000) text?: string = "", files: File[], isLong?: boolean = false): Counted | NoText;
+```
+
+- **Each field is one value, a `File`, or a list of these.** A name that comes several times is a list. A list that does not come is empty.
+- **A form says some things in another way than a script,** and the framework makes the same input of both:
+
+| In a form | In the input |
+|---|---|
+| a number, a time, a bool or a word of an enum that was left empty comes as an empty text | it is not there: the default counts, or it is a `Maybe` without a value |
+| a ticked box without a `value` comes as `on` | `true` |
+| a box that is not ticked does not come at all | it is not there. So `./generate` wants to know what it is then: `isLong?: boolean = false` |
+| a line break in a text comes as `\r\n` | `\n`, so `@maxLength` counts what the browser has counted |
+| a field for a file where nobody picked one comes with an empty name and no bytes | it is not there |
+
+- **A `File`** is `runik.File` in Odin: `contents`, and a `content_type` and a `filename` that may be missing. Both are what the client says. The name can be anything, and nobody has looked whether the bytes are what the type says. In JSON its bytes are base64. A form needs `enctype="multipart/form-data"` for one, and without it gets a 400 that says so. A `File` cannot be in a table or in an answer yet.
+- **Everything else is as with JSON:** a field that nobody knows, one that comes twice or does not fit gets 400 with its name. So a button with a `name` needs a field in the contract. The path, the query and the headers are what they are, and none of them can come in the form.
+- **The reader of `multipart` takes what a browser sends** ([RFC 7578](https://www.rfc-editor.org/rfc/rfc7578)), and guesses nothing. A filter in front of an app has a reader of its own, and when the two see different parts, somebody gets something past it. So these get a 400: bytes before the first boundary, anything but one `\r\n` behind the last, a line that ends in a bare `\n`, `--boundary` in the middle of a line, a part without a name, a header or a parameter that is there twice, a header that goes on in the next line, a `Content-Length` of a part that is not right, a `Content-Transfer-Encoding` that changes the bytes, a name without quotes or with a backslash, and `filename*`: send the name as UTF-8 in `filename`. A part has at most 8 KB of headers, and a form at most 1,000 parts and 10 MB. `%22`, `%0D` and `%0A` in a name are a quote and the halves of a line break, as browsers write them.
+- **What was tried:** the bodies of Chromium, curl, Node and httpx are in `runik/forms/`, byte for byte. Of 200,000 forms that a script made and spoiled, none that Runik takes means something else to Go, Node or Python, but for a few differences that `tools/fuzz/form/compare/compare.py` names.
+- **A page of another site can send a form without asking.** In an app with cookies that is a 403, before the body is read. An app without logins that a network can reach takes it.
+- **A failure is still JSON,** so without a script the browser shows that. A page that wants more sends the form itself: `fetch(form.action, { method: "POST", body: new FormData(form) })`.
 
 ## Answers that are one value
 

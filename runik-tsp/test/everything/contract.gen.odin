@@ -137,6 +137,12 @@ Seen_Customer :: struct {
 	customer:      Customer_Name `from:"body"`,
 }
 
+// What a form can have comes in a model too.
+Renaming :: struct {
+	name:    string,
+	is_loud: bool `json:"isLoud" default:"false"`,
+}
+
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
@@ -685,6 +691,45 @@ Headers_Show_Request :: struct {
 }
 Headers_Show_Error :: union {Not_Found}
 
+// POST /forms/:id
+// Takes everything that a form can have, and sends the browser to a page.
+// The client gets a 303 with the header location.
+Forms_Keep :: #type proc(caps: ^Forms_Keep_Caps, input: Forms_Keep_Request) -> (Forms_Keep_Answer, Forms_Keep_Error)
+Forms_Keep_Caps :: struct {
+	now: runik.Time,
+}
+Forms_Keep_Request :: struct {
+	id:      Customer_Id,
+	next:    string `from:"query" default:"/"`,
+	caption: string `rule:"min=1 max=80"`,
+	count:   i32 `default:"1"`,
+	price:   Maybe(f64),
+	until:   Maybe(runik.Time),
+	state:   Maybe(Order_State),
+	is_new:  bool `json:"isNew" default:"false"`,
+	is_old:  Maybe(bool) `json:"isOld"`,
+	tags:    []string,
+	counts:  []i64 `rule:"max=3"`,
+	photo:   runik.File,
+	more:    []runik.File `rule:"max=4"`,
+	last:    Maybe(runik.File),
+}
+Forms_Keep_Answer :: struct {
+	// Where the browser goes on: a path of the app, as in `/notes/5`.
+	location: string `from:"header"`,
+}
+Forms_Keep_Error :: union {Not_Found}
+
+// PUT /forms
+Forms_Rename :: #type proc(caps: ^Forms_Rename_Caps, input: Forms_Rename_Request)
+Forms_Rename_Caps :: struct {
+	now: runik.Time,
+}
+Forms_Rename_Request :: struct {
+	name:    string,
+	is_loud: bool `json:"isLoud" default:"false"`,
+}
+
 // WS /talk/:customer/orders
 // Finds orders while a customer types. The address comes once, and the rest with each message.
 // Before it: inGoodStanding, which can answer Owes_Us.
@@ -825,6 +870,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /headers/back", Headers_Back, headers_back, status = 303)
 	runik.route(app, "GET /headers/away", Headers_Away, headers_away, status = 302)
 	runik.route(app, "GET /headers/:id/page", Headers_Show, headers_show, says = {{"cache-control", "private, max-age=60"}}, page = "pages/customer.html")
+	runik.route(app, "POST /forms/:id", Forms_Keep, forms_keep, form = true, status = 303)
+	runik.route(app, "PUT /forms", Forms_Rename, forms_rename, form = true)
 	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
 	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
 	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)

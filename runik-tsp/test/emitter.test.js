@@ -278,6 +278,38 @@ test("the document says which headers come and go, and what a status means", asy
   assert.equal(odin.match(/program: +string `json:"x-program" from:"header"`/g).length, 4);
 });
 
+test("the document says how the fields of a form come", async () => {
+  const { told, odin, openApi } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service namespace Sent;
+    model Note { title: string; isNew?: boolean = false; }
+    interface Notes {
+      @form @route("/plain") @post plain(@body note: Note): void;
+      @form @route("/lists") @post lists(tags: string[]): void;
+      @form @route("/files") @post files(title: string, tags: string[], photo: File, more: File[]): void;
+      @route("/json") @post json(title: string): void; }`);
+  assert.deepEqual(told, []);
+  assert.match(odin, /"POST \/files", Notes_Files, notes_files, form = true\)/);
+  assert.match(odin, /"POST \/json", Notes_Json, notes_json\)/);
+  const { paths, components } = JSON.parse(openApi);
+  const bodies = (path) => paths[path].post.requestBody.content;
+  const [JSON_, FORM, PARTS] = ["application/json", "application/x-www-form-urlencoded", "multipart/form-data"];
+  assert.deepEqual(Object.keys(bodies("/json")), [JSON_]);
+  assert.deepEqual(Object.keys(bodies("/plain")), [JSON_, FORM, PARTS]);
+  assert.deepEqual(bodies("/plain")[FORM], { schema: { $ref: "#/components/schemas/Note" } });
+  assert.ok(components.schemas.Note);
+  // A list with nothing in it does not come at all.
+  assert.deepEqual([JSON_, FORM, PARTS].map((type) => bodies("/lists")[type].schema.required), [["tags"], undefined, undefined]);
+  // A file needs its own encoding, and is base64 only in JSON.
+  assert.deepEqual(Object.keys(bodies("/files")), [JSON_, PARTS]);
+  const { [JSON_]: json, [PARTS]: parts } = bodies("/files");
+  assert.deepEqual(parts.schema.required, ["title", "photo"]);
+  assert.deepEqual(parts.schema.properties.photo, { contentMediaType: "application/octet-stream" });
+  assert.deepEqual(parts.schema.properties.more, { type: "array", items: { contentMediaType: "application/octet-stream" } });
+  assert.deepEqual(json.schema.properties.photo.properties.contents, { type: "string", contentEncoding: "base64" });
+  assert.deepEqual(json.schema.properties.more.items, json.schema.properties.photo);
+});
+
 test("who is calling is in the token, and in no header", async () => {
   const { told } = await generateText(`
     import "@typespec/http"; import "runik-tsp"; using Http; using Runik;

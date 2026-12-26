@@ -168,6 +168,13 @@ extern dec page(target: Operation, file: valueof string);
 extern dec waits(target: Operation);
 
 /**
+ * The operation also takes what a `<form>` of HTML sends, as `application/x-www-form-urlencoded` or as
+ * `multipart/form-data`, and JSON as before. Each field is one value, a `File`, or a list of these. To the handler it is
+ * the same, however it came.
+ */
+extern dec form(target: Operation);
+
+/**
  * An answer for whoever wants to go on listening: `live(@path team: int64): Live<Note[], NoteMade>`. The request can ask
  * for a WebSocket. Then `First` is the first message, and every `Then` that an operation tells comes behind it. A request
  * that does not ask for one is an ordinary GET, and gets `First`.
