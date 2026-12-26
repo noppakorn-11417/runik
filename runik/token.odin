@@ -570,6 +570,6 @@ give_token :: proc(t: ^Turn, caller: rawptr) {
 			t.out.cookie = seal_token(app, claims)
 		}
 	} else if app.keys != nil {
-		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), "text/plain; charset=utf-8", true
+		t.out.page, t.out.content, t.out.is_secret = seal_token(app, claims), PLAIN_TEXT, true
 	}
 }

@@ -105,7 +105,7 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		if r.form && form_in(sent) != .None {
 			read_form(reader, r, fields, input, given, sent, text) or_return
 		} else if r.whole >= 0 {
-			read_whole_body(reader, r, fields, input, given, text) or_return
+			read_whole_body(reader, r, fields, input, given, sent, text) or_return
 		} else if strings.trim_space(text) != "" && !read_object(reader, r, fields, input, given, text) {
 			if form_in(sent) != .None {
 				reader.problem = "this route takes JSON, and no form"
@@ -301,15 +301,26 @@ read_query :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 }
 
 // read_whole_body reads the one field that is the whole body: a text, a number, a bool or a time as it would
-// stand in a URL, and anything else as JSON.
+// stand in a URL, bytes and a file as they are, and anything else as JSON.
 @(private = "file")
-read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, body: string) -> bool {
+read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Sent, body: string) -> bool {
 	i := r.whole
 	type, out := fields.types[i], rawptr(uintptr(input) + fields.offsets[i])
 	given[i] = true
 	kind := body_kind(type)
 	if kind == .Bytes {
 		(^Bytes)(out)^ = Bytes(transmute([]byte)body)
+		return true
+	}
+	if kind == .File {
+		file := (^File)(out)
+		file.contents = Bytes(transmute([]byte)body)
+		if type, _ := header_of(sent, "content-type"); type != "" {
+			if !utf8.valid_string(type) {
+				return wrong(reader, "the Content-Type is not UTF-8")
+			}
+			file.content_type = type
+		}
 		return true
 	}
 	append(&reader.path, r.fields[i].name)
@@ -339,6 +350,7 @@ Body :: enum {
 	Json,
 	Text, // text/plain, as in a URL: 55, true, 2026-12-23T09:00:02.000Z
 	Bytes, // application/octet-stream, as they are
+	File, // as they are too, with the type that it says
 }
 
 @(private)
@@ -348,6 +360,8 @@ body_kind :: proc(type: ^runtime.Type_Info) -> Body {
 		return .Text
 	case Bytes:
 		return .Bytes
+	case File:
+		return .File
 	}
 	#partial switch _ in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_String, ^runtime.Type_Info_Integer, ^runtime.Type_Info_Float, ^runtime.Type_Info_Boolean:

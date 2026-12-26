@@ -468,7 +468,7 @@ set_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	if t.route.page != nil {
 		add_headers(t.app, ctx)
 	}
-	if len(t.route.says) > 0 || len(t.out.headers) > 0 || t.route.content != "" {
+	if len(t.route.says) > 0 || len(t.out.headers) > 0 || t.route.content != "" || t.out.is_file {
 		set_answer_headers(ctx, t)
 	}
 }
@@ -513,6 +513,11 @@ respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	if out.is_secret {
 		http.set_header(ctx, .Cache_Control, "no-store")
 		http.respond_bytes(ctx, transmute([]byte)body)
+		return
+	}
+	if out.is_file {
+		// It goes out as it is, so that a part of it is a part of the same bytes.
+		http.respond_file_content(ctx, "", transmute([]byte)body)
 		return
 	}
 	http.respond_bytes(ctx, compress(ctx, transmute([]byte)body))

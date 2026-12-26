@@ -843,10 +843,23 @@ interface Forms {
   @form @get @route("/d") asked(@query text: string): void; //! a GET has no body, and what a form sends with it comes in the query: leave out @form
   @form @delete @route("/e") dropped(@query text: string): void; //! a DELETE has no body, and what a form sends with it comes in the query: leave out @form
   @form @messages @route("/f") said(text: string): void; //! a message is no form, because a script sends it: leave out @form
-  @post @route("/g") json(photo: File): void; //! a File comes in a form: put @form on the operation, or take bytes
-  @post @route("/h") inside(@body with: WithFile): void; //! a File comes in a form: put @form on the operation, or take bytes
-  @get @route("/i") out(): File; //! the framework cannot answer with a File yet
-  @get @route("/j") deep(): WithFile; //! the framework cannot answer with a File yet
+  @post @route("/g") json(photo: File): void; //! a File comes in a form or is the whole body: put @form on the operation, or write @body photo: File
+  @post @route("/h") inside(@body with: WithFile): void; //! a File comes in a form or is the whole body: put @form on the operation, or take bytes
+  @get @route("/j") deep(): WithFile; //! a File is a whole answer: for a part of one take bytes
+  @get @route("/k") typed(): { @header contentType: "image/png"; @body photo: File }; //! a File says itself of what type it is, and what it is called | HTTP File body is serialized as a structured model in 'image/png' instead of being treated as the contents of a file because an explicit Content-Type header is defined. Override the `contentType` property of the file model to declare the internal media type of the file's contents, or suppress this warning if you intend to serialize the File as a model.
+  @get @route("/l") named(): { @header contentDisposition: "attachment"; @body photo: File }; //! a File says itself of what type it is, and what it is called
+  @get @route("/m") live(): Live<File, Heard7>; //! the first message is a text, so it cannot be a File
+  @messages @route("/n") message(@body photo: File): bytes; //! a message says no type, so it is no File: take bytes
+  @messages @route("/o") answer(text: string): File; //! the answer to a message says no type, so it is no File: answer with bytes
+  @get @page("pages/a.html") @route("/p") page(): File; //! what goes into a page is a model, so that its values have names
+  @get @route("/q") part(): { @header etag: string; photo: File }; //! a File is a whole answer: for a part of one take bytes
+  @get @route("/r") wholePart(): { @header etag: string; @body with: WithFile }; //! a File is a whole answer: for a part of one take bytes
+  @put @route("/s") maybe(@body photo?: File): void; //! a body is always there
+}
+model Heard7 { text: string; }
+@table("albums") model Album {
+  id: Id;
+  photo: File; //! a table keeps no File: give it a field with bytes for the contents, and one each for the type and the name
 }
 model Outer {
   inner: Inner; //! a form has no models inside: each field is one value, a File, or a list of these

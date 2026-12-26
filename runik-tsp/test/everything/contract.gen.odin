@@ -733,6 +733,40 @@ Forms_Rename_Request :: struct {
 	is_loud: bool `json:"isLoud" default:"false"`,
 }
 
+// PUT /files/:id
+// Takes any file, as it is.
+Files_Keep :: #type proc(caps: ^Files_Keep_Caps, input: Files_Keep_Request)
+Files_Keep_Caps :: struct {
+	now: runik.Time,
+}
+Files_Keep_Request :: struct {
+	id:       Customer_Id,
+	if_match: Maybe(string) `json:"if-match" from:"header"`,
+	photo:    runik.File `from:"body"`,
+}
+
+// GET /files/:id
+// Gives it back under its name.
+// The client gets the header etag.
+Files_Show :: #type proc(caps: ^Files_Show_Caps, input: Files_Show_Request) -> (Files_Show_Answer, Files_Show_Error)
+Files_Show_Caps :: struct {
+	now: runik.Time,
+}
+Files_Show_Request :: struct {
+	id: Customer_Id,
+}
+Files_Show_Answer :: struct {
+	etag:  string `from:"header"`,
+	photo: runik.File `from:"body"`,
+}
+Files_Show_Error :: union {Not_Found}
+
+// GET /files/bare
+Files_Bare :: #type proc(caps: ^Files_Bare_Caps) -> runik.File
+Files_Bare_Caps :: struct {
+	now: runik.Time,
+}
+
 // WS /talk/:customer/orders
 // Finds orders while a customer types. The address comes once, and the rest with each message.
 // Before it: inGoodStanding, which can answer Owes_Us.
@@ -875,6 +909,9 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /headers/:id/page", Headers_Show, headers_show, says = {{"cache-control", "private, max-age=60"}}, page = "pages/customer.html")
 	runik.route(app, "POST /forms/:id", Forms_Keep, forms_keep, form = true, status = 303)
 	runik.route(app, "PUT /forms", Forms_Rename, forms_rename, form = true)
+	runik.route(app, "PUT /files/:id", Files_Keep, files_keep)
+	runik.route(app, "GET /files/:id", Files_Show, files_show, says = {{"cache-control", "private"}})
+	runik.route(app, "GET /files/bare", Files_Bare, files_bare)
 	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
 	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
 	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)

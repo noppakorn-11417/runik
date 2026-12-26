@@ -447,6 +447,23 @@ interface Forms {
   rename(@body form: Renaming): void;
 }
 
+@route("/files")
+interface Files {
+  /** Takes any file, as it is. */
+  @put
+  @route("/{id}")
+  keep(@path id: Customer.id, @header ifMatch?: string, @body photo: File): void;
+
+  /** Gives it back under its name. */
+  @get
+  @route("/{id}")
+  show(@path id: Customer.id): { @header etag: string; @header cacheControl: "private"; @body photo: File } | NotFound;
+
+  @get
+  @route("/bare")
+  bare(): File;
+}
+
 @route("/talk")
 interface Talk {
   /** Finds orders while a customer types. The address comes once, and the rest with each message. */

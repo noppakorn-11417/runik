@@ -63,6 +63,7 @@ Outcome :: struct {
 	page:     string, // what goes to the client instead, when `content` says what it is: HTML, a text, or JSON without what goes into headers. Then only a store to try things in has the JSON of all, and somebody who goes on listening
 	content:  string, // the Content-Type of `page`, empty when the client gets `response`
 	is_empty: bool, // the client gets no body, whatever `response` says
+	is_file:  bool, // `page` has the bytes of a file, and a client can ask for a part of them
 	headers:  [][2]string, // that the handler has returned
 	cookie:   Maybe(string), // for the browser of the client: a new token, or "" when its cookie goes away
 	is_secret: bool, // a token goes out with it: nobody may keep it, and its length would tell something if it were compressed
@@ -1290,10 +1291,12 @@ answer :: proc(t: ^Turn, data: rawptr) {
 			fail(t, "the response holds " + UNWRITABLE)
 			return
 		}
-		t.out.content = r.content if r.content != "" else "text/plain; charset=utf-8"
+		t.out.content = r.content if r.content != "" else PLAIN_TEXT
 	} else if kind == .Bytes {
 		t.out.page = string((^Bytes)(body.data)^)
 		t.out.content = r.content if r.content != "" else "application/octet-stream"
+	} else if kind == .File {
+		answer_file(t, (^File)(body.data))
 	} else if has_headers {
 		b := strings.builder_make(0, 512)
 		if !(write_rest(&b, data, r.shape.body) if r.shape.is_rest else write_json(&b, body.data, r.shape.body)) {

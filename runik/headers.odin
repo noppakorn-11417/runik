@@ -202,7 +202,7 @@ wrong_header :: proc(r: ^Route, header: Header_Field, text: string) -> (problem:
 	return ""
 }
 
-@(private = "file")
+@(private)
 fits_in_header :: proc(text: string) -> bool {
 	for c in transmute([]byte)text {
 		if c < ' ' || c > '~' {
@@ -256,9 +256,9 @@ set_answer_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 			http.set_header(ctx, header[0], header[1])
 		}
 	}
-	if r.content != "" {
+	if r.content != "" || t.out.is_file {
 		http.set_header(ctx, "X-Content-Type-Options", "nosniff")
-		if runs_scripts(r.content) {
+		if runs_scripts(t.out.content) {
 			// Opened by itself it would run in the name of the app. This one is on top of what the contract may say.
 			http.headers_add(&ctx.res.headers, "Content-Security-Policy", "sandbox")
 		}
@@ -274,12 +274,6 @@ set_answer_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	if !t.out.is_secret && http.is_not_modified(ctx) {
 		t.out = {status = 304}
 	}
-}
-
-// runs_scripts is for the types that a browser shows as a page, and runs what is in it.
-@(private = "file")
-runs_scripts :: proc(content: string) -> bool {
-	return strings.has_suffix(content, "+xml") || strings.has_suffix(content, "/xml") || strings.contains(content, "xml;")
 }
 
 // ---- of a contract
@@ -338,6 +332,8 @@ note_answer :: proc(r: ^Route) -> (problem: string) {
 		return fmt.aprintf("a %d needs the header location", r.status)
 	case r.shape.body != nil && (is_redirect || r.status == 204 || r.status == 205):
 		return fmt.aprintf("an answer with a %d has no body", r.status)
+	case body == .File && (r.content != "" || slice.contains(names[:], "content-disposition")):
+		return "a runik.File says itself of what type it is, and what it is called"
 	case r.content != "" && (r.file != "" || r.shape.body == nil || body == .Json || body == .Text && !is_text(r.shape.body)):
 		return fmt.aprintf("only a text or bytes can be %s", r.content)
 	case strings.has_prefix(r.content, "text/html") || strings.has_prefix(r.content, "application/xhtml+xml"):

@@ -67,6 +67,18 @@ forms_rename :: proc(caps: ^Forms_Rename_Caps, input: Forms_Rename_Request) {
 	log.info("LOUD" if input.is_loud else "quiet", input.name)
 }
 
+files_keep :: proc(caps: ^Files_Keep_Caps, input: Files_Keep_Request) {
+	log.infof("%s of %d bytes", input.photo.content_type.? or_else "something", len(input.photo.contents))
+}
+
+files_show :: proc(caps: ^Files_Show_Caps, input: Files_Show_Request) -> (answer: Files_Show_Answer, err: Files_Show_Error) {
+	return {etag = `"1"`, photo = {contents = runik.Bytes(transmute([]byte)string("<svg/>")), content_type = "image/svg+xml", filename = "ก.svg"}}, nil
+}
+
+files_bare :: proc(caps: ^Files_Bare_Caps) -> runik.File {
+	return {}
+}
+
 everything_known_program :: proc(caps: ^Everything_Known_Program_Caps, input: Everything_Known_Program_Request) -> Everything_Known_Program_Error {
 	return Owes_Us{"nobody knows it"} if input.key == "" else nil
 }

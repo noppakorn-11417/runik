@@ -282,12 +282,32 @@ count(@maxLength(2000) text?: string = "", files: File[], isLong?: boolean = fal
 | a line break in a text comes as `\r\n` | `\n`, so `@maxLength` counts what the browser has counted |
 | a field for a file where nobody picked one comes with an empty name and no bytes | it is not there |
 
-- **A `File`** is `runik.File` in Odin: `contents`, and a `content_type` and a `filename` that may be missing. Both are what the client says. The name can be anything, and nobody has looked whether the bytes are what the type says. In JSON its bytes are base64. A form needs `enctype="multipart/form-data"` for one, and without it gets a 400 that says so. A `File` cannot be in a table or in an answer yet.
+- **A `File`** is `runik.File` in Odin: `contents`, and a `content_type` and a `filename` that may be missing. Both are what the client says. The name can be anything, and nobody has looked whether the bytes are what the type says. In JSON its bytes are base64. A form needs `enctype="multipart/form-data"` for one, and without it gets a 400 that says so. It can also be [a whole body or a whole answer](#files).
 - **Everything else is as with JSON:** a field that nobody knows, one that comes twice or does not fit gets 400 with its name. So a button with a `name` needs a field in the contract. The path, the query and the headers are what they are, and none of them can come in the form.
 - **The reader of `multipart` takes what a browser sends** ([RFC 7578](https://www.rfc-editor.org/rfc/rfc7578)), and guesses nothing. A filter in front of an app has a reader of its own, and when the two see different parts, somebody gets something past it. So these get a 400: bytes before the first boundary, anything but one `\r\n` behind the last, a line that ends in a bare `\n`, `--boundary` in the middle of a line, a part without a name, a header or a parameter that is there twice, a header that goes on in the next line, a `Content-Length` of a part that is not right, a `Content-Transfer-Encoding` that changes the bytes, a name without quotes or with a backslash, and `filename*`: send the name as UTF-8 in `filename`. A part has at most 8 KB of headers, and a form at most 1,000 parts and 10 MB. `%22`, `%0D` and `%0A` in a name are a quote and the halves of a line break, as browsers write them.
 - **What was tried:** the bodies of Chromium, curl, Node and httpx are in `runik/forms/`, byte for byte. Of 200,000 forms that a script made and spoiled, none that Runik takes means something else to Go, Node or Python, but for a few differences that `tools/fuzz/form/compare/compare.py` names.
 - **A page of another site can send a form without asking.** In an app with cookies that is a 403, before the body is read. An app without logins that a network can reach takes it.
 - **A failure is still JSON,** so without a script the browser shows that. A page that wants more sends the form itself: `fetch(form.action, { method: "POST", body: new FormData(form) })`.
+
+## Files
+
+`File` of TypeSpec is `runik.File` in Odin: its `contents`, and a `content_type` and a `filename` that may be missing. It has three places: [a field of a form](#forms), a whole body, and a whole answer.
+
+```typespec
+@put @route("/{id}/photo")
+keepPhoto(@path id: Note.id, @body photo: File): void | NoSuchNote;
+
+@get @route("/{id}/photo")
+photo(@path id: Note.id): { @header etag: string; @body photo: File } | NoSuchNote;
+```
+
+- **It comes in** as the bytes of the body, whatever they are, with the `Content-Type` as its `content_type`. That is what a script sends with `fetch(address, { method: "PUT", body: file })`. A request has no place for a name, so that is missing. An empty body is a file with nothing in it.
+- **It goes out** as it is, never compressed. With a `filename` a browser saves it, and without one it shows it. A name with letters outside of ASCII goes out as RFC 8187 says. A `/`, a `\`, a control character, and one that turns the letters behind it around, are a `_`, and a name is cut after 255 bytes.
+- **A client can ask for a part of it** with `Range` and `If-Range`, as with a file of `web/`. The handler runs for each part.
+- **It may be from somebody else, so nothing in it runs in the name of the app.** It always has `X-Content-Type-Options: nosniff`. HTML, XML and SVG have `Content-Security-Policy: sandbox`, which stops their scripts and gives them no login. JavaScript goes out as `text/plain`, so that no page can load it. A type that is none goes out as `application/octet-stream`. Otherwise whoever may upload a photo could upload a page that acts as the login of whoever opens it.
+- **It is kept in a table** with a field for each part: `contents: bytes`, `kind?: string`, `name?: string`, as `apps/teams` does. A row comes with all of its bytes, so they belong in a table of their own, and not in the one that is shown as a list. What a turn reads, holds and writes has a limit of 16 MB, and a file one of 10 MB. So a handler that puts a large file in the place of another one must not read the old one: a query can delete it.
+- **In a story** it is an object, as in JSON: `{"filename":"a.png","contentType":"image/png","contents":"iVBO..."}`.
+- It is not a part of another answer, no page, no message, and no row. There `bytes` do.
 
 ## Answers that are one value
 
@@ -326,7 +346,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 
 `serve --compress` sends answers and files of `web/` as brotli or gzip to a client that takes that. It is off unless it is asked for, and then nothing is compressed and no request costs more.
 
-- **What.** An answer of an operation that is JSON, HTML or text (`text/csv` too), and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
+- **What.** An answer of an operation that is JSON, HTML or text (`text/csv` too), and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a `File`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
 - **Who takes what.** `Accept-Encoding` is read as RFC 9110 says: weights, `q=0` for "not this one", `*` for every coding that it does not name, `identity`, any case, spaces, and several lines of it. The coding with the highest weight wins, and brotli when gzip weighs the same, because it is smaller. The answer goes out as it is when the client weighs `identity` more, or takes neither: it never gets 406. Without `Accept-Encoding` nothing is compressed.
 - **Headers.** An answer that could have been compressed has `Vary: Accept-Encoding`, also when this one was not, so that a cache keeps one for each kind of client. `Content-Length` is that of what goes out, also for `HEAD`.
 - **ETag.** A compressed file of `web/` has an ETag of its own: the ETag of the file with `-br` or `-gzip` at its end. It stays strong, because these bytes stay the same while the program runs. So a cache never takes one for the other, a browser that has the file as brotli hears 304, and `Range` and `If-Range` count the bytes of what goes out. The `ETag` that a handler gives becomes a weak one (`W/"5"`) with an answer that is compressed, because it stands for other bytes then. `If-None-Match` takes both.

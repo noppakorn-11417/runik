@@ -174,8 +174,10 @@ add_route :: proc(app: ^App, route: Route) {
 		complain(app, r.loc, "%s: the answer to a message is no page and no token, and nothing comes behind it", r.pattern)
 	case r.hears != nil && (r.method != "GET" || r.file != "" || r.gives != .None || r.data == nil):
 		complain(app, r.loc, "%s: somebody goes on listening after a GET, and its answer is no page and no token", r.pattern)
-	case r.hears != nil && body_kind(type_info_of(r.data)) == .Bytes:
+	case r.hears != nil && (body_kind(type_info_of(r.data)) == .Bytes || r.data == File):
 		complain(app, r.loc, "%s: the first message is a text, so its answer cannot be bytes", r.pattern)
+	case r.messages && (r.data == File || takes_file(&r)):
+		complain(app, r.loc, "%s: a message says no type, so it is no runik.File: take runik.Bytes", r.pattern)
 	case r.messages && r.data != nil && has_error(r.data):
 		complain(app, r.loc, "%s: a client knows by the field `error` that a message has failed, and here the answer has one too", r.pattern)
 	case r.gives == .No_Cookie && (r.data != nil || app.token.type == nil):
@@ -302,6 +304,20 @@ add_route :: proc(app: ^App, route: Route) {
 			complain(app, r.loc, "%s matches the same requests as %s", r.pattern, earlier.pattern)
 		}
 	}
+}
+
+@(private = "file")
+takes_file :: proc(r: ^Route) -> bool {
+	fields, is_struct := runtime.type_info_base(request_type(r)).variant.(^runtime.Type_Info_Struct)
+	if !is_struct {
+		return false
+	}
+	for type in fields.types[:fields.field_count] {
+		if plain_type(type).id == File {
+			return true
+		}
+	}
+	return false
 }
 
 // has_error tells whether an answer has a field that is called `error`, as a failure has.

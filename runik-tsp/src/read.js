@@ -454,7 +454,8 @@ export function readContract(program, lib) {
     }
     for (const property of type.properties.values()) {
       if (holds(property.type, isUnknown)) refuse(property, "a table cannot hold unknown yet: give the field a type");
-      if (!isBytes(property.type) && holds(property.type, isBytes)) refuse(property, "a table keeps bytes in a field of their own: a list or a model inside of it is JSON");
+      if (holds(property.type, isFile)) refuse(property, "a table keeps no File: give it a field with bytes for the contents, and one each for the type and the name");
+      else if (!isBytes(property.type) && holds(property.type, isBytes)) refuse(property, "a table keeps bytes in a field of their own: a list or a model inside of it is JSON");
     }
     tables.set(type, table);
   }
@@ -591,6 +592,7 @@ export function readContract(program, lib) {
         }
       } else if (property === whole) {
         if (property.optional) refuse(target, "a body is always there");
+        if (!isFile(property.type) && holds(property.type, isFile)) refuse(target, "a File is a whole answer: for a part of one take bytes");
         keepHash(property.type, target);
         if (!isVoidType(property.type)) {
           found.body = odinType(property.type, property);
@@ -599,6 +601,7 @@ export function readContract(program, lib) {
       } else if (whole !== undefined) contradict(target, `${property.name} is not in the body, which is ${whole.name}, and no header either`);
       else {
         keepHash(property.type, target);
+        if (holds(property.type, isFile)) refuse(target, "a File is a whole answer: for a part of one take bytes");
         fields.push(readField(property, { kind: "ModelProperty" }));
       }
     }
@@ -1001,7 +1004,8 @@ export function readContract(program, lib) {
     const names = [...says.map(([name]) => name), ...(answer?.fields ?? []).filter(({ from }) => from === "header").map(({ wire }) => wire)];
     if (REDIRECTS.includes(status) && !names.includes("location")) contradict(op, `a ${status} sends the client somewhere else, so it needs a @header location`);
     if (hasBody && (REDIRECTS.includes(status) || status === 204 || status === 205)) contradict(op, `an answer with a ${status} has no body`);
-    if (page !== undefined && content !== undefined) contradict(op, "a page is always text/html");
+    if (body === "runik.File" && (content !== undefined || names.includes("content-disposition"))) contradict(op, "a File says itself of what type it is, and what it is called");
+    else if (page !== undefined && content !== undefined) contradict(op, "a page is always text/html");
     else if (content !== undefined && !(content === "application/json" ? body !== "string" && body !== SCALARS.bytes : ["string", SCALARS.bytes].includes(body))) {
       contradict(op, `the framework writes this body as JSON: only a string or bytes can be ${content.split(";")[0]}`);
     }
@@ -1042,6 +1046,7 @@ export function readContract(program, lib) {
     if (pages.has(op)) contradict(op, "a message has an answer, and no page");
     if (waits.has(op)) contradict(op, "an operation with @messages cannot have @waits");
     if (gives !== undefined) contradict(op, "a message has an answer, and that cannot be a token: somebody logs in with a request");
+    if (data === "runik.File") contradict(op, "the answer to a message says no type, so it is no File: answer with bytes");
     const answer = contract.models.find((model) => model.name === data);
     if (answer?.fields.some(({ wire }) => wire === "error")) contradict(op, `by the field error a client knows that a message has failed, and ${data} has one too`);
   }
@@ -1052,7 +1057,7 @@ export function readContract(program, lib) {
     else if (verb !== "get") contradict(op, `somebody goes on listening after a GET, and this is a ${verb.toUpperCase()}`);
     if (pages.has(op)) contradict(op, "somebody goes on listening to JSON, and not to a page");
     if (waits.has(op)) contradict(op, "an operation that somebody goes on listening to cannot have @waits");
-    if (data === SCALARS.bytes) contradict(op, "the first message is a text, so it cannot be bytes");
+    if (data === SCALARS.bytes || data === "runik.File") contradict(op, `the first message is a text, so it cannot be ${data === "runik.File" ? "a File" : "bytes"}`);
     if (then === null) return; // it was refused already
     const { name, fields } = contract.models.find((model) => model.name === models.get(then));
     if (heard.has(then)) contradict(op, `${name} is heard at another address already: give this one a model of its own`);
@@ -1133,7 +1138,8 @@ export function readContract(program, lib) {
 
     for (const property of http.operation.parameters.properties.values()) {
       keepHash(property.type, property);
-      if (!forms.has(http.operation) && holds(property.type, isFile)) refuse(property, "a File comes in a form: put @form on the operation, or take bytes");
+      if (messages.has(http.operation) && holds(property.type, isFile)) contradict(property, "a message says no type, so it is no File: take bytes");
+      else if (!forms.has(http.operation) && !isFile(property.type) && holds(property.type, isFile)) refuse(property, "a File comes in a form or is the whole body: put @form on the operation, or take bytes");
       const part = http.parameters.properties.find((candidate) => candidate.property === property);
       switch (part?.kind) {
         case "path":
@@ -1169,6 +1175,7 @@ export function readContract(program, lib) {
           }
           break;
         case "bodyProperty":
+          if (isFile(property.type) && !forms.has(http.operation) && !messages.has(http.operation)) refuse(property, `a File comes in a form or is the whole body: put @form on the operation, or write @body ${property.name}: File`);
           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: put @query before ${property.name}`);
           add(property, property.name);
           break;
@@ -1219,7 +1226,7 @@ export function readContract(program, lib) {
     }
     const [succeeds] = answers;
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
-    if (holds(succeeds, isFile)) refuse(op, "the framework cannot answer with a File yet");
+    if (!isFile(succeeds) && !isMoreThanBody(succeeds) && holds(succeeds, isFile)) refuse(op, "a File is a whole answer: for a part of one take bytes");
     if (isMoreThanBody(succeeds)) {
       if (hearsThen !== undefined) contradict(op, "what somebody goes on listening to has no status and no headers of its own");
       const { fields, body, ...rest } = readParts(succeeds);
