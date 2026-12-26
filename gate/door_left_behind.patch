@@ -1,0 +1,17 @@
+An interface extends one whose operations only a member may call, and does not say so again. The emitter takes it, and
+everybody may.
+
+expect: test FAILED
+first: emitter
+shows: an operation that is taken over has the same door
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -745,7 +745,6 @@
+ 
+     const caps = readCaps(op, verb);
+     const around = readSteps(op);
+-    checkTakenOver(op, around);
+     const { after } = around;
+     const answers = readAnswers(op, caps, [...around.before, ...after].filter((step) => step !== lookUp).flatMap((step) => [...step.errors, ...step.taken]));
+     const input = readInput(http);

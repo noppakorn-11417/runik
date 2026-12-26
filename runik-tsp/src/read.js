@@ -428,6 +428,7 @@ export function readContract(program, lib) {
 
   // Steps first, because an operation has to fit the ones that run around it.
   const steps = new Map();
+  const takenOver = new Map(); // what was said about an interface or an operation, so that it is said once
   for (const http of operations.filter(({ operation }) => stepOps.has(operation))) steps.set(http.operation, readStep(http));
   contract.steps = [...steps.values()];
   const lookUp = readLookUp();
@@ -633,12 +634,66 @@ export function readContract(program, lib) {
     return [lookUp, ...before.filter((step) => step !== lookUp)];
   }
 
+  // Where a word can stand that is about an operation, from the inside to the outside.
+  function placesAround(op, namespace = (op.interface ?? op).namespace) {
+    const places = [op];
+    if (op.interface) places.push(op.interface);
+    for (let space = namespace; space !== undefined; space = space.namespace) places.push(space);
+    return places;
+  }
+
+  // The operations that this one was taken over from, with `interface ... extends` or with `op ... is`.
+  function sourcesOf(op, found = new Set()) {
+    const isExtended = op.interface !== undefined && op.node?.parent !== op.interface.node; // written in another one
+    const extended = isExtended ? op.interface.sourceInterfaces.map((from) => from.operations.get(op.name)) : [];
+    for (const source of [...extended, op.sourceOperation]) {
+      if (source === undefined || found.has(source)) continue;
+      found.add(source);
+      sourcesOf(source, found);
+    }
+    return found;
+  }
+
+  // TypeSpec takes over an operation with the words that stand on it, and not with those around it. Only for @useAuth it
+  // looks at the namespace that the operation comes from, and not at the one where it stands now. So a door could be
+  // open, and nobody would know.
+  function checkTakenOver(op, { before, after }) {
+    const sources = [...sourcesOf(op)];
+    if (sources.length === 0) return;
+    const here = placesAround(op);
+    const by = op.interface?.sourceInterfaces.length > 0 ? op.interface : op;
+    const said = takenOver.get(by) ?? new Set();
+    takenOver.set(by, said);
+    const contradictOnce = (message) => {
+      if (!said.has(message)) contradict(by, message);
+      said.add(message);
+    };
+    const saysWho = (place) => getAuthentication(program, place) !== undefined;
+    const who = here.find(saysWho);
+    const isSaidHere = who !== undefined && who.kind !== "Namespace";
+    let isLost = !isSaidHere && who !== placesAround(op, op.namespace).find(saysWho);
+    for (const source of sources) {
+      const there = placesAround(source);
+      for (const place of there) {
+        for (const [word, stands, runs] of [["@before", runBefore, before], ["@after", runAfter, after]]) {
+          for (const { step } of stands.get(place) ?? []) {
+            if (!runs.includes(steps.get(step))) contradictOnce(`what ${by.name} takes over from ${place.name} comes without the ${word}(${step.name}) that stands there: say it here too`);
+          }
+        }
+      }
+      const another = there.find(saysWho);
+      if (another !== undefined && !isSaidHere && another !== who) {
+        contradictOnce(`what ${by.name} takes over from ${another.name} has a @useAuth of its own there: say here who may call`);
+        isLost = false;
+      }
+    }
+    if (isLost) contradictOnce(`what ${by.name} takes over from ${(sources[0].interface ?? sources[0]).name} comes without the @useAuth of ${who.name}: say here who may call`);
+  }
+
   // The steps that run around an operation: those before it from the outside to the inside, and those after it the
   // other way.
   function readSteps(op) {
-    const places = [op];
-    if (op.interface) places.push(op.interface);
-    for (let space = (op.interface ?? op).namespace; space !== undefined; space = space.namespace) places.push(space);
+    const places = placesAround(op);
     const seen = new Set();
     const read = (said, targets) => targets.flatMap((target) => said.get(target) ?? []).filter(({ step, at }) => {
       if (!steps.has(step)) contradict(at, `${step.name} is no step: put @step on it`);
@@ -690,6 +745,7 @@ export function readContract(program, lib) {
 
     const caps = readCaps(op, verb);
     const around = readSteps(op);
+    checkTakenOver(op, around);
     const { after } = around;
     const answers = readAnswers(op, caps, [...around.before, ...after].filter((step) => step !== lookUp).flatMap((step) => [...step.errors, ...step.taken]));
     const input = readInput(http);
