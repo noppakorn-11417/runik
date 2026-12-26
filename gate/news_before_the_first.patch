@@ -1,0 +1,17 @@
+Somebody who has no first message yet is told what is new before it.
+
+expect: test FAILED
+first: runik
+shows: :who_listens_is_looked_at_again()] expected hears_nothing(breaks) to be true
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -338,7 +338,7 @@
+ 			}
+ 		}
+ 		for seat := post.table.first; seat != nil; seat = seat.next {
+-			if !is_end && !seat.waits && size <= seat.most && can_send_now(seat.c) {
++			if !is_end && seat.c != nil && size <= seat.most && can_send_now(seat.c) {
+ 				send_now(seat.c, pieces[:n])
+ 				seat.c.sent += u32(n)
+ 				if waiting(seat.c) > 0 {

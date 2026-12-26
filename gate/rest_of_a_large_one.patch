@@ -6,10 +6,10 @@ shows: :a_wrong_frame_takes_no_answer_away()]
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin
-@@ -381,7 +381,7 @@
+@@ -388,7 +388,7 @@
+ 	for piece in pieces {
+ 		left += int(piece.iov_len)
  	}
- 	has_taken(c, went)
- 	left := size + len(payload) - went
 -	if left == 0 {
 +	if left >= 0 {
  		return

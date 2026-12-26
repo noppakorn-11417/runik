@@ -1,0 +1,17 @@
+The end of a room goes out as a message, in place of a close frame.
+
+expect: test FAILED
+first: runik/live
+shows: :everybody_can_be_sent_away()] got Message with code 0
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -338,7 +338,7 @@
+ 			}
+ 		}
+ 		for seat := post.table.first; seat != nil; seat = seat.next {
+-			if !is_end && !seat.waits && size <= seat.most && can_send_now(seat.c) {
++			if !seat.waits && size <= seat.most && can_send_now(seat.c) {
+ 				send_now(seat.c, pieces[:n])
+ 				seat.c.sent += u32(n)
+ 				if waiting(seat.c) > 0 {

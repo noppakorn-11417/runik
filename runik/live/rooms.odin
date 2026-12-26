@@ -5,6 +5,7 @@ import "core:mem"
 import "core:nbio"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 
 import "../ws"
@@ -44,7 +45,8 @@ Seat :: struct {
 @(private)
 Table :: struct {
 	inbox: ^Inbox,
-	first: ^Seat,
+	first: ^Seat, // who has been here longest. The kernel put their sockets into memory in this order as well
+	last:  ^Seat,
 	// The rest is under Hub.lock.
 	room:  ^Room, // nil when the last one has stood up. Then nobody finds it any more
 	posts: int, // news for it that was not passed on yet
@@ -76,6 +78,12 @@ Inbox :: struct {
 }
 
 MOST_IN_INBOX :: 16 * mem.Megabyte // so much may be told to a thread that has no time to pass it on
+
+@(private = "file")
+TOGETHER :: 16 // so many news for one room go out in one send
+
+@(private = "file")
+LOOKS_AHEAD :: 64 // and so far apart they may be. Whoever looked through all of them would take long when many rooms are told
 
 // Telling is a message for everybody in a room. With a code it is the end for all of them.
 Telling :: struct {
@@ -211,10 +219,13 @@ sit_down :: proc(hub: ^Hub, seat: ^Seat, name: string) {
 		append(&room.tables, seat.table)
 		append(&w.inbox.tables, seat.table)
 	}
-	if seat.next = seat.table.first; seat.next != nil {
-		seat.next.before = seat
+	table := seat.table
+	if seat.before = table.last; seat.before != nil {
+		seat.before.next = seat
+	} else {
+		table.first = seat
 	}
-	seat.table.first = seat
+	table.last = seat
 	sync.atomic_add(&hub.listeners, 1)
 }
 
@@ -230,6 +241,8 @@ stand_up :: proc(seat: ^Seat) {
 	}
 	if seat.next != nil {
 		seat.next.before = seat.before
+	} else {
+		table.last = seat.before
 	}
 	seat.table = nil
 	hub := table.inbox.hub
@@ -294,7 +307,8 @@ forget_kept :: proc(seat: ^Seat) {
 	seat.kept, seat.bytes = nil, 0
 }
 
-// pass_on gives everybody on this thread what they were told since the last time. Each of them gets all of it in one send.
+// pass_on gives everybody on this thread what they were told since the last time. All that is for one room goes out together,
+// and mostly from where it lies: ten thousand who listen need no copies of it.
 @(private)
 pass_on :: proc(inbox: ^Inbox) {
 	context.allocator = runtime.heap_allocator()
@@ -306,11 +320,39 @@ pass_on :: proc(inbox: ^Inbox) {
 		inbox.bytes = 0
 		is_over, inbox.is_over = inbox.is_over, false
 	}
-	for post in inbox.reading {
-		for seat := post.table.first; seat != nil; seat = seat.next {
-			hand(seat, post.news)
+	for post, i in inbox.reading {
+		if post.news == nil {
+			continue // it went with one before it
 		}
-		let_go_of(post.news)
+		news: [TOGETHER]^News = ---
+		pieces: [TOGETHER]posix.iovec = ---
+		n, size := 0, 0
+		is_end := false
+		for &other in inbox.reading[i:][:min(LOOKS_AHEAD, len(inbox.reading) - i)] {
+			if other.table == post.table && other.news != nil && n < TOGETHER {
+				news[n], other.news = other.news, nil
+				pieces[n] = {raw_data(news[n].frame), len(news[n].frame)}
+				size += len(news[n].frame)
+				is_end ||= news[n].code != 0
+				n += 1
+			}
+		}
+		for seat := post.table.first; seat != nil; seat = seat.next {
+			if !is_end && !seat.waits && size <= seat.most && can_send_now(seat.c) {
+				send_now(seat.c, pieces[:n])
+				seat.c.sent += u32(n)
+				if waiting(seat.c) > 0 {
+					flush(seat.c)
+				}
+				continue
+			}
+			for one in news[:n] {
+				hand(seat, one)
+			}
+		}
+		for one in news[:n] {
+			let_go_of(one)
+		}
 	}
 	if is_over {
 		for table in inbox.tables {
