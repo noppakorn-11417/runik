@@ -90,6 +90,37 @@ test("an app with logins says who may call, so that nobody forgets a door", asyn
   assert.deepEqual(stored.told, ["6: a token is no row of a table: give it a model of its own, with the id of the row in it"]);
 });
 
+test("an operation that is taken over has the same door, or somebody says who may go through", async () => {
+  const take = async (more) => {
+    const { told, odin } = await generateText(`
+      import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+      namespace Elsewhere {
+      interface Shelf<T> { @get list(@path team: int64): T[]; }
+      @step op check(team: int64): void;
+      @before(check) interface Checked { @get list(@path team: int64): int32[]; } }
+      @service @useAuth(Bearer<Session>) namespace Doors {
+      @token("30d") model Session { user: int64; }
+      @step op look(team: int64): void;
+      @before(look) interface Lists<T> { @get list(@path team: int64): T[]; }
+      @useAuth(NoAuth) namespace Outside { @route("/out") interface Shown { @get show(@path team: int64): void; } }
+      ${more} }`);
+    return { told, routes: odin?.match(/runik\.route\(.*/g).map((line) => line.replace(/, [A-Z]\w+, \w+/, "")).filter((line) => line.includes("/in/")) };
+  };
+  const closed = ['runik.route(app, "GET /in/:team", takes = {.Bearer}, before = {"look"})'];
+  const known = ['runik.route(app, "GET /in/:team", takes = {.Bearer})'];
+  assert.deepEqual(await take('@before(look) @route("/in") interface Taken extends Lists<int32> {}'), { told: [], routes: closed });
+  assert.deepEqual(await take('alias Ints = Lists<int32>; @before(look) @route("/in/{team}") op taken is Ints.list;'), { told: [], routes: closed });
+  assert.deepEqual(await take('@route("/in") interface Own extends Lists<int32> { @before(look) @get list(@path team: int64): int32[]; }'), { told: [], routes: closed }, "one that is written anew takes over nothing");
+  assert.deepEqual(await take('@route("/in") interface Taken extends Lists<int32> {}'), { told: ["12: what Taken takes over from Lists comes without the @before(look) that stands there: say it here too"], routes: undefined });
+  assert.deepEqual(await take('@route("/in") interface Taken extends Outside.Shown {}'), { told: ["12: what Taken takes over from Outside has a @useAuth of its own there: say here who may call"], routes: undefined }, "it would be open, although it stands where a login is needed");
+  assert.deepEqual(await take('@useAuth(Bearer<Session>) @route("/in") interface Taken extends Outside.Shown {}'), { told: [], routes: known });
+  assert.deepEqual(await take('@useAuth(NoAuth) @route("/in") interface Taken extends Outside.Shown {}'), { told: [], routes: ['runik.route(app, "GET /in/:team")'] });
+  assert.deepEqual(await take('@route("/in") interface Taken extends Elsewhere.Shelf<int32> {}'), { told: ["12: what Taken takes over from Shelf comes without the @useAuth of Doors: say here who may call"], routes: undefined }, "TypeSpec does not look where it stands now");
+  assert.deepEqual(await take('@useAuth(Bearer<Session>) @route("/in") interface Taken extends Elsewhere.Shelf<int32> {}'), { told: [], routes: known });
+  assert.deepEqual(await take('@useAuth(Bearer<Session>) @route("/in") interface Taken extends Elsewhere.Checked {}'), { told: ["12: what Taken takes over from Checked comes without the @before(check) that stands there: say it here too"], routes: undefined }, "also a step that is not one of this service");
+  assert.deepEqual(await take('alias Ints = Elsewhere.Shelf<int32>; @route("/in/{team}") op taken is Ints.list;'), { told: [], routes: known }, "with `is` it does");
+});
+
 test("a table keeps its place, also when who may call names it first", async () => {
   const { odin } = await generateText(`
     import "@typespec/http"; import "runik-tsp"; using Http; using Runik;

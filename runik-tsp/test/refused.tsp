@@ -489,6 +489,36 @@ interface Steps {
   last(): void; //! the step renews looks up who is calling, so it runs before everything else | @waits has to come before the first question to the database, and the step renews may ask it before the handler runs
 }
 
+// Who takes over an operation gets the words that stand on it, and not those around it.
+@before(look)
+@after(knows)
+@useAuth(Bearer<Pass>)
+interface Guarded {
+  @route("/guarded")
+  @post
+  first(id: Thing.id): void | NotFound;
+
+  @route("/guarded")
+  @put
+  second(id: Thing.id): void | NotFound;
+}
+@route("/x")
+interface Unguarded extends Guarded {} //! what Unguarded takes over from Guarded comes without the @before(look) that stands there: say it here too | what Unguarded takes over from Guarded comes without the @after(knows) that stands there: say it here too | what Unguarded takes over from Guarded has a @useAuth of its own there: say here who may call
+@route("/y")
+op unguarded is Guarded.first; //! what unguarded takes over from Guarded comes without the @before(look) that stands there: say it here too | what unguarded takes over from Guarded comes without the @after(knows) that stands there: say it here too | what unguarded takes over from Guarded has a @useAuth of its own there: say here who may call
+
+@before(look)
+@useAuth(NoAuth)
+namespace Public {
+  interface Doors {
+    @route("/doors")
+    @post
+    door(id: Thing.id): void | NotFound;
+  }
+}
+@route("/z")
+interface Private extends Public.Doors {} //! what Private takes over from Public comes without the @before(look) that stands there: say it here too | what Private takes over from Public has a @useAuth of its own there: say here who may call
+
 // Passwords, and how often somebody may try one.
 scalar Secret extends Password; //! a Password is always a Password
 
