@@ -1,0 +1,17 @@
+Somebody sends half a message, and may take as long as they want for the rest.
+
+expect: test FAILED
+first: runik/live
+shows: and not a close with 4408
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -29,7 +29,7 @@
+ 		return
+ 	}
+ 	left := nbio.NO_TIMEOUT
+-	if c.codec.buf != nil {
++	if c.codec.buf != nil && c.flags == {} {
+ 		if c.began == 0 {
+ 			c.began = now()
+ 		}

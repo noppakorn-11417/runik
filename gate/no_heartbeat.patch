@@ -1,0 +1,16 @@
+Nobody asks whether a client is still there. One whose network went away stays for ever.
+
+expect: test FAILED
+first: runik/live
+shows: More came to somebody who answers every ping
+
+--- a/runik/live/upgrade.odin
++++ b/runik/live/upgrade.odin
+@@ -109,7 +109,6 @@
+ 	c.flags -= {.Opening}
+ 	c.opened = now()
+ 	c.heard = c.opened
+-	start_heartbeat(c.address.hub.period)
+ 
+ 	// What came with the request is read before anything else.
+ 	if len(early) > 0 {

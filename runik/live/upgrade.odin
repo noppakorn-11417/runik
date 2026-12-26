@@ -68,7 +68,7 @@ wish_of :: proc(ctx: ^http.Ctx) -> (wish: Wish) {
 }
 
 // open gives a request the WebSocket that it wants. `data` is for the address, which hears from `on_end` when it is not
-// needed any more. False when there is no memory: then the request has no answer yet.
+// needed any more. False when there is no room for another one: then the request has no answer yet.
 open :: proc(ctx: ^http.Ctx, wish: Wish, address: ^Address, data: rawptr = nil) -> bool {
 	assert(wish.kind == .Open)
 	wish := wish
@@ -81,8 +81,7 @@ open :: proc(ctx: ^http.Ctx, wish: Wish, address: ^Address, data: rawptr = nil) 
 		return false
 	}
 	if _, err := http.context_add(ctx, c); err != nil {
-		give_place(c)
-		worker.open -= 1
+		give_up_place(c)
 		return false
 	}
 	ctx.res.status = .Switching_Protocols
@@ -110,6 +109,7 @@ take_over :: proc(ctx: ^http.Ctx, err: http.Send_Error) {
 	c.flags -= {.Opening}
 	c.opened = now()
 	c.heard = c.opened
+	start_heartbeat(c.address.hub.period)
 
 	// What came with the request is read before anything else.
 	if len(early) > 0 {

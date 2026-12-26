@@ -11,7 +11,7 @@ shows: are kept for one client that reads nothing
  // A longer message ends the connection with 1009. Autobahn sends up to 16 MB, so it needs a build with another limit.
  MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
 -MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
-+MOST_WAITING    :: mem.Gigabyte      // so much waits for a client that does not read, and then it is not read either
++MOST_WAITING    :: 32 * mem.Megabyte // so much waits for a client that does not read, and then it is not read either
  IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
  AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
  

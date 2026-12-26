@@ -26,7 +26,9 @@ Trial :: struct {
 	server:  http.Server,
 	line:    [1]http.Handler,
 	tls:     nbio_tls.Provider, // for HTTPS, or nothing
+	hub:     Hub,
 	address: Address,
+	memory:  int, // for the server
 	runs:    ^thread.Thread,
 	is_open: sync.Sema,
 	port:    int,
@@ -40,6 +42,11 @@ echo :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 }
 
 start :: proc(trial: ^Trial) {
+	usual := make_hub()
+	trial.hub.most = trial.hub.most if trial.hub.most != 0 else usual.most
+	trial.hub.period = trial.hub.period if trial.hub.period != 0 else usual.period
+	trial.hub.patience = trial.hub.patience if trial.hub.patience != 0 else usual.patience
+	trial.address.hub = &trial.hub
 	if trial.address.on_message == nil {
 		trial.address.on_message = echo
 	}
@@ -53,6 +60,7 @@ start :: proc(trial: ^Trial) {
 			thread_count         = 1,
 			handlers             = trial.line[:],
 			tls                  = trial.tls,
+			memory               = trial.memory,
 			thread_closing       = leave_all,
 			thread_deinitializer = forget_all,
 		}, runtime.heap_allocator())
@@ -73,6 +81,7 @@ stop :: proc(t: ^testing.T, trial: ^Trial, loc := #caller_location) {
 	thread.join(trial.runs)
 	thread.destroy(trial.runs)
 	testing.expect_value(t, sync.atomic_load(&trial.server._connections), 0, loc)
+	testing.expect_value(t, sync.atomic_load(&trial.hub.open), 0, loc)
 }
 
 answer :: proc(data: rawptr, ctx: ^http.Ctx) {
@@ -666,6 +675,273 @@ everybody_hears_that_the_app_ends :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(began) < 4 * time.Second, "it took %v", time.tick_since(began))
 	hang_up(deaf)
 	testing.expect_value(t, trial.ended, len(clients))
+}
+
+// Who answers a ping stays, however long nothing else happens. Who does not is gone after two rounds at the latest, also
+// when the server waits for them to take something, or to take their close frame. On macOS nobody takes nothing, see stuff.
+@(test)
+who_gives_no_sign_of_life_is_closed :: proc(t: ^testing.T) {
+	trial := Trial{hub = {period = 400 * time.Millisecond}}
+	start(&trial)
+	defer stop(t, &trial)
+	silent, stuck, leaves := connect(t, &trial), connect(t, &trial), connect(t, &trial)
+	stays: Client
+	defer {
+		hang_up(&stays)
+		hang_up(&silent)
+		hang_up(&stuck)
+		hang_up(&leaves)
+	}
+	// `stuck` sends until the server takes nothing more, and `leaves` a little less, so its close frame is read. Neither
+	// of them reads anything.
+	if ODIN_OS == .Linux {
+		stuff(&stuck, frame(BINARY, bytes_of(100_000)))
+	}
+	_ = net.set_option(leaves.socket, .Receive_Buffer_Size, 32 * mem.Kilobyte)
+	for _ in 0 ..< 9 {
+		say(&leaves, frame(BINARY, bytes_of(100_000)))
+	}
+	say(&leaves, goodbye())
+	free_all(context.temp_allocator)
+	stays = connect(t, &trial)
+	pings := 0
+	for began := time.tick_now(); time.tick_since(began) < 1600 * time.Millisecond; {
+		event := hear(&stays)
+		if !testing.expectf(t, event.kind == .Ping, "%v came to somebody who answers every ping", event.kind) {
+			break
+		}
+		pings += 1
+		say(&stays, frame(0x8A, event.payload))
+	}
+	testing.expectf(t, pings >= 3 && pings <= 5, "%d pings in four rounds", pings)
+	// The others are over by now, and this one is not.
+	testing.expect_value(t, sync.atomic_load(&trial.ended), 3)
+	say(&stays, frame(TEXT, transmute([]u8)string("still here")))
+	expect_message(t, &stays, transmute([]u8)string("still here"))
+}
+
+// Something waited for somebody at one visit of the heartbeat, and they have taken it by the next. They are asked then, before
+// anybody closes them: who only listens says nothing by themselves.
+@(test)
+who_has_caught_up_is_asked_first :: proc(t: ^testing.T) {
+	@(static) quiet: ^Connection
+	quiet = nil
+	trial := Trial{hub = {period = time.Hour}} // the only visits are those below
+	trial.address.on_open = proc(c: ^Connection) {
+		quiet = c if quiet == nil else quiet
+	}
+	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		waits := string(payload) == "something waits"
+		if waits {
+			quiet.writing = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})
+		}
+		quiet.heard = now() - i64(time.Hour)
+		visit(quiet)
+		if waits {
+			nbio.remove(quiet.writing)
+			quiet.writing = nil
+		}
+		echo(c, opcode, payload)
+	}
+	start(&trial)
+	defer stop(t, &trial)
+	listens, talks := connect(t, &trial), connect(t, &trial)
+	defer hang_up(&listens)
+	defer hang_up(&talks)
+	look :: proc(t: ^testing.T, talks: ^Client, how: string) {
+		say(talks, frame(TEXT, transmute([]u8)how))
+		expect_message(t, talks, transmute([]u8)how)
+	}
+	look(t, &talks, "something waits")
+	look(t, &talks, "nothing waits")
+	testing.expect_value(t, hear(&listens).kind, ws.Event_Kind.Ping)
+	testing.expect_value(t, sync.atomic_load(&trial.ended), 0)
+	look(t, &talks, "nothing came back")
+	all_over(t, &trial, 1)
+}
+
+// The pings of many go out one after the other over the round, and not all at once.
+@(test)
+the_heartbeat_takes_its_time :: proc(t: ^testing.T) {
+	trial := Trial{hub = {period = time.Second}}
+	start(&trial)
+	defer stop(t, &trial)
+	clients: [128]Client
+	for &c in clients {
+		c = connect(t, &trial)
+	}
+	first, last: time.Tick
+	for &c, i in clients {
+		event := hear(&c)
+		if !testing.expectf(t, event.kind == .Ping, "%v", event) {
+			break
+		}
+		if i == 0 {
+			first = time.tick_now()
+		}
+		last = time.tick_now()
+	}
+	testing.expectf(t, time.tick_diff(first, last) > 200 * time.Millisecond, "128 clients got their ping within %v", time.tick_diff(first, last))
+	for &c in clients {
+		hang_up(&c)
+	}
+	all_over(t, &trial, len(clients))
+}
+
+@(test)
+a_message_that_has_begun_has_to_end :: proc(t: ^testing.T) {
+	trial := Trial{hub = {patience = 150 * time.Millisecond}}
+	start(&trial)
+	defer stop(t, &trial)
+	message := bytes_of(4000)
+	whole := frame(BINARY, message)
+	// Part of a frame, one fragment without the next, and a header that is not whole.
+	for part in ([][]u8{whole[:100], frame(0x02, {1, 2, 3}), whole[:1]}) {
+		c := connect(t, &trial)
+		began := time.tick_now()
+		say(&c, part)
+		expect_close(t, &c, TOO_SLOW) or_break
+		testing.expectf(t, time.tick_since(began) < 2 * time.Second, "it took %v", time.tick_since(began))
+		hang_up(&c)
+	}
+	// Who has sent a lot at once has saved up nothing with it.
+	fast := connect(t, &trial)
+	began := time.tick_now()
+	say(&fast, frame(BINARY, bytes_of(500_000))[:400_000])
+	expect_close(t, &fast, TOO_SLOW)
+	testing.expectf(t, time.tick_since(began) < 2 * time.Second, "it took %v", time.tick_since(began))
+	hang_up(&fast)
+	// Each 500 bytes give it a second more, and nothing that has not begun has a limit.
+	c := connect(t, &trial)
+	defer hang_up(&c)
+	time.sleep(250 * time.Millisecond)
+	for i in 0 ..< 4 {
+		say(&c, whole[1000 * i:][:1000])
+		time.sleep(100 * time.Millisecond)
+	}
+	say(&c, whole[4000:])
+	expect_message(t, &c, message)
+	time.sleep(250 * time.Millisecond)
+	say(&c, whole)
+	expect_message(t, &c, message)
+	// A ping in two pieces is over when it is there, and does not count for the next message.
+	ping := frame(0x89, transmute([]u8)string("hello"))
+	say(&c, ping[:3])
+	time.sleep(20 * time.Millisecond)
+	say(&c, ping[3:])
+	testing.expect_value(t, hear(&c).kind, ws.Event_Kind.Pong)
+	time.sleep(250 * time.Millisecond)
+	say(&c, whole[:10])
+	time.sleep(20 * time.Millisecond)
+	say(&c, whole[10:])
+	expect_message(t, &c, message)
+}
+
+// answer_to is the status that somebody gets who asks for a WebSocket, on a connection of their own or on `socket`.
+answer_to :: proc(trial: ^Trial, socket: net.TCP_Socket = 0) -> string {
+	socket, is_own := socket, socket == 0
+	if is_own {
+		socket = dial(trial)
+	}
+	net.send_tcp(socket, transmute([]u8)string(REQUEST))
+	buf: [1024]u8
+	n, _ := net.recv_tcp(socket, buf[:])
+	if is_own {
+		net.close(socket)
+	}
+	return strings.clone(string(buf[9:12]) if n > 12 else "", context.temp_allocator)
+}
+
+// So many may be open at once, and the next one hears that there is no room. Requests still get in.
+@(test)
+there_is_room_for_so_many :: proc(t: ^testing.T) {
+	trial := Trial{hub = {most = 3}}
+	start(&trial)
+	defer stop(t, &trial)
+	clients: [3]Client
+	for &c in clients {
+		c = connect(t, &trial)
+	}
+	testing.expect_value(t, answer_to(&trial), "503")
+	hang_up(&clients[1])
+	all_over(t, &trial, 1)
+	clients[1] = connect(t, &trial)
+	testing.expect_value(t, answer_to(&trial), "503")
+	for &c in clients {
+		hang_up(&c)
+	}
+	free_all(context.temp_allocator)
+}
+
+// What the connections of a thread hold counts with its requests. Who needs more than there is left has to go and can come
+// back. Half of it is for those who need little, so they notice nothing.
+@(test)
+a_thread_gives_no_more_than_it_has :: proc(t: ^testing.T) {
+	trial := Trial{memory = 2 * mem.Megabyte}
+	start(&trial)
+	defer stop(t, &trial)
+	small := connect(t, &trial)
+	defer hang_up(&small)
+	message := bytes_of(900_000)
+	whole := frame(BINARY, message)
+	greedy: [8]Client
+	most := 0
+	for &c in greedy {
+		c = connect(t, &trial)
+		say(&c, whole[:800_000])
+		say(&small, frame(TEXT, transmute([]u8)string("a word")))
+		expect_message(t, &small, transmute([]u8)string("a word")) or_break
+		most = max(most, sync.atomic_load(&trial.server.threads[0].held))
+	}
+	testing.expectf(t, most <= 3 * mem.Megabyte, "a thread that may hold 2 MB holds %M", most)
+	stay := 0
+	for &c in greedy {
+		say(&c, whole[800_000:])
+		if event := hear(&c); event.kind == .Message {
+			stay += 1
+			testing.expect(t, slice.equal(event.payload, message))
+		} else {
+			testing.expectf(t, event.kind == .Close && event.code == NO_ROOM, "%v with code %d", event.kind, event.code)
+		}
+		hang_up(&c)
+	}
+	testing.expectf(t, stay > 0 && stay < len(greedy), "%d of %d got their large message through", stay, len(greedy))
+	all_over(t, &trial, len(greedy))
+	again := connect(t, &trial)
+	say(&again, whole)
+	expect_message(t, &again, message)
+	hang_up(&again)
+	free_all(context.temp_allocator)
+}
+
+// A thousand clients do not keep the app from ending, and each of them hears of it.
+@(test)
+a_thousand_hear_of_the_end :: proc(t: ^testing.T) {
+	files: posix.rlimit
+	posix.getrlimit(.NOFILE, &files)
+	if files.rlim_cur < 8192 {
+		files.rlim_cur = min(8192, files.rlim_max)
+		posix.setrlimit(.NOFILE, &files)
+	}
+	trial := Trial{hub = {most = 1000}}
+	start(&trial)
+	clients := make([]Client, 1000)
+	defer delete(clients)
+	for &c in clients {
+		c = connect(t, &trial)
+		free_all(context.temp_allocator)
+	}
+	began := time.tick_now()
+	stopper := thread.create_and_start_with_poly_data2(t, &trial, proc(t: ^testing.T, trial: ^Trial) { stop(t, trial) })
+	for &c in clients {
+		expect_close(t, &c, 1001) or_break
+	}
+	for &c in clients {
+		hang_up(&c)
+	}
+	thread.join(stopper)
+	thread.destroy(stopper)
+	testing.expectf(t, time.tick_since(began) < 900 * time.Millisecond, "it took %v", time.tick_since(began))
 }
 
 // HTTPS has no WebSockets yet. Who asks there hears that, and the app goes on.

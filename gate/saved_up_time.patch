@@ -1,0 +1,18 @@
+Each byte of a message gives its client a little more time. Who sends a lot at once and then stops keeps its memory for half
+an hour.
+
+expect: test FAILED
+first: runik/live
+shows: :a_message_that_has_begun_has_to_end()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -35,7 +35,7 @@
+ 		}
+ 		// What came fast saves up nothing: from the last byte on, nobody has longer than `patience`.
+ 		earned := time.Duration(unread(&c.codec)) * time.Second / BYTES_A_SECOND
+-		c.began = min(c.began, now() - i64(earned))
++
+ 		left = c.address.hub.patience + earned - time.Duration(now() - c.began)
+ 		if left <= 0 {
+ 			leave(c, TOO_SLOW)
