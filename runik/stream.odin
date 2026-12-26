@@ -557,11 +557,9 @@ as_one_turn :: proc(flow: ^Flow, t: ^Turn) {
 			fmt.sbprintf(&b, `"%s"`, base64.encode(said))
 		case .Lines, .Texts:
 			strings.write_byte(&b, '[')
-			rest := string(said)
-			for line in strings.split_iterator(&rest, "\n") {
-				if line == "" && rest == "" {
-					break // behind the last line
-				}
+			line: string
+			for rest := string(said); rest != ""; {
+				line, _, rest = strings.partition(rest, "\n") // every line has its end, also an empty one
 				if len(b.buf) > 1 {
 					strings.write_byte(&b, ',')
 				}

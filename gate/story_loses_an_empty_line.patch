@@ -1,0 +1,21 @@
+The last line of a stream is empty, and a story has one line less than the client. A handler that forgets it goes
+through.
+
+expect: test FAILED
+first: runik
+shows: :a_story_has_a_stream_as_a_list()] GET /empty
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -542,7 +542,10 @@
+ 			strings.write_byte(&b, '[')
+ 			line: string
+ 			for rest := string(said); rest != ""; {
+-				line, _, rest = strings.partition(rest, "\n") // every line has its end, also an empty one
++				line, _, rest = strings.partition(rest, "\n")
++				if line == "" && rest == "" {
++					break
++				}
+ 				if len(b.buf) > 1 {
+ 					strings.write_byte(&b, ',')
+ 				}

@@ -135,6 +135,10 @@ give_texts :: proc(caps: ^Sending(string), input: How_Many) -> []string {
 	return rows
 }
 @(private = "file")
+give_empty_lines :: proc(caps: ^Sending(string), input: How_Many) -> []string {
+	return make([]string, min(i64(caps.sent.room), input.rows - caps.sent.count))
+}
+@(private = "file")
 give_bytes :: proc(caps: ^Sending(Bytes), input: How_Many) -> Bytes {
 	sync.atomic_add(&made[input.key], 1)
 	data := make(Bytes, min(i64(caps.sent.room), input.rows - caps.sent.count))
@@ -1095,6 +1099,7 @@ a_story_has_a_stream_as_a_list :: proc(t: ^testing.T) {
 			route(app, "GET /page", type_of(one_page), one_page)
 			route(app, "GET /endless", type_of(endless), endless)
 			route(app, "GET /all", type_of(all_at_once), all_at_once)
+			route(app, "GET /empty", type_of(give_empty_lines), give_empty_lines)
 		}, nil), "")
 	defer close(&app)
 	AT :: "2026-12-27T09:00:00Z\t-\t"
@@ -1112,6 +1117,9 @@ a_story_has_a_stream_as_a_list :: proc(t: ^testing.T) {
 			{`GET /rows	{"sizes":"1*3","key":14}	200	[{"id":1,"text":"x"},{"id":2,"text":"x"}]	-`, false},
 			{`GET /texts	{"rows":0,"key":14}	200	[]	-`, true},
 			{`GET /texts	{"rows":2,"key":14}	200	["0,ข้าว","1,ข้าว"]	-`, true},
+			{`GET /empty	{"rows":1,"key":14}	200	[""]	-`, true},
+			{`GET /empty	{"rows":3,"key":14}	200	["","",""]	-`, true},
+			{`GET /empty	{"rows":3,"key":14}	200	["",""]	-`, false},
 			{`GET /bytes	{"rows":4,"key":14}	200	"AAECAw=="	-`, true},
 			{`GET /fails	{"rows":2,"how":"failure"}	410	{"error":"no_more","message":"no more"}	-`, true},
 			// These depend on the cut.
