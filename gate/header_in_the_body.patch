@@ -6,12 +6,12 @@ shows: :a_header_is_a_field_of_the_input()]
 
 --- a/runik/bind.odin
 +++ b/runik/bind.odin
-@@ -127,7 +127,7 @@
+@@ -139,7 +139,7 @@
  		return false
  	}
  	for i in 0 ..< int(fields.field_count) {
 -		if given[i] && !before[i] && r.fields[i].place != "" {
 +		if given[i] && !before[i] && r.fields[i].place == "query" {
- 			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if r.fields[i].place == "header" else "the query"))
+ 			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if strings.has_prefix(r.fields[i].place, "header") else "the query"))
  		}
  	}

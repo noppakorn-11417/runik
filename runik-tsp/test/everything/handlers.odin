@@ -50,6 +50,11 @@ headers_away :: proc(caps: ^Headers_Away_Caps) -> Headers_Away_Answer {
 	return {location = "https://example.com/"}
 }
 
+headers_count :: proc(caps: ^Headers_Count_Caps, input: Headers_Count_Request) -> i32 {
+	log.infof("%s with %s", input.text, input.all[0].name if len(input.all) > 0 else "nothing")
+	return max(input.least, i32(len(input.all)))
+}
+
 headers_show :: proc(caps: ^Headers_Show_Caps, input: Headers_Show_Request) -> (seen: Seen_Customer, err: Headers_Show_Error) {
 	customer := runik.read(&caps.customers, input.id, Not_Found{"no such customer"}) or_return
 	return {etag = `W/"1"`, customer = {customer.id, customer.name}}, nil

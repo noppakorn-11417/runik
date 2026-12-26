@@ -19,6 +19,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 
 // Request_Headers is where they are: in the request itself, or in a list of names and values. A WebSocket keeps those that
 // its messages need, because the request is over by then.
@@ -65,6 +66,11 @@ NOT_WRITTEN := [?]string{
 @(private)
 read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Request_Headers) -> bool {
 	for field, i in r.fields {
+		if field.place == "headers" {
+			given[i] = true
+			read_all_headers(reader, (^[]Header)(uintptr(input) + fields.offsets[i]), sent) or_return
+			continue
+		}
 		if field.place != "header" {
 			continue
 		}
@@ -92,6 +98,54 @@ read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Stru
 		}
 		pop(&reader.path)
 	}
+	return true
+}
+
+// These carry a login, or half of one, and a handler has no business with it. It finds who is calling in caps.caller.
+@(private = "file")
+OF_LOGINS := [?]string{"authorization", "cookie", "proxy-authorization"}
+
+// read_all_headers reads every other header of a request, in the order of their names. One that came twice is there twice, in the
+// order in which it came.
+@(private = "file")
+read_all_headers :: proc(reader: ^Reader, list: ^[]Header, sent: Request_Headers) -> bool {
+	headers := make([dynamic]Header)
+	switch s in sent {
+	case ^http.Headers:
+		names := make([dynamic]string, 0, http.headers_len(s^))
+		for i := 0; true; {
+			name, _ := http.headers_iter(s, &i) or_break
+			append(&names, strings.to_lower(name))
+		}
+		slice.sort(names[:])
+		for name, i in names {
+			if i > 0 && names[i - 1] == name {
+				continue
+			}
+			values := http.headers_get_all_iterator(s, name)
+			for value in http.headers_get_all_iter(&values) {
+				append(&headers, Header{name, value})
+			}
+		}
+	case [][2]string:
+		for pair in s {
+			append(&headers, Header{strings.to_lower(pair[0]), pair[1]})
+		}
+		slice.stable_sort_by(headers[:], proc(a, b: Header) -> bool {return a.name < b.name})
+	}
+	kept := 0
+	for header in headers {
+		if slice.contains(OF_LOGINS[:], header.name) {
+			continue
+		}
+		if !utf8.valid_string(header.value) {
+			append(&reader.path, header.name)
+			return wrong(reader, "not a text that can be stored")
+		}
+		headers[kept] = header
+		kept += 1
+	}
+	list^ = headers[:kept]
 	return true
 }
 
@@ -414,7 +468,7 @@ wrong_input_header :: proc(app: ^App, r: ^Route, name: string, type: ^runtime.Ty
 }
 
 // note_varies writes down which headers the answer to a GET depends on. The names are those of the contract, so nothing that a
-// client sends gets into its answer.
+// client sends gets into its answer. For an operation that gets all headers it is any of them.
 @(private)
 note_varies :: proc(r: ^Route) {
 	if r.method != "GET" {
@@ -422,8 +476,12 @@ note_varies :: proc(r: ^Route) {
 	}
 	names := make([dynamic]string, context.temp_allocator)
 	for field in r.fields {
-		if field.place == "header" {
+		switch field.place {
+		case "header":
 			append(&names, field.name)
+		case "headers":
+			r.varies = strings.clone("*")
+			return
 		}
 	}
 	r.varies = strings.join(names[:], ", ")

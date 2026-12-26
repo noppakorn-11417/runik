@@ -66,7 +66,32 @@ with_key :: proc(caps: ^Nobody, input: Keyed) -> string {
 }
 
 @(private = "file")
+Everything_Sent :: struct {
+	n:      i64 `from:"query" default:"0"`,
+	fields: []Header `from:"headers"`,
+	text:   string,
+}
+@(private = "file")
+All_Sent :: struct {fields: []Header `from:"headers"`}
+@(private = "file")
+say_them :: proc(caps: ^Nobody, input: All_Sent) -> []Header {
+	return input.fields
+}
+@(private = "file")
+say_them_and_more :: proc(caps: ^Nobody, input: Everything_Sent) -> Everything_Said {
+	return {input.n, len(input.fields), input.text}
+}
+@(private = "file")
+Everything_Said :: struct {
+	n:     i64,
+	count: int,
+	text:  string,
+}
+
+@(private = "file")
 contract_that_reads :: proc(app: ^App) {
+	route(app, "GET /all", type_of(say_them), say_them)
+	route(app, "POST /all", type_of(say_them_and_more), say_them_and_more)
 	step(app, "step checkKey", type_of(check_key), check_key)
 	route(app, "GET /asks/:id", type_of(hear_all), hear_all)
 	route(app, "POST /asks", type_of(hear_both), hear_both)
@@ -135,6 +160,96 @@ a_header_is_a_field_of_the_input :: proc(t: ^testing.T) {
 		answer := ask_on(w.server.endpoint.port, c[0])
 		testing.expectf(t, status_of(answer) == c[1] && (c[2] == "" || body_of(answer) == c[2]), "%s\nexpected %s %s, got %s", c[0], c[1], c[2], answer)
 	}
+}
+
+// An operation can get all headers as a list. It has their names in small letters and in order, and those that carry a login are
+// not in it.
+@(test)
+all_headers_are_a_list :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	start_with_keys(t, &w, new_key(), contract = contract_that_reads)
+	defer stop_with_keys(&w)
+	port := w.server.endpoint.port
+	for c in ([][3]string {
+			{"GET /all", "200", `[{"name":"connection","value":"close"},{"name":"host","value":"x"}]`},
+			{"GET /all\r\nX-B: 2\r\nx-a:  1 \r\nX-A: 3\r\nx-B:\r\nx-c: ไข่", "200",
+				`[{"name":"connection","value":"close"},{"name":"host","value":"x"},{"name":"x-a","value":"1"},{"name":"x-a","value":"3"},{"name":"x-b","value":"2"},{"name":"x-b","value":""},{"name":"x-c","value":"ไข่"}]`},
+			{"GET /all\r\nAuthorization: Bearer a\r\nCOOKIE: a=b\r\nProxy-Authorization: Basic c\r\nCookie: c=d", "200", `[{"name":"connection","value":"close"},{"name":"host","value":"x"}]`},
+			{"GET /all\r\nX-A: \xff", "400", refusal("x-a: not a text that can be stored")},
+			{"GET /all?fields=1", "400", refusal("fields: this comes in a header, not in the query")},
+			{"POST /all?n=2\r\nX-A: 1\r\nContent-Length: 15\r\n\r\n" + `{"text":"milk"}`, "200", `{"n":2,"count":4,"text":"milk"}`},
+			{"POST /all\r\nContent-Length: 27\r\n\r\n" + `{"text":"milk","fields":[]}`, "400", refusal("fields: given twice")},
+		}) {
+		answer := ask_on(port, c[0])
+		testing.expectf(t, status_of(answer) == c[1] && body_of(answer) == c[2], "%s\nexpected %s %s, got %s", c[0], c[1], c[2], answer)
+		testing.expectf(t, header(answer, "Vary") == ("*" if strings.has_prefix(c[0], "GET") else ""), "%s\n%s", c[0], answer)
+	}
+	// As many as a request may have, one of them again and again.
+	many := strings.builder_make(context.temp_allocator)
+	strings.write_string(&many, "GET /all")
+	for i in 0 ..< 97 {
+		fmt.sbprintf(&many, "\r\nX-%d: %d", i % 90, i)
+	}
+	answer := ask_on(port, strings.to_string(many))
+	testing.expect(t, status_of(answer) == "200" && strings.count(body_of(answer), `"name"`) == 99 && strings.contains(answer, `{"name":"x-5","value":"5"},{"name":"x-5","value":"95"}`), answer)
+}
+
+// Nothing that a client has sent gets into the head of an answer, whatever that is.
+@(test)
+no_header_comes_back :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	w.app.origins = {"https://a.example"}
+	start_with_keys(t, &w, new_key(), contract = contract_that_reads)
+	defer stop_with_keys(&w)
+	names := []string{"X-Nonsense", "Vary", "Allow", "Location", "Set-Cookie", "ETag", "Server", "Via", "Link", "Origin", "Referer", "X-Request-Id", "Access-Control-Allow-Origin", "Access-Control-Request-Headers", "Content-Disposition", "X-Forwarded-Host"}
+	for line in ([]string{"GET /plain", "GET /all", "GET /asks/5", "GET /keyed/1", "OPTIONS /plain", "PUT /plain", "GET /nowhere"}) {
+		nonsense := strings.builder_make(context.temp_allocator)
+		strings.write_string(&nonsense, line)
+		for i in 0 ..< 97 {
+			fmt.sbprintf(&nonsense, "\r\n%s%s: nonsense-%d", names[i % len(names)], "" if i < len(names) else fmt.tprint("-", i, sep = ""), i)
+		}
+		head, _, _ := strings.partition(ask_on(w.server.endpoint.port, strings.to_string(nonsense)), "\r\n\r\n")
+		testing.expectf(t, strings.has_prefix(head, "HTTP/1.1 ") && !strings.contains(strings.to_lower(head, context.temp_allocator), "nonsense"), "%s: %s", line, head)
+	}
+}
+
+// An OPTIONS hears what the address can do. No handler runs for it, no step and no login, and what comes with it is thrown
+// away.
+@(test)
+an_address_says_what_it_can_do :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	start_with_keys(t, &w, new_key(), contract = proc(app: ^App) {
+		contract_that_reads(app)
+		token(app, Person, "1d")
+		route(app, "GET /mine", type_of(look_as_caller), look_as_caller, takes = {.Bearer})
+		route(app, "PUT /asks/:id", type_of(with_key), with_key, before = {"checkKey"})
+		web(app, "web", {{"app.js", transmute([]byte)string("1")}})
+	})
+	defer stop_with_keys(&w)
+	port := w.server.endpoint.port
+	for c in ([][3]string {
+			{"/plain", "200", "GET, HEAD, OPTIONS"},
+			{"/all", "200", "GET, HEAD, POST, OPTIONS"},
+			{"/asks", "200", "POST, OPTIONS"},
+			{"/asks/5?x=1", "200", "GET, HEAD, PUT, OPTIONS"},
+			{"/mine", "200", "GET, HEAD, OPTIONS"},
+			{"/ws/asks", "200", "GET, HEAD, OPTIONS"},
+			{"/app.js", "200", "GET, HEAD, OPTIONS"},
+			{"/plain\r\nContent-Length: 5\r\n\r\nhello", "200", "GET, HEAD, OPTIONS"},
+			{"/plain\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n", "200", "GET, HEAD, OPTIONS"},
+			{"/plain\r\nOrigin: https://b.example\r\nSec-Fetch-Site: cross-site\r\nAccess-Control-Request-Method: GET", "200", "GET, HEAD, OPTIONS"},
+			{"/nowhere", "404", ""},
+			{"/app.css", "404", ""},
+		}) {
+		answer := ask_on(port, strings.concatenate({"OPTIONS ", c[0]}, context.temp_allocator))
+		testing.expectf(t, status_of(answer) == c[1] && header(answer, "Allow") == c[2] && !strings.contains(answer, "Access-Control-"), "%s: %s", c[0], answer)
+		testing.expectf(t, c[1] == "404" || body_of(answer) == "" && header(answer, "Content-Length") == "0", "%s: %s", c[0], answer)
+	}
+	wrong := ask_on(port, "DELETE /asks/5")
+	testing.expect(t, status_of(wrong) == "405" && header(wrong, "Allow") == "GET, HEAD, PUT, OPTIONS", wrong)
+	context.allocator = context.temp_allocator
+	out, _ := call(&w.app, "OPTIONS", "/all", "")
+	testing.expect(t, out.status == 200 && out.allow == "GET, HEAD, POST, OPTIONS" && out.response == "")
 }
 
 // What an answer depends on is in its Vary, also when it is a refusal. It has the names of the contract, and none that
@@ -538,6 +653,9 @@ bad_headers_are_named :: proc(t: ^testing.T) {
 	Login_In :: struct {authorization: string `from:"header"`}
 	login_in :: proc(caps: ^Nobody, input: Login_In) {}
 	number :: proc(caps: ^Nobody) -> i64 {return 0}
+	Texts_In :: struct {a: []string `from:"headers"`}
+	texts_in :: proc(caps: ^Nobody, input: Texts_In) {}
+	all_in :: proc(caps: ^Nobody, input: All_Sent) {}
 	for c in ([]struct {
 			contract: proc(app: ^App),
 			problem:  string,
@@ -549,6 +667,9 @@ bad_headers_are_named :: proc(t: ^testing.T) {
 			{proc(app: ^App) {route(app, "GET /a", type_of(list_in), list_in)}, "GET /a: a: a header is one number, text, bool, enum or time"},
 			{proc(app: ^App) {route(app, "GET /a", type_of(cookie_in), cookie_in)}, "GET /a: cookie: this header is for the framework, and not for an app"},
 			{proc(app: ^App) {route(app, "GET /a", type_of(large_in), large_in)}, "GET /a: X-A: a header is called by its name in small letters"},
+			{proc(app: ^App) {route(app, "GET /a", type_of(texts_in), texts_in)}, "GET /a: a: all headers of a request are a []runik.Header"},
+			{proc(app: ^App) {route(app, "WS /a", type_of(all_in), all_in)}, "WS /a: fields: only an operation that answers a request gets all headers of it"},
+			{proc(app: ^App) {step(app, "step a", type_of(all_in), all_in)}, "step a: fields: only an operation that answers a request gets all headers of it"},
 			{proc(app: ^App) {token(app, Person, "1d"); route(app, "GET /a", type_of(login_in), login_in)}, "GET /a: authorization: this header is for the framework, and not for an app"},
 			{proc(app: ^App) {route(app, "GET /a", type_of(login_in), login_in)}, ""}, // an app without tokens has a use for it
 			{proc(app: ^App) {route(app, "GET /a", type_of(nothing), nothing, says = {{"set-cookie", "a=b"}})}, "GET /a: the framework writes the header set-cookie itself"},

@@ -48,6 +48,12 @@ File :: struct {
 	filename:     Maybe(string),
 }
 
+// Header is one header of a request, for an operation that gets all of them. Its name is in small letters.
+Header :: struct {
+	name:  string,
+	value: string,
+}
+
 // Password is the hash of a password, for a field of a table. `hash` makes one, and `fits` says whether a text is the
 // password it was made of. Nobody can read that out of it.
 Password :: distinct string

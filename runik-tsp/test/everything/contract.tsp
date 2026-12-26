@@ -406,6 +406,11 @@ interface Headers {
   @get
   away(): { @statusCode _: 302; @header location: url };
 
+  /** Counts what comes in the head of the request. */
+  @route("/count")
+  @post
+  count(@headers all: Header[], @query least?: int32 = 0, text: string): int32;
+
   @route("/{id}/page")
   @get
   @reads(Customer)

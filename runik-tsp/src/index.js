@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createTypeSpecLibrary, emitFile, getSourceLocation, paramMessage, resolvePath } from "@typespec/compiler";
-import { setRoute } from "@typespec/http";
+import { $bodyIgnore, setRoute } from "@typespec/http";
 import { readContract } from "./read.js";
 import { writeDatabase, writeOdin } from "./odin.js";
 import { writeOpenApi } from "./openapi.js";
@@ -37,6 +37,7 @@ export const $lib = createTypeSpecLibrary({
     before: { description: "operation, interface or namespace to the steps that run first, and where that is said" },
     after: { description: "the same for the steps that run last" },
     answers: { description: "parameters of steps that are what the operation answers" },
+    headers: { description: "parameters that get all headers of a request" },
   },
   emitter: {
     options: {
@@ -101,6 +102,11 @@ export const $decorators = {
     before: around("before"),
     after: around("after"),
     answer: (context, property) => context.program.stateSet($lib.stateKeys.answers).add(property),
+    // To TypeSpec this is no part of the request, because nobody knows which headers those are.
+    headers: (context, property) => {
+      context.program.stateSet($lib.stateKeys.headers).add(property);
+      context.call($bodyIgnore, property);
+    },
     // Known, so that a contract can be written ahead of the framework. The emitter refuses them.
     owner: () => {},
     calls: () => {},

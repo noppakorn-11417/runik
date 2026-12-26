@@ -59,6 +59,8 @@ const isInPieces = ({ streamsIn, streamsOut, data, maxSize }) => {
   return [];
 };
 
+const isGivenAllHeaders = ({ input }) => input.some(({ from }) => from === "headers") ? ["// It gets all headers of the request but those with a login, so no cache keeps its answer for anybody else."] : [];
+
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
@@ -95,6 +97,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         : `// It says who is calling, when their token is older than ${every}. Its input is from that token.`] : []),
       ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
       ...isInPieces(operation),
+      ...isGivenAllHeaders(operation),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       ...besides(status, content, answer),
       ...(gives !== undefined ? [`// ${GIVES[gives](data)}`] : []),

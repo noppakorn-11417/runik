@@ -2,6 +2,7 @@
 # and tools/lint/lint.odin. A change needs ./accept.
 runik.Bytes
 runik.File
+runik.Header
 runik.Id
 runik.Json
 runik.Json_Member

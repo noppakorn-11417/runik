@@ -14,7 +14,7 @@ import "core:unicode/utf8"
 // pattern names it, else the body, or the query for a method that has no body. Where a method has a body,
 // the tag of a field can say `from:"query"`, and `from:"body"` for the one field that is the whole body.
 // Something in any other place is refused, because ignoring it would hide a mistake of the client. A field with
-// `from:"header"` comes in the header that is called like it.
+// `from:"header"` comes in the header that is called like it, and one with `from:"headers"` gets all of them.
 @(private)
 bind :: proc(r: ^Route, path, query: string, sent: Request_Headers, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
@@ -140,7 +140,7 @@ read_object :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struc
 	}
 	for i in 0 ..< int(fields.field_count) {
 		if given[i] && !before[i] && r.fields[i].place != "" {
-			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if r.fields[i].place == "header" else "the query"))
+			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if strings.has_prefix(r.fields[i].place, "header") else "the query"))
 		}
 	}
 	return true
@@ -204,7 +204,7 @@ read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct,
 			return wrong(reader, "unknown field")
 		}
 		if place := r.fields[i].place; place != "" {
-			return wrong(reader, fmt.aprintf("this comes in %s, not in the form", "a header" if place == "header" else "the query"))
+			return wrong(reader, fmt.aprintf("this comes in %s, not in the form", "a header" if strings.has_prefix(place, "header") else "the query"))
 		}
 		type, out := plain_type(fields.types[i]), rawptr(uintptr(input) + fields.offsets[i])
 		is_there: bool
@@ -403,7 +403,7 @@ read_url_part :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Str
 	switch {
 	case i < 0:
 		return wrong(reader, "unknown field")
-	case r.fields[i].place == "header":
+	case strings.has_prefix(r.fields[i].place, "header"):
 		return wrong(reader, "this comes in a header, not in the query")
 	case place != "" && r.fields[i].place != place:
 		return wrong(reader, "this comes in the body, not in the query")

@@ -77,6 +77,7 @@ const KNOWN = {
   // An operation with @step, and its parameters.
   Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@tells", "@hashes", "@useAuth"],
   StepParameter: [...DOCS, "@answer"],
+  AllHeaders: [...DOCS, "@headers"],
   // A header that a step reads, and a part of an answer that is more than a body.
   StepHeader: [...DOCS, "@header", "@minLength", "@maxLength", "@minValue", "@maxValue"],
   AnswerPart: [...DOCS, "@statusCode", "@header", "@body", "@bodyRoot"],
@@ -155,6 +156,7 @@ export function readContract(program, lib) {
   const runBefore = program.stateMap(lib.stateKeys.before);
   const runAfter = program.stateMap(lib.stateKeys.after);
   const wantAnswer = program.stateSet(lib.stateKeys.answers);
+  const wantHeaders = program.stateSet(lib.stateKeys.headers);
   const database = program.stateMap(lib.stateKeys.database).get(namespace);
 
   // Everything ends up in one Odin package, so two things cannot have one name there.
@@ -174,6 +176,7 @@ export function readContract(program, lib) {
       if (kind === "Step") contradict(node ?? type, `a step cannot have ${name}: it is a part of the operations that name it`);
       else if (kind === "StepParameter") contradict(node ?? type, `a parameter of a step cannot have ${name}: it comes from the input of an operation, and that says it`);
       else if (name === "@answer") contradict(node ?? type, "@answer belongs on a parameter of a step");
+      else if (name === "@headers") contradict(node ?? type, "@headers belongs on a parameter of an operation");
       else if (name === "@every") contradict(node ?? type, "@every belongs on a step, next to @step");
       else if (type.kind === "Scalar") refuse(node ?? type, `put ${name} on the fields that have this type`);
       else refuse(node ?? type, LATER.includes(name) ? `${name} is planned, and not there yet` : `the framework cannot do ${name}`);
@@ -188,6 +191,8 @@ export function readContract(program, lib) {
   const isPassword = (type) => type.kind === "Scalar" && type.name === "Password" && type.namespace?.name === "Runik";
 
   const isFile = (type) => type.kind === "Model" && type.name === "File" && type.namespace?.name === "Http" && type.namespace.namespace?.name === "TypeSpec";
+
+  const isHeaderList = (type) => type.kind === "Model" && isArrayModelType(type) && type.indexer.value.name === "Header" && type.indexer.value.namespace?.name === "Runik";
 
   // A stream is a list with another name. To the handler each piece of it is a list, or bytes.
   const isStream = (type) => type.kind === "Model" && type.name === "Stream" && type.namespace?.name === "Runik";
@@ -229,6 +234,7 @@ export function readContract(program, lib) {
           contradict(target, "a Stream is a whole body or a whole answer, and nothing to keep: write it behind @body, or as what the operation answers");
           return "int";
         }
+        if (isHeaderList(type) && wantHeaders.has(target)) return "[]runik.Header";
         if (isArrayModelType(type)) return `[]${odinType(type.indexer.value, target)}`;
         if (isRecordModelType(type)) {
           refuse(target, "the framework has no maps: use a list of models that have a name and a value");
@@ -1116,6 +1122,7 @@ export function readContract(program, lib) {
     else if (verb !== "get") contradict(op, `somebody goes on listening after a GET, and this is a ${verb.toUpperCase()}`);
     if (pages.has(op)) contradict(op, "somebody goes on listening to JSON, and not to a page");
     if (waits.has(op)) contradict(op, "an operation that somebody goes on listening to cannot have @waits");
+    if (input.some(({ from }) => from === "headers")) contradict(op, "whoever goes on listening is looked at again when their request is long over: take the headers that you need by their names, and not @headers");
     if (data === SCALARS.bytes || data === "runik.File") contradict(op, `the first message is a text, so it cannot be ${data === "runik.File" ? "a File" : "bytes"}`);
     if (then === null) return; // it was refused already
     const { name, fields } = contract.models.find((model) => model.name === models.get(then));
@@ -1184,7 +1191,7 @@ export function readContract(program, lib) {
     const fields = [];
     const names = new Map();
     const add = (property, wire, parameter = property, from = undefined) => {
-      const field = { ...readField(property, { wire, isInput: true }), from };
+      const field = { ...readField(property, { wire, isInput: true, kind: from === "headers" ? "AllHeaders" : undefined }), from };
       if (names.has(field.name) || [...names.values()].includes(field.wire)) contradict(parameter, `two parts of the input are called ${field.name}`);
       names.set(field.name, field.wire);
       fields.push(field);
@@ -1196,6 +1203,13 @@ export function readContract(program, lib) {
     };
 
     for (const property of http.operation.parameters.properties.values()) {
+      if (wantHeaders.has(property)) {
+        if (!isHeaderList(property.type) || property.optional) contradict(property, `all headers of a request are a list that is always there: @headers ${property.name}: Header[]`);
+        else if (fields.some(({ from }) => from === "headers")) contradict(property, "another parameter has all headers already");
+        else if (messages.has(http.operation)) contradict(property, "a message has no headers of its own, so it does not go with @headers");
+        else add(property, property.name, property, "headers");
+        continue;
+      }
       keepHash(property.type, property);
       if (messages.has(http.operation) && holds(property.type, isFile)) contradict(property, "a message says no type, so it is no File: take bytes");
       else if (!forms.has(http.operation) && !isFile(property.type) && holds(property.type, isFile)) refuse(property, "a File comes in a form or is the whole body: put @form on the operation, or take bytes");

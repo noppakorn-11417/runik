@@ -688,6 +688,19 @@ Headers_Away_Answer :: struct {
 	location: string `from:"header" to:"anywhere"`,
 }
 
+// POST /headers/count
+// Counts what comes in the head of the request.
+// It gets all headers of the request but those with a login, so no cache keeps its answer for anybody else.
+Headers_Count :: #type proc(caps: ^Headers_Count_Caps, input: Headers_Count_Request) -> i32
+Headers_Count_Caps :: struct {
+	now: runik.Time,
+}
+Headers_Count_Request :: struct {
+	all:   []runik.Header `from:"headers"`,
+	least: i32 `from:"query" default:"0"`,
+	text:  string,
+}
+
 // GET /headers/:id/page
 // The client gets the headers etag and last-modified.
 Headers_Show :: #type proc(caps: ^Headers_Show_Caps, input: Headers_Show_Request) -> (Seen_Customer, Headers_Show_Error)
@@ -999,6 +1012,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /headers/drawing", Headers_Drawing, headers_drawing, content = "image/svg+xml")
 	runik.route(app, "POST /headers/back", Headers_Back, headers_back, status = 303)
 	runik.route(app, "GET /headers/away", Headers_Away, headers_away, status = 302)
+	runik.route(app, "POST /headers/count", Headers_Count, headers_count)
 	runik.route(app, "GET /headers/:id/page", Headers_Show, headers_show, says = {{"cache-control", "private, max-age=60"}}, page = "pages/customer.html")
 	runik.route(app, "POST /forms/:id", Forms_Keep, forms_keep, form = true, status = 303)
 	runik.route(app, "PUT /forms", Forms_Rename, forms_rename, form = true)

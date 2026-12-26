@@ -382,7 +382,7 @@ a_wrong_address_gets_no_websocket :: proc(t: ^testing.T) {
 	lost := ask_on(port, "GET /ws/tick\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13")
 	testing.expectf(t, strings.has_prefix(lost, "HTTP/1.1 400 ") && strings.contains(lost, "a proxy has to pass on"), "%s", lost)
 	posted := ask_on(port, "POST /ws/tick\r\nContent-Length: 0")
-	testing.expectf(t, strings.has_prefix(posted, "HTTP/1.1 405 ") && header(posted, "Allow") == "GET", "%s", posted)
+	testing.expectf(t, strings.has_prefix(posted, "HTTP/1.1 405 ") && header(posted, "Allow") == "GET, HEAD, OPTIONS", "%s", posted)
 }
 
 // A page of another site could read what comes over a WebSocket. So it gets none, although these apps have no logins. One

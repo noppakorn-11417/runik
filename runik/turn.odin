@@ -59,7 +59,7 @@ App :: struct {
 
 Outcome :: struct {
 	status:   int,
-	allow:    string, // for a 405: the methods this path does have
+	allow:    string, // for a 405, and for an OPTIONS: the methods that this path has
 	response: string, // JSON of all that the handler has returned, empty when that is nothing
 	page:     string, // what goes to the client instead, when `content` says what it is: HTML, a text, or JSON without what goes into headers. Then only a store to try things in has the JSON of all, and somebody who goes on listening
 	content:  string, // the Content-Type of `page`, empty when the client gets `response`
@@ -366,11 +366,14 @@ read_request :: proc(app: ^App, method, target: string, sent: Request_Headers, b
 		route, allow = match(app.routes[:], method, path)
 	}
 	if route == nil {
-		if allow == "" {
+		switch {
+		case allow == "":
 			out^ = refuse(404, "not_found", "no such route")
-			return
+		case method == "OPTIONS":
+			out^ = {status = 200} // this only asks what the address can do
+		case:
+			out^ = refuse(405, "method_not_allowed", method)
 		}
-		out^ = refuse(405, "method_not_allowed", method)
 		out.allow = allow
 		return
 	}
@@ -391,7 +394,8 @@ read_request :: proc(app: ^App, method, target: string, sent: Request_Headers, b
 }
 
 // match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
-// one it says which methods the routes have that fit the path best.
+// one it says which methods the routes have that fit the path best. A HEAD is a GET without the body, and nobody has to
+// write a handler for OPTIONS.
 @(private)
 match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: string) {
 	slashes := strings.count(path, "/")
@@ -415,9 +419,13 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 		}
 		if !slice.contains(methods[:], r.method) {
 			append(&methods, r.method)
+			if r.method == "GET" {
+				append(&methods, "HEAD")
+			}
 		}
 	}
 	if len(methods) > 0 {
+		append(&methods, "OPTIONS")
 		allow = strings.join(methods[:], ", ")
 	}
 	return

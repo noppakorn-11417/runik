@@ -508,6 +508,15 @@ bad_input :: proc(app: ^App, r: ^Route) -> (problem: string) {
 		}
 	}
 	for i in 0 ..< int(fields.field_count) {
+		if place_of(fields, i) == "headers" {
+			switch {
+			case fields.types[i].id != []Header:
+				return fmt.aprintf("%s: all headers of a request are a []runik.Header", fields.names[i])
+			case r.is_step || r.messages || r.hears != nil:
+				return fmt.aprintf("%s: only an operation that answers a request gets all headers of it", fields.names[i])
+			}
+			continue
+		}
 		if place_of(fields, i) == "header" {
 			if problem = wrong_input_header(app, r, json_name(fields, i), fields.types[i]); problem != "" {
 				return fmt.aprintf("%s: %s", json_name(fields, i), problem)
@@ -655,7 +664,7 @@ note_parts :: proc(r: ^Route) {
 			r.whole = i
 		}
 		r.asks ||= field.place == "query"
-		r.reads ||= field.place == "header"
+		r.reads ||= field.place == "header" || field.place == "headers"
 	}
 	r.ruled = has_rule(type)
 }

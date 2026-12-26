@@ -70,11 +70,13 @@ web_in_the_way :: proc(app: ^App) -> (problem: string) {
 	return ""
 }
 
-// answer_with_file answers with the file of web that a GET or a HEAD asks for, and says whether there is one. With
-// serve --compress it is the file as brotli or gzip, whichever the client takes, when the file has that.
+// answer_with_file answers with the file of web that a GET or a HEAD asks for, and says whether there is one. An OPTIONS hears
+// that these two are all it can do with it. With serve --compress it is the file as brotli or gzip, whichever the client takes,
+// when the file has that.
 @(private)
 answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
-	if ctx.req.line.method != .Get && ctx.req.line.method != .Head {
+	method := ctx.req.line.method
+	if method != .Get && method != .Head && method != .Options {
 		return false
 	}
 	path, _, _ := strings.partition(ctx.req.line.target, "?")
@@ -82,6 +84,12 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	file := app.web[decoded] if ok else nil
 	if file == nil {
 		return false
+	}
+	if method == .Options {
+		http.set_header(ctx, .Allow, "GET, HEAD, OPTIONS")
+		ctx.res.status = .OK
+		http.respond(ctx)
+		return true
 	}
 	data, etag := file.data, file.etag
 	if weights := http.context_get(ctx, Accepted); weights != nil {

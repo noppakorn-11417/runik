@@ -340,10 +340,14 @@ a_site_that_is_named_may_call :: proc(t: ^testing.T) {
 	for method in ([]string{"DELETE", "POST", "PUT"}) {
 		testing.expectf(t, strings.contains(header(yes, "Access-Control-Allow-Methods"), method), "%s", yes)
 	}
+	// Anybody else hears only what the address can do, and then their browser does not send the request.
 	no := ask_on(port, ahead("/session", OTHER))
-	testing.expect(t, status_of(no) == "405" && !strings.contains(no, "Access-Control-"), no)
+	testing.expect(t, status_of(no) == "200" && header(no, "Allow") == "POST, PUT, DELETE, OPTIONS" && !strings.contains(no, "Access-Control-"), no)
 	testing.expect_value(t, status_of(ask_on(port, ahead("/nowhere", FRIEND))), "404")
-	testing.expect_value(t, status_of(ask_on(port, from("OPTIONS /session", FRIEND))), "405")
+	testing.expect_value(t, status_of(ask_on(port, ahead("/nowhere", OTHER))), "404")
+	// A friend asks the same without a request to follow.
+	only := ask_on(port, from("OPTIONS /session", FRIEND))
+	testing.expect(t, status_of(only) == "200" && header(only, "Allow") == "POST, PUT, DELETE, OPTIONS" && header(only, "Access-Control-Allow-Origin") == FRIEND, only)
 
 	// An app without logins can have such friends too. There is no cookie to bring along.
 	plain := ask_on(simple.server.endpoint.port, from("POST /open" + EMPTY, FRIEND))

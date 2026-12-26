@@ -901,3 +901,19 @@ interface Streams {
 }
 model Heard8 { text: string; }
 @table("sent") model SentRow { id: Id; } //! sent cannot be the name of a table
+
+model FieldOfModel { @headers all: Header[]; } //! @headers belongs on a parameter of an operation
+@step op readsAll(@headers all: Header[]): void; //! a parameter of a step cannot have @headers: it comes from the input of an operation, and that says it
+
+@route("/headers-as-a-list")
+interface AsList {
+  @get @route("/a") texts(@headers all: string[]): void; //! all headers of a request are a list that is always there: @headers all: Header[]
+  @get @route("/b") one(@headers all: Header): void; //! all headers of a request are a list that is always there: @headers all: Header[]
+  @get @route("/c") maybe(@headers all?: Header[]): void; //! all headers of a request are a list that is always there: @headers all: Header[]
+  @get @route("/d") twice(@headers all: Header[], @headers again: Header[]): void; //! another parameter has all headers already
+  @messages @route("/e") message(@headers all: Header[], text: string): void; //! a message has no headers of its own, so it does not go with @headers
+  @get @route("/f") live(@headers all: Header[]): Live<Inner, Heard9>; //! whoever goes on listening is looked at again when their request is long over: take the headers that you need by their names, and not @headers
+  @post @route("/g") list(all: Header[]): void; //! the framework cannot hold Header, which is not declared in the service
+  @get @route("/h") back(): Header[]; //! the framework cannot hold Header, which is not declared in the service
+}
+model Heard9 { text: string; }

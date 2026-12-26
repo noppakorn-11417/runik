@@ -283,10 +283,10 @@ requests_are_put_together_and_checked :: proc(t: ^testing.T) {
 	expect_call(t, &app, `PUT /items`, 405, `{"error":"method_not_allowed","message":"PUT"}`)
 	context.allocator = context.temp_allocator
 	out, _ := call(&app, "PUT", "/items/1", "")
-	testing.expect_value(t, out.allow, "GET, DELETE")
+	testing.expect_value(t, out.allow, "GET, HEAD, DELETE, OPTIONS")
 	// Only the routes that fit best: GET /items/:id would take "clear" as an id, and say that it is none.
 	out, _ = call(&app, "PUT", "/items/clear", "")
-	testing.expect_value(t, out.allow, "POST")
+	testing.expect_value(t, out.allow, "POST, OPTIONS")
 }
 
 @(test)

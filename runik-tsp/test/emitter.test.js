@@ -265,7 +265,8 @@ test("the document says which headers come and go, and what a status means", asy
     @before(known) @route("/notes") interface Notes {
       @get read(@header ifNoneMatch?: string): { @header etag: string; @header cacheControl: "no-cache"; @body note: Note };
       @post create(title: string): CreatedResponse & LocationHeader & Body<Note>;
-      @put back(): SeeOther; }`);
+      @put back(): SeeOther;
+      @route("/all") @get all(@headers all: Header[]): string; }`);
   assert.deepEqual(told, []);
   const { get, post, put } = JSON.parse(openApi).paths["/notes"];
   const headers = ({ parameters = [] }) => parameters.map(({ name, in: place, required }) => `${name} ${place} ${required}`);
@@ -274,8 +275,11 @@ test("the document says which headers come and go, and what a status means", asy
   assert.deepEqual([get, post, put].map(({ responses }) => Object.keys(responses)), [["200", "304", "400"], ["201", "400"], ["303", "400"]]);
   assert.deepEqual(Object.keys(get.responses["200"].headers), ["etag", "cache-control"]);
   assert.deepEqual(post.responses["201"].headers.location.schema, { type: "string" });
+  // Of one that gets all of them nobody knows which these are.
+  assert.deepEqual(headers(JSON.parse(openApi).paths["/notes/all"].get), ["X-Program header true"]);
+  assert.match(odin, /all: +\[\]runik\.Header `from:"headers"`,/);
   // A step says once which headers it reads, and all that it runs before have them.
-  assert.equal(odin.match(/program: +string `json:"x-program" from:"header"`/g).length, 4);
+  assert.equal(odin.match(/program: +string `json:"x-program" from:"header"`/g).length, 5);
 });
 
 test("the document says how the fields of a form come", async () => {

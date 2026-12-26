@@ -134,6 +134,20 @@ extern dec after(target: Operation | Interface | Namespace, ...steps: Operation[
 /** On a parameter of a step that runs after the handler: it is what the operation answers. */
 extern dec answer(target: ModelProperty);
 
+/** One header of a request, for `@headers`. Its name is in small letters. */
+model Header {
+  name: string;
+  value: string;
+}
+
+/**
+ * On a parameter of an operation: it is a list of all headers of the request, `fields(@headers fields: Header[]): string`. They
+ * come in the order of their names, and one that came twice is there twice. Those with a login are left out: Authorization,
+ * Cookie and Proxy-Authorization. No cache keeps the answer for anybody else, because it says `Vary: *`. For one header with a name
+ * there is `@header`.
+ */
+extern dec headers(target: ModelProperty);
+
 /** The handler may make and check the hash of a password: `runik.hash` and `runik.fits`. */
 extern dec hashes(target: Operation);
 

@@ -6,12 +6,12 @@ shows: :what_does_not_fit_into_a_field_is_named()] /filled/7 with "title=a&x-key
 
 --- a/runik/bind.odin
 +++ b/runik/bind.odin
-@@ -196,7 +196,7 @@
+@@ -203,7 +203,7 @@
  		if i < 0 {
  			return wrong(reader, "unknown field")
  		}
 -		if place := r.fields[i].place; place != "" {
 +		if place := r.fields[i].place; place == "query" {
- 			return wrong(reader, fmt.aprintf("this comes in %s, not in the form", "a header" if place == "header" else "the query"))
+ 			return wrong(reader, fmt.aprintf("this comes in %s, not in the form", "a header" if strings.has_prefix(place, "header") else "the query"))
  		}
  		type, out := plain_type(fields.types[i]), rawptr(uintptr(input) + fields.offsets[i])

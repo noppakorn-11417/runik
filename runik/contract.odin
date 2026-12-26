@@ -412,7 +412,7 @@ Feed :: struct {
 @(private)
 Input_Field :: struct {
 	name:  string, // as the client writes it
-	place: string, // "query", "header", "body", or "" for one that comes from where the method says
+	place: string, // "query", "header", "headers" for all of them, "body", "stream", or "" for one that comes from where the method says
 }
 
 @(private)
