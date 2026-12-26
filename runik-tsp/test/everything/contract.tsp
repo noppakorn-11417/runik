@@ -120,6 +120,17 @@ model Anything {
   many: unknown[];
 }
 
+/** A customer has placed an order. */
+model OrderPlaced {
+  customer: Customer.id;
+  order: Order;
+}
+
+/** The clock has struck. */
+model Strike {
+  times: int32;
+}
+
 model NotFound is Failure<404, "not_found">;
 
 /** The order was paid already. */
@@ -150,6 +161,11 @@ op inGoodStanding(customer: Customer.id): CustomerName | OwesUs;
 /** Looks at the number and gives nothing. */
 @step
 op smallNumbers(id: Order.id): void | NotFound;
+
+/** Tells everybody that something has happened here. */
+@step
+@tells(Strike)
+op strikeOnce(): void;
 
 /** Keeps who looked at an order. */
 @step
@@ -329,6 +345,33 @@ interface Talk {
   @route("/tick")
   @messages
   tick(): void;
+
+  /** The newest orders of a customer, and from then on every order that they place. */
+  @route("/{customer}/live")
+  @useAuth(Bearer<Visitor>)
+  @before(inGoodStanding)
+  @get
+  @reads(Order)
+  listen(@path customer: Customer.id, @query @minValue(1) most?: int32 = 10): Live<Order[], OrderPlaced> | OwesUs;
+
+  /** Places an order, for everybody who listens to see. */
+  @route("/{customer}/orders")
+  @after(strikeOnce)
+  @put
+  @creates(Order)
+  @tells(OrderPlaced)
+  place(@path customer: Customer.id, @minItems(1) lines: OrderLine[]): Order;
+
+  /** What time it is, and then everybody hears it strike. */
+  @route("/clock")
+  @get
+  clock(): Live<utcDateTime, Strike>;
+
+  /** Every message is told to all who listen to the clock. */
+  @route("/hammer")
+  @messages
+  @tells(Strike)
+  hammer(times: int32): void;
 }
 
 @after(noteAdmin)

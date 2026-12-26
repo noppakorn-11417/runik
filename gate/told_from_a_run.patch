@@ -1,0 +1,17 @@
+What a handler tells lies in the memory of one of its runs, which is empty again when it goes out.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :what_is_told_is_the_same_in_the_sandbox()]
+
+--- a/runik/listen.odin
++++ b/runik/listen.odin
+@@ -56,7 +56,7 @@
+ 		}
+ 	}
+ 	is_new := t.told == len(t.tells)
+-	context.allocator = t.memory if is_new else context.allocator
++
+ 	text, is_text := to_json({what, type})
+ 	if !is_new {
+ 		before := t.tells[t.told]

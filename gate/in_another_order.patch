@@ -1,0 +1,17 @@
+A thread passes on the newest first.
+
+expect: test FAILED
+first: runik/live
+shows: :everybody_hears_the_same_in_one_order()]
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -306,7 +306,7 @@
+ 		inbox.bytes = 0
+ 		is_over, inbox.is_over = inbox.is_over, false
+ 	}
+-	for post in inbox.reading {
++	#reverse for post in inbox.reading {
+ 		for seat := post.table.first; seat != nil; seat = seat.next {
+ 			hand(seat, post.news)
+ 		}

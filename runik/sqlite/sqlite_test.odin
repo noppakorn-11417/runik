@@ -6,6 +6,7 @@ package sqlite
 
 import runik ".."
 import "base:runtime"
+import "../live"
 import "../suite"
 import sq "c"
 import "core:c"
@@ -1270,7 +1271,8 @@ the_writer_never_holds_up_a_thread :: proc(t: ^testing.T) {
 	thread.destroy(server)
 	testing.expect(t, sync.atomic_load(&shared.turns) >= 1000)
 	// It had the writer for longer than a change may, so nothing of it is saved.
-	testing.expect_value(t, finish(holder, true), runik.Step.Lost)
+	holder.phase = .Ends
+	testing.expect_value(t, finish(holder, true), runik.Step.Refused)
 	runik.close(&shared.app)
 	testing.expect_value(t, look(t, path, "select count(*) from rows"), "0")
 }
@@ -1551,7 +1553,8 @@ values_that_could_not_be_read_back :: proc(t: ^testing.T) {
 }
 
 // A foreign key that somebody else made, and that the file checks only at the end of the transaction. The turn
-// that breaks it fails, and those that are saved together with it are saved.
+// that breaks it fails, and those that are saved together with it are saved. Surely nothing of it is saved, so nobody who
+// listens has to come back for it.
 @(test)
 a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -1566,6 +1569,17 @@ a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
 	Parent :: struct {
 		id: runik.Id,
 	}
+	Added :: struct {
+		parent: i64,
+	}
+	Adds_And_Tells :: struct {
+		now:   runik.Time,
+		rows:  runik.Cap(Child, runik.Id, {.Create}, runik.No_Failure),
+		added: runik.Tell(Added),
+	}
+	Nothing :: struct {
+		now: runik.Time,
+	}
 	Shared :: struct {
 		app:          runik.App,
 		stop:         bool,
@@ -1574,12 +1588,26 @@ a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
 	@(static) shared: Shared
 	shared = {}
 	testing.expect_value(t, runik.open(&shared.app, proc(app: ^runik.App) {
-		add: proc(caps: ^Adds(Child), input: Child) -> Child = add_one_of
+		add :: proc(caps: ^Adds_And_Tells, input: Child) -> Child {
+			if input.parent == 99 {
+				runik.tell(&caps.added, Added{input.parent})
+			}
+			return runik.create(&caps.rows, input)
+		}
+		listen :: proc(caps: ^Nothing) -> bool {return true}
 		runik.table(app, "children", Child)
 		runik.table(app, "parents", Parent)
+		runik.route(app, "GET /children", type_of(listen), listen, hears = {Added})
 		runik.route(app, "POST /children", type_of(add), add)
 	}, path), "")
 	defer runik.close(&shared.app)
+	hub := live.make_hub()
+	defer live.close_hub(&hub)
+	defer live.forget_all()
+	shared.app.hub = &hub
+	listens: live.Seat
+	live.sit_down(&hub, &listens, "0")
+	defer live.stand_up(&listens)
 	writers: [8]^thread.Thread
 	for &writer in writers {
 		writer = thread.create_and_start(proc() {
@@ -1605,6 +1633,9 @@ a_foreign_key_checked_at_the_end :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, shared.other, 0)
 	testing.expect_value(t, look(t, path, "select count(*), count(*) filter (where parent = 99) from children"), fmt.tprintf("%d 0", shared.saved))
+	nbio.tick(0)
+	testing.expect_value(t, listens.late, 0)
+	testing.expect_value(t, len(listens.kept), 0)
 }
 
 // ---- what a parameter is compared with

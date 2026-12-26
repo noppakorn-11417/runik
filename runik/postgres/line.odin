@@ -876,7 +876,7 @@ go_on :: proc(h: ^Held, line: ^Line) {
 			if h.tries == 1 {
 				if my.lane_is_busy && queue.len(my.lane) >= MOST_WAITING {
 					runik.say_lost(fmt.tprintf("more than %d requests wait to change rows that others change too", MOST_WAITING))
-					runik.went_on(t, .Lost)
+					runik.went_on(t, runik.not_saved(t))
 					return
 				}
 				if my.lane_is_busy {
@@ -895,7 +895,7 @@ go_on :: proc(h: ^Held, line: ^Line) {
 	step := runik.Step.Done
 	if h.fault.message != "" && ended == .Commit {
 		runik.say_lost(h.fault.message)
-		step = .Lost
+		step = .Lost if is_cut(h.fault) else runik.not_saved(t)
 	}
 	if ended == .Rollback && h.before != "" {
 		put_ids_back(h)
@@ -939,7 +939,7 @@ give_up :: proc(h: ^Held) {
 	} else {
 		runik.say_lost(why)
 	}
-	runik.went_on(h.turn, .Lost)
+	runik.went_on(h.turn, runik.not_saved(h.turn))
 }
 
 // watch_waiting sets the timer of the thread for the turn that waits longest, unless it is set. The queues go
@@ -1062,8 +1062,6 @@ refused :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 			q.taken = index
 		}
 		return .Taken
-	case "08000", "08003", "08006", "57P01", "57P02", "57P03":
-		return .Lost
 	case SERIALIZATION_FAILURE, DEADLOCK, LOCK_NOT_AVAILABLE:
 		// Only a question outside of a transaction gets here. It holds nothing, so it starts from nothing.
 		return .Again
@@ -1073,7 +1071,17 @@ refused :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 		}
 		q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", h.turn.app.patience)
 	}
-	return .Refused
+	return .Lost if is_cut(h.fault) else .Refused
+}
+
+// is_cut says whether a fault is one of the connection and not of the statement. Nobody knows then whether the server still
+// did what it was told.
+is_cut :: proc(fault: Fault) -> bool {
+	switch fault.state {
+	case "08000", "08003", "08006", "57P01", "57P02", "57P03":
+		return true
+	}
+	return false
 }
 
 // not_mine says whether the statement timeout that stopped a turn belongs to another statement. Postgres can

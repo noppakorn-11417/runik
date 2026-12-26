@@ -12,8 +12,9 @@ import "core:strings"
 //
 // A column with nothing in it holds "-". The caller is what a handler gets as `caps.caller`, as JSON. It is never a
 // token, and "-" where everybody may call. What a turn wrote is JSON too: [["put","notes",{"id":1,...}],["drop","notes",2]].
-// Every row is there once, as it is after the turn, in the order in which the turn first changed them. JSON escapes
-// tabs and newlines inside text, so splitting is safe.
+// Every row is there once, as it is after the turn, in the order in which the turn first changed them. Behind the rows
+// stands what it told to whoever listens at an address: ["tell","/teams/:team/notes/live",{"team":7,...}]. JSON escapes tabs
+// and newlines inside text, so splitting is safe.
 //
 // The answer of an operation with a page is what goes into the page. When it is one text, that text is the
 // whole page. A line without a route has only writes: rows that are there without any request, such as those
@@ -44,7 +45,7 @@ NOTHING :: "-"
 line_of :: proc(t: ^Turn, r: ^Route, input: string, is_page := false) -> string {
 	now, _ := time_text(t.now)
 	response := shown(t, is_page) if t.out.response != "" else NOTHING
-	writes := t.out.writes if t.out.writes != "" && t.kept else NOTHING
+	writes := t.out.writes if t.out.writes != "" && (t.kept || !t.begun) else NOTHING
 	caller := NOTHING
 	if r.caller != nil && t.caller != nil {
 		caller, _ = to_json({caller_of(t), r.caller})
@@ -110,23 +111,42 @@ written :: proc(t: ^Turn, changed: []Write) -> (writes: []Write, text: string, o
 			}
 		}
 	}
-	return list[:], write_writes(list[:]), true
+	return list[:], write_writes(list[:], t.tells[:t.told]), true
+}
+
+// rows_in leaves out what was told: a store only has rows.
+@(private)
+rows_in :: proc(writes: []Write) -> []Write {
+	rows := make([dynamic]Write, 0, len(writes))
+	for write in writes {
+		if write.told == nil {
+			append(&rows, write)
+		}
+	}
+	return rows[:]
 }
 
 // write_writes needs the JSON of every row to be there already.
 @(private)
-write_writes :: proc(writes: []Write) -> string {
-	if len(writes) == 0 {
+write_writes :: proc(writes: []Write, tells: []Telling = nil) -> string {
+	if len(writes) + len(tells) == 0 {
 		return ""
 	}
 	b := strings.builder_make()
 	for write, i in writes {
 		strings.write_string(&b, "[" if i == 0 else ",")
-		if write.row != nil {
+		switch {
+		case write.told != nil:
+			fmt.sbprintf(&b, `["tell","%s",%s]`, write.told.path, write.json)
+		case write.row != nil:
 			fmt.sbprintf(&b, `["put","%s",%s]`, write.table.name, write.json)
-		} else {
+		case:
 			fmt.sbprintf(&b, `["drop","%s",%d]`, write.table.name, i64(write.id))
 		}
+	}
+	for telling, i in tells {
+		strings.write_string(&b, "[" if len(writes) + i == 0 else ",")
+		fmt.sbprintf(&b, `["tell","%s",%s]`, telling.at.path, telling.text)
 	}
 	strings.write_byte(&b, ']')
 	return strings.to_string(b)
@@ -154,6 +174,22 @@ read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: strin
 		take(r, ',') or_return
 		name := read_word(r) or_return
 		take(r, ',') or_return
+		if verb == "tell" {
+			for &route in app.routes {
+				if route.hears != nil && route.path == name {
+					write.told = &route
+				}
+			}
+			if write.told == nil {
+				return write, wrong(r, fmt.aprintf("nobody can listen at %s", name))
+			}
+			type := type_info_of(write.told.hears)
+			what := new_value(type)
+			read_value(r, type, what) or_return
+			write.json, _ = to_json({what, type.id})
+			take(r, ']') or_return
+			return write, true
+		}
 		write.table = table_named(app, name)
 		if write.table == nil {
 			return write, wrong(r, fmt.aprintf("no table is called %s", name))
@@ -168,7 +204,7 @@ read_writes :: proc(app: ^App, text: string) -> (writes: []Write, problem: strin
 		case "drop":
 			read_value(r, type_info_of(Id), &write.id) or_return
 		case:
-			return write, wrong(r, fmt.aprintf("%s is neither put nor drop", verb))
+			return write, wrong(r, fmt.aprintf("%s is neither put nor drop nor tell", verb))
 		}
 		take(r, ']') or_return
 		return write, true
@@ -250,8 +286,8 @@ restore :: proc(app: ^App, path: string) -> (problem: string) {
 		if line_problem == "" {
 			writes, line_problem = read_writes(app, line.writes)
 		}
-		if line_problem == "" && len(writes) > 0 {
-			line_problem = app.adapter.trying.apply(app, writes)
+		if rows := rows_in(writes); line_problem == "" && len(rows) > 0 {
+			line_problem = app.adapter.trying.apply(app, rows)
 		}
 		if line_problem != "" {
 			return fmt.tprintf("%s:%d: %s", path, number, line_problem)
@@ -286,7 +322,7 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 		told.writes = write_writes(told.wrote)
 	}
 	if told.line.route == NOTHING {
-		if told.line.caller != NOTHING || told.line.input != NOTHING || told.line.status != NOTHING || told.line.response != NOTHING || len(told.wrote) == 0 {
+		if told.line.caller != NOTHING || told.line.input != NOTHING || told.line.status != NOTHING || told.line.response != NOTHING || len(told.wrote) == 0 || len(rows_in(told.wrote)) != len(told.wrote) {
 			problem = "a line without a route only has the rows that are there, in the last column"
 		}
 		return
@@ -479,8 +515,8 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 			fmt.sbprintln(journal, line_of(t, t.route, told.line.input, told.is_page))
 		}
 		// The store goes on from what the line says, whatever the handler did.
-		if !t.kept && len(told.wrote) > 0 {
-			if problem = app.adapter.trying.apply(app, told.wrote); problem != "" {
+		if rows := rows_in(told.wrote); !t.kept && len(rows) > 0 {
+			if problem = app.adapter.trying.apply(app, rows); problem != "" {
 				fmt.eprintfln("%s: the store cannot take what this line wrote: %s", at, problem)
 				return differences + 1
 			}

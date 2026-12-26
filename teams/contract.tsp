@@ -105,6 +105,12 @@ interface Sessions {
   end(): NoCookie<Session>;
 }
 
+/** Somebody has made a note. */
+model NoteMade {
+  team: int64;
+  note: Note;
+}
+
 @route("/teams/{team}/notes")
 @before(member)
 interface TeamNotes {
@@ -116,7 +122,14 @@ interface TeamNotes {
   @after(audit)
   @post
   @creates(Note)
+  @tells(NoteMade)
   create(@path team: int64, @minLength(1) @maxLength(80) title: string): Note | NoMember;
+
+  /** The newest notes of a team, and from then on every note that somebody makes. */
+  @get
+  @route("/live")
+  @reads(Note)
+  live(@path team: int64): Live<Note[], NoteMade> | NoMember;
 
   /** The newest notes with this in their title. Every message is what stands in the box for the search by now. */
   @messages

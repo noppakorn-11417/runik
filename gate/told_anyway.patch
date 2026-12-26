@@ -1,0 +1,19 @@
+Others hear of an operation that has failed.
+
+expect: test FAILED
+first: runik
+shows: :who_listens_hears_what_is_told()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -672,9 +672,7 @@
+ 	if app.record != nil && !t.stays {
+ 		write_record(t)
+ 	}
+-	if t.out.status < 300 && t.out.fault == "" {
+-		tell_others(t)
+-	}
++	tell_others(t)
+ 	next: ^Turn
+ 	if app.tries {
+ 		sync.guard(&app.line)

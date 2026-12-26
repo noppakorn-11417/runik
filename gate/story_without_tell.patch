@@ -1,0 +1,19 @@
+An operation without a table tells something, and its story does not say so.
+
+expect: test FAILED
+first: runik
+shows: :what_is_told_stands_in_a_story()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -639,9 +639,7 @@
+ 	t.out.now = t.now
+ 	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500 && !t.stays
+ 	if !t.begun {
+-		if keep && t.app.tries {
+-			t.out.writes = write_writes(nil, t.tells[:t.told])
+-		}
++
+ 		finished(t)
+ 		return
+ 	}

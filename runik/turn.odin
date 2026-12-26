@@ -13,6 +13,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
+import "live"
 
 App :: struct {
 	routes:      [dynamic]Route,
@@ -46,7 +47,9 @@ App :: struct {
 	quiet:       bool, // serve writes no line for each request
 	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
 	has_cookies: bool, // an operation takes the token of its caller from a cookie, or gives one out, see cookie.odin
-	has_messages: bool, // an operation has its turns from the messages of a WebSocket, see messages.odin
+	has_sockets: bool, // an operation has its turns from the messages of a WebSocket, or somebody can go on listening to one
+	hub:         ^live.Hub, // of whoever listens. nil while nobody serves the app
+	looks:       Looks, // when they are looked at again
 	plain_cookie: bool, // serve gives out one that works without HTTPS
 	origins:     []string, // other sites whose pages may call the app, as in https://www.example.com
 	headers:     [][2]string, // a name and a value, for pages and files of web
@@ -56,7 +59,7 @@ Outcome :: struct {
 	status:   int,
 	allow:    string, // for a 405: the methods this path does have
 	response: string, // JSON, empty when there is no body
-	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too
+	page:     string, // what goes to the client instead, when `content` says what it is: HTML or text. Then only a store to try things in has the JSON too, and somebody who goes on listening
 	content:  string, // the Content-Type of `page`, empty for JSON
 	cookie:   Maybe(string), // for the browser of the client: a new token, or "" when its cookie goes away
 	is_secret: bool, // a token goes out with it: nobody may keep it, and its length would tell something if it were compressed
@@ -106,6 +109,10 @@ Turn :: struct {
 	order:    []Part,
 	place:    int, // which of them runs now
 	given:    []rawptr, // what those before have returned, see Part.keeps. A run that starts again gives the same
+	tells:    [dynamic]Telling, // what its runs have told, for when all of it is saved
+	told:     int, // so many of them in this run
+	told_size: int, // bytes in all of them
+	stays:    bool, // it only finds out whether somebody may go on listening. Nothing of it is saved
 	goes_on:  bool, // one of them in this program has returned, and the next one can run
 
 	// The rest is how it gets there.
@@ -205,6 +212,7 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	contract(app)
 	if app.problem == "" {
 		order_parts(app)
+		find_rooms(app)
 	}
 	if app.problem == "" {
 		app.problem = unused_page(app)
@@ -220,7 +228,7 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	}
 	for r in app.routes {
 		app.has_cookies ||= .Cookie in r.takes || r.gives == .Cookie
-		app.has_messages ||= r.messages
+		app.has_sockets ||= r.messages || r.hears != nil
 	}
 	when MODULE != "" {
 		if module != nil {
@@ -260,6 +268,7 @@ close :: proc(app: ^App) {
 		delete(r.before)
 		delete(r.after)
 		delete(r.gifts)
+		delete(r.room)
 		delete(r.limit.counters)
 		for part in r.when_old {
 			delete(part.feeds)
@@ -438,8 +447,8 @@ start :: proc(t: ^Turn) {
 begin :: proc(t: ^Turn) {
 	context.allocator, context.temp_allocator = t.memory, t.memory
 	if t.order == nil {
-		t.order = t.route.when_old if t.is_old else t.route.order
-		if len(t.order) > 1 {
+		t.order = t.route.to_stay if t.stays else t.route.when_old if t.is_old else t.route.order
+		if len(t.order) > 1 || t.stays { // the handler of one that stays keeps its answer for steps that do not come
 			t.given = make([]rawptr, len(t.route.before) + 1)
 		}
 		when MISTAKES {
@@ -517,7 +526,12 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 			finished(t)
 		case .Refused, .Lost:
 			if t.kept {
-				unavailable(t, "the database did not answer, so the change may not be saved")
+				if step == .Lost {
+					unavailable(t, "the database did not answer, so the change may not be saved")
+					tell_others(t, UNSURE)
+				} else {
+					unavailable(t, "the database did not take the change, so nothing is saved")
+				}
 			}
 			finished(t)
 		case .Waits:
@@ -530,7 +544,7 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 run_handler :: proc(t: ^Turn) {
 	forget_run(t)
 	if t.heard.allocator.procedure == nil {
-		t.heard.allocator = t.memory
+		t.heard.allocator, t.tells.allocator = t.memory, t.memory
 	}
 	perform(t)
 	switch t.stop {
@@ -548,7 +562,7 @@ run_handler :: proc(t: ^Turn) {
 // its first line.
 @(private)
 forget_run :: proc(t: ^Turn) {
-	t.asked, t.stop, t.place = 0, .No, 0
+	t.asked, t.told, t.stop, t.place = 0, 0, .No, 0
 	t.failure, t.out = nil, {}
 	clear(&t.logged.buf)
 	t.chance = nil
@@ -573,6 +587,8 @@ again :: proc(t: ^Turn) {
 @(private)
 from_nothing :: proc(t: ^Turn) {
 	clear(&t.heard)
+	clear(&t.tells)
+	t.told_size = 0
 	for &answer in t.given {
 		answer = nil // the rows it came from may be others now
 	}
@@ -623,12 +639,18 @@ in_program :: proc(t: ^Turn) -> bool {
 @(private)
 ended :: proc(t: ^Turn) {
 	t.out.now = t.now
+	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500 && !t.stays
 	if !t.begun {
+		if keep && t.app.tries {
+			t.out.writes = write_writes(nil, t.tells[:t.told])
+		}
 		finished(t)
 		return
 	}
-	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500
 	if t.app.tries {
+		if keep && t.told > 0 {
+			t.out.writes = write_writes(nil, t.tells[:t.told])
+		}
 		if keep && t.route.writes {
 			if t.writes, t.out.writes, keep = written(t, t.app.adapter.trying.changed(t)); !keep {
 				fail(t, "a row that it wrote holds " + UNWRITABLE, t.route.name)
@@ -649,8 +671,11 @@ finished :: proc(t: ^Turn) {
 	app := t.app
 	t.out.log = strings.to_string(t.logged)
 	report(t)
-	if app.record != nil {
+	if app.record != nil && !t.stays {
 		write_record(t)
+	}
+	if t.out.status < 300 && t.out.fault == "" {
+		tell_others(t)
 	}
 	next: ^Turn
 	if app.tries {
@@ -732,7 +757,7 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	switch {
 	case !t.begun:
 		fail(t, "it asks for rows, and this app has no database")
-	case n >= MOST_QUESTIONS:
+	case n + t.told >= MOST_QUESTIONS:
 		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
 	case q.verb == .Create || q.verb == .Update:
 		// Nothing is stored that could not be read back.
@@ -1043,7 +1068,7 @@ caps_of :: proc(t: ^Turn) -> rawptr {
 	for grant in r.grants {
 		at := uintptr(caps) + grant.at
 		switch {
-		case grant.is_sql || grant.waits || grant.hashes:
+		case grant.is_sql || grant.waits || grant.hashes || grant.tells != nil:
 			(^^Turn)(at)^ = t
 		case grant.table == nil:
 			(^Time)(at)^ = t.now
@@ -1200,7 +1225,7 @@ answer :: proc(t: ^Turn, data: rawptr) {
 		return
 	}
 	kind := body_kind(type_info_of(t.route.data))
-	if (t.route.page == nil && kind == .Json) || t.app.tries {
+	if (t.route.page == nil && kind == .Json) || t.route.hears != nil || t.app.tries {
 		ok: bool
 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
 			fail(t, "the response holds " + UNWRITABLE)

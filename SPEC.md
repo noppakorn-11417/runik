@@ -148,6 +148,44 @@ What stands in the path and in the query comes once, with the `GET` that asks fo
 
 In `openapi.json` the address has the `GET` that asks for the WebSocket, and `x-messages` says what a client sends and what comes back, because OpenAPI has no words for that.
 
+### Telling others
+
+An operation can tell something to everybody who listens at an address. `@tells` says what it tells. A `Live` in the answer of a `GET` says that somebody can go on listening there, and to what:
+
+```typespec
+model NoteMade {
+  team: int64;
+  note: Note;
+}
+
+@get
+@route("/live")
+@reads(Note)
+live(@path team: int64): Live<Note[], NoteMade> | NoMember;
+
+@post
+@creates(Note)
+@tells(NoteMade)
+create(@path team: int64, title: string): Note | NoMember;
+```
+
+The handler of `create` says `runik.tell(&caps.note_made, Note_Made{input.team, note})`. Whoever asks `/teams/7/notes/live` for a WebSocket gets the notes as the first message, and then every `NoteMade` of team 7, as text. Without the wish for a WebSocket it is a `GET` like any other, and its handler does not know the difference.
+
+- **Who hears it stands in what is told.** The parameters in the path of the address are fields of the model, by name and type. It goes to everybody at the address that they give, and each model is heard at one address.
+- **It goes out when the whole turn is saved.** Nobody hears of an operation that fails, and one that starts again has told nothing before. Telling asks the database nothing, so an operation without a table can do it too. So can a step, and an operation with `@messages`. A `GET` cannot, because any page can send one.
+- **Nobody misses something and does not know.** Everybody at an address hears all that is told there, in the same order, or their connection ends. They count as there before the `GET` runs. So something can be in the first message and come once more behind it, and a page has to expect that: `teams/web/notes.js` looks at the id. When a connection has ended, the page comes back, and the new first message has what it missed. `teams/web/listen.js` does that, and can be copied as it is.
+- **Two requests at the same time** may be told the other way round than they were saved. Where that matters, the row counts its changes, and what is told has the number.
+- **Whoever listens is looked at again,** although they send nothing: as soon as their login is older than `@every` says, or every five minutes where nothing says it. The turn that has let them in runs once more, down to its handler, and nothing of it is saved. When it fails, the connection ends with 4000 and the status, such as 4401 after a logout and 4403 for somebody who has left the team. When nobody can say, as without a database, what is told waits until somebody can, and after five minutes the connection ends with 4503. An address without a login and without steps is open to everybody, and nobody there is looked at again.
+- **When the database does not say whether a change was saved,** the client that sent it gets a 503 as always. Everybody who would have heard of it gets a 4503, and comes back to see. When it was surely not saved, they hear nothing.
+- **Every message is JSON,** also the first one of an operation that answers a `GET` with a bare text: a WebSocket has nothing that could say what it is.
+- **Only this process hears it.** So an app with a `Live` has to run as one process. With two behind a proxy, somebody misses what is told in the other one, and nothing says so. Nobody is told either when something else than the app changes a row.
+- **How much.** One request can tell 1 MB in all, and each time counts as one of the 1,000 questions that it may ask. When 1 MB waits for a client, it is not told any more: the connection ends without a word, and the log says 4408. Whoever only listens and sends a message all the same gets a 1008.
+- **What does not go together** is refused by `./generate`: a `Live` for another verb than `GET`, one whose first message is `bytes` or a page, a model that nobody hears, that is heard twice, or that has no field for a parameter of the path.
+
+In a story and in a record it stands behind the rows, in the column `writes`: `["tell","/teams/:team/notes/live",{"team":7,"note":{...}}]`. So `caught` notices when a handler forgets to tell. In `openapi.json` the `GET` has `x-live` for what comes behind its answer.
+
+### The end of a connection
+
 When a connection ends, the close frame says why:
 
 | Code | When | What a client does |
@@ -155,14 +193,19 @@ When a connection ends, the close frame says why:
 | 1001 | the app ends, such as for a new version | comes again |
 | 1002, 1007 | the client broke the protocol, or sent a text that is no UTF-8 | has a mistake to fix |
 | 1003 | it sent binary where the contract wants text | has a mistake to fix |
+| 1008 | it sent a message to an address where it can only listen | has a mistake to fix |
 | 1009 | its message was larger than 1 MB | sends less at once |
 | 4401 | its login is over | logs in |
 | 4408 | its message took too long to arrive | comes again |
-| 4000 and another status | the message failed, and an answer of this kind has no place for that | what it does after this status |
+| 4503 | nobody can say whether it may still listen, or whether it has heard everything, or there is no memory for its message or for its answer | comes again |
+| 4000 and another status | the message failed, and an answer of this kind has no place for that, or it may not listen any more | what it does after this status |
 
-The log has a line for the request with a 101, one for every message, and one for the end, which has the id of the first: `4k2-a17 WS /ws closed 1001 after 12.3s, messages: 5 in, 5 out`. A 1005 there is a goodbye without a code, and a 1006 is an end without a goodbye. A 4408 is also there when the client did not read what waits for it, or gave no sign of life. Then the connection ends without a word.
+Whoever comes again waits a moment first, longer each time, and not as long as all the others: when an app starts again, all of its clients come back to it.
 
-- A message can have 1 MB, and has 20 seconds to arrive, and one more for each 500 bytes that have come.
+The log has a line for the request with a 101, one for every message, and one for the end, which has the id of the first: `4k2-a17 WS /ws closed 1001 after 12.3s, messages: 5 in, 5 out`. A 1005 there is a goodbye without a code, and a 1006 is an end without a goodbye. A 4408 is also there when the client did not read what waits for it, or gave no sign of life. Then the connection ends without a word. What was told counts as out, and a look at somebody who listens has no line.
+
+- A message can have 1 MB, and has 20 seconds to arrive, and one more for each 500 bytes that have come. But nobody waits longer than 20 seconds for the next byte.
+- What waits to be read or to go out counts with the requests of the thread. Who needs more than there is has to leave, and half of it is for those who need little.
 - When 1 MB of answers waits for a client, no more of its messages are read until it has taken some.
 - A client that says nothing gets a ping within 30 seconds, and has to give a sign of life by the next one. Every browser does that by itself.
 
@@ -393,7 +436,7 @@ time  caller  operation  input  status  response  writes
 - `caller` is who sends the request, as JSON with what the handler gets in `caps.caller`. It is never a token, so stories and `replay` need no key. For an operation that everybody may call it is `-`. When it is `-` for one that needs a login, the answer is the 401 of the framework.
 - For an operation that answers with a token, `response` is what is in it.
 - A step can be asked by itself: `operation` is its name, as in `step member`, and `input` its parameters. At an operation the stories have to show each failure of its steps. That a step succeeds counts wherever it ran.
-- `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`.
+- `writes` is the rows that changed, each once and as it is at the end of the turn, in the order in which they were first touched: `["put", table, row]` or `["drop", table, id]`. Behind them stands what it [told others](#telling-others), in its order: `["tell", address, value]`.
 - Stories, replays and records use a place of their own. On Postgres that is a schema called `runik_try_<number>` in the database that `DATABASE_URL` names, and on SQLite a file in the folder of the machine for temporary files. It starts empty, does not touch the rows of the app, and is gone at the end. If the program dies on the way, the next run deletes it.
 - When the file of `--record` is there already, the app starts from the rows that the file tells of, and adds its lines at the end.
 - After each line, `replay` makes the rows what the file says. So one difference does not make the later lines differ too.
@@ -456,6 +499,6 @@ For an app on Postgres, `./check`, the stories and `./fuzz` use `runik_test` in 
 - A record keeps inputs and responses as text, secrets included. So it is for trying an app, and not for production.
 - An `id` does not say which row was saved first. A client that asks only for what is "newer than the last id I saw" may miss a row that was saved later. Let it ask for a few from before that as well.
 - There is no limit yet on a query that takes a lot of disk space in the database, only the 5 seconds.
-- WebSockets are not there over HTTPS yet, and an operation cannot tell anybody but its own client something.
+- WebSockets are not there over HTTPS yet, and what an operation tells is only heard in the same process.
 - Nobody outside can work out a random number, but a record has the seed. So a random number is not for passwords or tokens. `core:crypto` is not in `vocabulary.txt` yet.
 - The log has no limit per second yet, so a handler that writes a lot in a loop makes stderr long. In the sandbox there is the limit of 16 MB for each turn.

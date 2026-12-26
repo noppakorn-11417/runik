@@ -62,10 +62,10 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@messages", "@hashes", "@atMost", "@useAuth", "@before", "@after",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@messages", "@tells", "@hashes", "@atMost", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
-  Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@hashes", "@useAuth"],
+  Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@tells", "@hashes", "@useAuth"],
   StepParameter: [...DOCS, "@answer"],
   Model: [...DOCS, "@table", "@data", "@index", "@token"],
   Enum: DOCS,
@@ -108,6 +108,8 @@ export function readContract(program, lib) {
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
   const messages = program.stateSet(lib.stateKeys.messages);
+  const hears = program.stateMap(lib.stateKeys.hears);
+  const tells = program.stateMap(lib.stateKeys.tells);
   const hashes = program.stateSet(lib.stateKeys.hashes);
   const limits = program.stateMap(lib.stateKeys.limits);
   const tokens = program.stateMap(lib.stateKeys.tokens);
@@ -193,6 +195,10 @@ export function readContract(program, lib) {
         }
         if (failures.has(type) || isFailure(type)) {
           contradict(target, "a failure is something to return, not something to keep");
+          return "int";
+        }
+        if (hears.has(type)) {
+          contradict(target, "a Live is a whole answer, and nothing to keep");
           return "int";
         }
         if (type.name === "") {
@@ -354,7 +360,7 @@ export function readContract(program, lib) {
     for (const property of type.properties.values()) {
       if (holds(property.type, (inner) => inner === type)) refuse(property, `${type.name} cannot be inside of itself: give a list of them, each with the id of the one above it, or use unknown`);
     }
-    contract.models.push({ name, docs: docs(type), fields: readFields(type) });
+    contract.models.push({ name, inDocument: getTypeName(type, { namespaceFilter: (space) => space !== namespace }), docs: docs(type), fields: readFields(type) });
   }
 
   for (const [type, name] of failures) {
@@ -436,7 +442,11 @@ export function readContract(program, lib) {
   const lookUp = readLookUp();
   contract.lookUp = lookUp;
   const callable = operations.filter(({ operation }) => !stepOps.has(operation));
+  const heard = new Map(); // a model that is told, and the operation at whose address it is heard
   for (const http of callable) contract.operations.push(readOperation(http));
+  for (const [op, told] of tells) {
+    for (const model of told) if (models.has(model) && !heard.has(model)) contradict(op, `nobody can hear ${model.name}: no operation answers with a Live that has it`);
+  }
   // An address has one GET, and the request for a WebSocket is one.
   const isGet = ({ verb, operation }) => verb === "get" || messages.has(operation);
   const anyNames = (path) => path.replace(/\{[^}]*\}/g, "{}");
@@ -587,6 +597,7 @@ export function readContract(program, lib) {
     });
     const caps = readCaps(op);
     const answers = readAnswers(op, caps);
+    if (answers.hears !== undefined) contradict(op, "a step has no address, so nobody can go on listening to it");
     if (answers.gives === "NoCookie") contradict(op, "a step takes no cookie away: that is for the operation");
     else if (answers.gives !== undefined) contradict(op, `a step gives no token to the client: return ${answers.data} itself`);
     return {
@@ -598,6 +609,7 @@ export function readContract(program, lib) {
       docs: docs(op),
       caps,
       gifts: [],
+      tells: readTells(op, []),
       input,
       waits: false,
       hashes: hashes.has(op),
@@ -620,7 +632,7 @@ export function readContract(program, lib) {
     }
     const { model } = contract.token;
     if (step.data !== model) contradict(first, `@every looks up again who is calling, so it returns a ${model}`);
-    if (step.caps.some(({ rights }) => rights.some((right) => right !== "Read"))) contradict(first, "a step with @every only looks, so it may read and nothing else");
+    if (step.caps.some(({ rights }) => rights.some((right) => right !== "Read")) || step.tells.length > 0) contradict(first, "a step with @every only looks, so it may read and nothing else");
     const known = contract.models.find(({ name }) => name === model).fields;
     for (const { wire, type, from, said } of step.input) {
       const field = known.find((field) => field.wire === wire);
@@ -736,6 +748,7 @@ export function readContract(program, lib) {
       const may = step.caps.flatMap(({ rights }) => rights);
       if (verb === "get" && isBefore && may.some((right) => right !== "Read")) contradict(op, `before the handler of a GET nothing may change, and the step ${step.step} may write`);
       if (verb === "get" && !isBefore && may.some((right) => !["Read", "Create"].includes(right))) contradict(op, `after the handler of a GET a step may read and add rows, and the step ${step.step} may do more`);
+      if (verb === "get" && step.tells.length > 0) contradict(op, `any page can send a GET, so nothing is told at one, and the step ${step.step} tells something`);
       if (waits.has(op) && isBefore && step.caps.some((cap) => !cap.data)) contradict(op, `@waits has to come before the first question to the database, and the step ${step.step} asks it before the handler runs`);
     }
   }
@@ -769,6 +782,10 @@ export function readContract(program, lib) {
       if (!contract.models.some((model) => model.name === answers.data)) contradict(op, "what goes into a page is a model, so that its values have names");
     }
     if (messages.has(op)) checkMessages(op, answers);
+    if (answers.hears !== undefined) checkLive(op, verb, input, answers);
+    const gifts = before.filter((step) => step.data !== "" && step !== lookUp).map((step) => ({ name: step.field, type: step.data }));
+    const told = readTells(op, gifts);
+    if (verb === "get" && told.length > 0) contradict(op, "any page can send a GET, so nothing is told at one");
     return {
       name,
       handler,
@@ -776,7 +793,8 @@ export function readContract(program, lib) {
       pattern: `${verb.toUpperCase()} ${http.path.replace(/\{([^}]+)\}/g, ":$1")}`,
       docs: docs(op),
       caps,
-      gifts: before.filter((step) => step.data !== "" && step !== lookUp).map((step) => ({ name: step.field, type: step.data })),
+      gifts,
+      tells: told,
       before,
       after,
       input,
@@ -787,6 +805,7 @@ export function readContract(program, lib) {
       takes,
       login: carriersOf(op).map(loginPageOf).find((page) => page !== ""),
       ...answers,
+      hears: models.get(answers.hears),
     };
   }
 
@@ -799,6 +818,38 @@ export function readContract(program, lib) {
     if (gives !== undefined) contradict(op, "a message has an answer, and that cannot be a token: somebody logs in with a request");
     const answer = contract.models.find((model) => model.name === data);
     if (answer?.fields.some(({ wire }) => wire === "error")) contradict(op, `by the field error a client knows that a message has failed, and ${data} has one too`);
+  }
+
+  // What somebody can go on listening to is the answer of a GET, and who hears what is told stands in its path.
+  function checkLive(op, verb, input, { hears: then, data }) {
+    if (messages.has(op)) contradict(op, "every message has an answer of its own, so nothing comes behind one: leave out the Live, or @messages");
+    else if (verb !== "get") contradict(op, `somebody goes on listening after a GET, and this is a ${verb.toUpperCase()}`);
+    if (pages.has(op)) contradict(op, "somebody goes on listening to JSON, and not to a page");
+    if (waits.has(op)) contradict(op, "an operation that somebody goes on listening to cannot have @waits");
+    if (data === SCALARS.bytes) contradict(op, "the first message is a text, so it cannot be bytes");
+    if (then === null) return; // it was refused already
+    const { name, fields } = contract.models.find((model) => model.name === models.get(then));
+    if (heard.has(then)) contradict(op, `${name} is heard at another address already: give this one a model of its own`);
+    heard.set(then, op);
+    for (const { wire, type } of input.filter(({ isInPath }) => isInPath)) {
+      const field = fields.find((field) => field.wire === wire);
+      if (field?.type !== type) contradict(op, `who hears a ${name} stands in the path, and ${field === undefined ? `it has no field ${wire}` : `its field ${wire} has another type than there`}`);
+    }
+  }
+
+  // What an operation or a step may tell, with the names that this has in its caps.
+  function readTells(op, gifts) {
+    const told = [...new Set(tells.get(op) ?? [])];
+    return told.flatMap((model) => {
+      if (!models.has(model)) {
+        refuse(op, `${model.name} is told, and it is no model of the service`);
+        return [];
+      }
+      const type = models.get(model);
+      const name = snake(type);
+      if ([...tables.values(), ...OF_CAPS, ...gifts.map((gift) => gift.name)].includes(name) || KEYWORDS.has(name)) contradict(op, `a handler tells ${type} with caps.${name}, and that is something else already: give the model another name`);
+      return [{ name, type }];
+    });
   }
 
   // How often somebody may ask an operation, by a field of what they send.
@@ -862,6 +913,7 @@ export function readContract(program, lib) {
           needsScalar(property);
           if (property.optional) refuse(property, "a part of the path is always there");
           add(property, part.options.name);
+          fields.at(-1).isInPath = true;
           break;
         case "query":
           needsScalar(property);
@@ -906,7 +958,7 @@ export function readContract(program, lib) {
     const errors = [];
     const taken = [];
     const answers = [];
-    let gives;
+    let gives, hearsThen; // the model behind the first message, or null for something that is none
     const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
     for (const type of parts) {
@@ -923,6 +975,11 @@ export function readContract(program, lib) {
         answers.push(type.name === "NoCookie" ? program.checker.voidType : holdsCaller.get(type));
         if (holdsCaller.get(type) !== token) contradict(op, `${holdsCaller.get(type).name} is not what a token holds: put @token("30d") on the model that is`);
         if (loginPageOf(type) !== "") contradict(op, `an answer sends nobody to ${loginPageOf(type)}: that page stands in the @useAuth of the operations that need a login`);
+      } else if (hears.has(type)) {
+        hearsThen = models.has(hears.get(type)) ? hears.get(type) : null;
+        if (hearsThen === null) refuse(op, `what comes behind the first message is a model of the service, and ${getTypeName(hears.get(type))} is none`);
+        else keepHash(hearsThen, op);
+        answers.push(type.properties.get("_").type);
       } else answers.push(type);
     }
     for (const { failure, table } of uniquesWith("Create")) {
@@ -935,6 +992,6 @@ export function readContract(program, lib) {
     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
     keepHash(answers[0], op);
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives };
+    return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives, hears: hearsThen };
   }
 }

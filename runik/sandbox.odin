@@ -927,6 +927,23 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 			return stop(v, STOPPED)
 		}
 		return prepare(v, {type = type_info_of(Password_Answer), values = one_value(new_clone(Password_Answer{hashed.made, hashed.is_right}))})
+	case .Tell:
+		type: typeid
+		for grant in r.grants {
+			if grant.tells != nil && transmute(i64)grant.tells == i64(q.id) {
+				type = grant.tells
+			}
+		}
+		if type == nil {
+			return stop(v, "it tells something that its operation has no @tells for")
+		}
+		what := new_value(type_info_of(type))
+		copy_out(v, memory, q.value, type_info_of(type), what, 0) or_return
+		if q.used > u64(len(memory)) {
+			return stop(v, "it was given more memory than there is")
+		}
+		v.used = int(q.used)
+		return tell_when_saved(t, type, what) || stop(v, STOPPED)
 	case .Crash:
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
@@ -957,6 +974,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 		.Gift     = {},
 		.Hash     = {},
 		.Fits     = {},
+		.Tell     = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}

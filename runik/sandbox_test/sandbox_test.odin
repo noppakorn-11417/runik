@@ -100,6 +100,30 @@ a_handler_knows_its_caller :: proc(t: ^testing.T) {
 	}
 }
 
+// What a handler tells comes out of the sandbox once and as it was when it told it, although it starts again after every
+// question that it asks.
+@(test)
+what_is_told_is_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	native, inside: runik.App
+	testing.expect_value(t, runik.open(&native, contract), "")
+	defer runik.close(&native)
+	expect_open(t, &inside)
+	defer runik.close(&inside)
+	TOLD :: `["tell","/rooms/:room",{{"room":7,"text":"%s"%s}}]`
+	ROW :: `,"thing":{{"id":%d,"name":"written first","tags":["as it was"],"last":"none"}}`
+	for app in ([]^runik.App{&native, &inside}) {
+		for _ in 0 ..< 2 {
+			testing.expect_value(t, ask(app, .none).status, 200)
+		}
+		app.tries = true // so that the outcome says what was told
+		out, _ := runik.call(app, "POST", "/rooms/7", `{"text":"ไข่ \"six\""}`)
+		testing.expect_value(t, out.status, 204)
+		testing.expect_value(t, out.fault, "")
+		testing.expect_value(t, out.writes, fmt.aprintf("[" + TOLD + "," + TOLD + "," + TOLD + "," + TOLD + "]", "soon", "", `ไข่ \"six\"`, fmt.aprintf(ROW, 1), `ไข่ \"six\"`, fmt.aprintf(ROW, 2), "2 in all", ""))
+	}
+}
+
 // A turn with steps gives the same in the sandbox, where it starts again after every question that any of them asks,
 // as in this program, where none of them ever starts again.
 @(test)
@@ -629,6 +653,8 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $ask_for (i64.const 14) (i64.const 0) (i64.const 0))`, "list: it asks who is calling, and its caps have no caller"},
 		{`(call $ask_for (i64.const 16) (i64.const 0) (i64.const 0))`, "list: it asks about a password, and its operation has no @hashes"},
 		{`(call $ask_for (i64.const 17) (i64.const 0) (i64.const 0))`, "list: it asks about a password, and its operation has no @hashes"},
+		// POST /rooms/:room may tell a Shout, and this one may not.
+		{fmt.aprintf(`(call $put (i32.const 16) (i64.const %d)) (call $ask_for (i64.const 18) (i64.const 0) (i64.const 512))`, transmute(i64)typeid_of(Shout)), "list: it tells something that its operation has no @tells for"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.
@@ -713,6 +739,23 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), strings.concatenate({c.turn, " ", FINISH})))
 		testing.expect_value(t, runik.open(&app, contract, module = module), "")
 		out, _ := runik.call(&app, "POST", "/json", `{"k":0,"document":null}`)
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
+		runik.close(&app)
+	}
+
+	// What POST /rooms/7 tells has a type at 16 and lies at 512.
+	for c in ([]struct {
+			type:        typeid,
+			turn, fault: string,
+		} {
+			{Thing, ``, "shout: it tells something that its operation has no @tells for"},
+			{Shout, `(call $put (i32.const 520) (i64.const 65530)) (call $put (i32.const 528) (i64.const 9000))`, "shout: it points outside its memory"},
+			{Shout, `(call $put (i32.const 600) (i64.const 7))`, "shout: it has a value that is neither there nor missing"},
+		}) {
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), fmt.aprintf(`(call $put (i32.const 16) (i64.const %d)) %s (call $ask_for (i64.const 18) (i64.const 0) (i64.const 512))`, transmute(i64)c.type, c.turn)))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "POST", "/rooms/7", `{"text":"a"}`)
 		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
 		runik.close(&app)
 	}
@@ -853,6 +896,9 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 	FIND :: 1
 	CREATE :: 2
 	WAIT :: 13
+	// It tells a Shout, which is at 1024, and then asks for rows.
+	TELL :: `(call $put (i32.const 16) (i64.const %d)) %s (call $ask_for (i64.const 18) (i64.const 1024))`
+	shout := transmute(i64)typeid_of(Shout)
 	cases := []struct {
 		verb:    int,
 		changes: string,
@@ -872,6 +918,8 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 		// The time of a wait is in its limit.
 		{WAIT, ``, 9, true},
 		{WAIT, `(call $put (i32.const 32) (i64.add (global.get $n) (i64.const 1)))`, 9, false},
+		{FIND, fmt.aprintf(TELL, shout, ``), 9, true},
+		{FIND, fmt.aprintf(TELL, shout, `(call $put (i32.const 1024) (global.get $n))`), 9, false},
 	}
 	for c in cases {
 		app: runik.App
@@ -879,10 +927,12 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 		path, body := "/wrong", `{"way":"none","number":0}`
 		if c.verb == WAIT {
 			path, body = "/pause", `{"us":0,"late":false,"says":false}`
+		} else if strings.contains(c.changes, "(i64.const 18)") {
+			path, body = "/rooms/7", `{"text":"a"}`
 		}
 		out, _ := runik.call(&app, "POST", path, body)
 		if c.same {
-			testing.expectf(t, out.status == 200, "%d %s\n  gave %d %s", c.verb, c.changes, out.status, out.fault)
+			testing.expectf(t, out.status < 300, "%d %s\n  gave %d %s", c.verb, c.changes, out.status, out.fault)
 		} else {
 			testing.expectf(t, strings.contains(out.fault, ": it asked something else when it started again"), "%d %s\n  gave %d %s %s", c.verb, c.changes, out.status, out.fault, out.response)
 		}

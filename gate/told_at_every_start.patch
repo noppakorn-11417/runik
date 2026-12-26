@@ -1,0 +1,17 @@
+A handler that starts again tells the same once more, and everybody hears it twice.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :what_is_told_is_the_same_in_the_sandbox()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -560,7 +560,7 @@
+ // its first line.
+ @(private)
+ forget_run :: proc(t: ^Turn) {
+-	t.asked, t.told, t.stop, t.place = 0, 0, .No, 0
++	t.asked, t.stop, t.place = 0, .No, 0
+ 	t.failure, t.out = nil, {}
+ 	clear(&t.logged.buf)
+ 	t.chance = nil

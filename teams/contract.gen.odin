@@ -56,6 +56,12 @@ Session :: struct {
 	role:  Role,
 }
 
+// Somebody has made a note.
+Note_Made :: struct {
+	team: i64,
+	note: Note,
+}
+
 // Nobody has this address, or it has another password. The answer does not say which.
 Wrong_Password :: distinct runik.Failure(401)
 // The login of the caller is over: they have logged out, or are no user any more.
@@ -153,17 +159,35 @@ Team_Notes_List_Request :: struct {
 
 // POST /teams/:team/notes
 // Before it: member, which can answer No_Member. After it: audit.
+// Whoever listens at /teams/:team/notes/live hears a Note_Made that it tells.
 Team_Notes_Create :: #type proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note
 Team_Notes_Create_Caps :: struct {
-	now:    runik.Time,
-	caller: Session,
-	member: Member,
-	notes:  runik.Cap(Note, Note_Id, {.Create}, runik.No_Failure),
-	sql:    runik.Sql({.Create}, runik.No_Failure),
+	now:       runik.Time,
+	caller:    Session,
+	member:    Member,
+	note_made: runik.Tell(Note_Made),
+	notes:     runik.Cap(Note, Note_Id, {.Create}, runik.No_Failure),
+	sql:       runik.Sql({.Create}, runik.No_Failure),
 }
 Team_Notes_Create_Request :: struct {
 	team:  i64,
 	title: string `rule:"min=1 max=80"`,
+}
+
+// GET /teams/:team/notes/live
+// The newest notes of a team, and from then on every note that somebody makes.
+// Before it: member, which can answer No_Member.
+// Over a WebSocket this is the first message, and every Note_Made that somebody tells comes behind it.
+Team_Notes_Live :: #type proc(caps: ^Team_Notes_Live_Caps, input: Team_Notes_Live_Request) -> []Note
+Team_Notes_Live_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+Team_Notes_Live_Request :: struct {
+	team: i64,
 }
 
 // WS /teams/:team/notes/search
@@ -200,6 +224,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
+	runik.route(app, "GET /teams/:team/notes/live", Team_Notes_Live, team_notes_live, takes = {.Cookie}, login = "/login.html", hears = {Note_Made}, before = {"member"})
 	runik.route(app, "WS /teams/:team/notes/search", Team_Notes_Search, team_notes_search, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {

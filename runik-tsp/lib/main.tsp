@@ -160,6 +160,28 @@ extern dec page(target: Operation, file: valueof string);
 extern dec waits(target: Operation);
 
 /**
+ * An answer for whoever wants to go on listening: `live(@path team: int64): Live<Note[], NoteMade>`. The request can ask
+ * for a WebSocket. Then `First` is the first message, and every `Then` that an operation tells comes behind it. A request
+ * that does not ask for one is an ordinary GET, and gets `First`.
+ *
+ * The parameters in the path are fields of `Then`, by name and type, and they say who hears it: `{ team: 7, ... }` goes to
+ * everybody at `/teams/7/notes/live`. Each model is heard at one address.
+ */
+@hears(Then)
+model Live<First, Then extends {}> {
+  @TypeSpec.Http.body _: First;
+}
+
+/** What comes behind the first message. Only for the model above. */
+extern dec hears(target: Model, then: Model);
+
+/**
+ * The handler may tell this, with `runik.tell`. It goes out once everything is saved, to whoever listens at the address
+ * that has it in its `Live`. Nobody hears of an operation that failed.
+ */
+extern dec tells(target: Operation, ...models: Model[]);
+
+/**
  * The address is a WebSocket, and every message is a turn of this operation. What stands in the path and in the query
  * comes once, with the request for it, and everything else with each message, as it would in a body. The answers come in
  * the order of the messages, and by its field `error` a client knows that a message has failed.

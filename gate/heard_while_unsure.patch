@@ -1,0 +1,16 @@
+Nobody can say whether somebody may still listen, and they go on hearing everything.
+
+expect: test FAILED
+first: runik
+shows: :who_listens_is_looked_at_again()]
+
+--- a/runik/listen.odin
++++ b/runik/listen.odin
+@@ -294,7 +294,6 @@
+ 			return
+ 		}
+ 	}
+-	l.seat.waits = true
+ 	turn := Turn {
+ 		app    = app,
+ 		route  = l.who.route,

@@ -1,0 +1,35 @@
+Somebody sits down in their room when their first message is there. What was told while that was worked out, they never hear.
+
+expect: test FAILED
+first: runik
+shows: :what_is_told_meanwhile_comes_behind_the_answer()]
+
+--- a/runik/listen.odin
++++ b/runik/listen.odin
+@@ -170,7 +170,6 @@
+ 		forget(&l.talk)
+ 		return no_room(), true
+ 	}
+-	live.sit_down(&front.hub, &l.seat, room_of(t.route, t.input))
+ 	return
+ }
+ 
+@@ -186,6 +185,7 @@
+ 	if t.out.status < 300 && t.out.fault == "" {
+ 		l.first = strings.clone(t.out.page if t.out.content != "" else t.out.response, store_allocator())
+ 		keep_what_was_found(&l.talk, t)
++		live.sit_down(&l.front.hub, &l.seat, room_of(t.route, t.input))
+ 		if live.open(ctx, l.wish, &l.front.listeners, l) {
+ 			when DEV {
+ 				dev_leave()
+@@ -198,7 +198,9 @@
+ 		delete(l.first, store_allocator())
+ 		t.out = no_room()
+ 	}
+-	live.stand_up(&l.seat)
++	if l.seat.table != nil {
++		live.stand_up(&l.seat)
++	}
+ 	forget(&l.talk)
+ 	return false
+ }

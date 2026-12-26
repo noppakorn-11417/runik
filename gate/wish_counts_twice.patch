@@ -1,0 +1,18 @@
+In an app without logins the request for a WebSocket comes in twice, and @atMost counts it both times.
+
+expect: test FAILED
+first: runik
+shows: :a_wish_for_a_socket_counts_once()]
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -242,6 +242,9 @@
+ 		over   = answered,
+ 	}
+ 	fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body))
++	if fits && known == nil {
++		_, fits = count_turn(&turn)
++	}
+ 	if known == nil && turn.route != nil && (turn.route.messages || turn.route.hears != nil && live.is_wanted(ctx)) {
+ 		// Nobody stands in front of an app without logins. Who wants a WebSocket goes there now, and comes back.
+ 		when DEV {

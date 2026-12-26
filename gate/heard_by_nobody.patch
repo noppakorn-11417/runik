@@ -1,0 +1,19 @@
+An operation tells something that nobody can hear, and the contract says nothing about it.
+
+expect: test FAILED
+first: emitter
+shows: nobody can hear
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -443,9 +443,7 @@
+   const callable = operations.filter(({ operation }) => !stepOps.has(operation));
+   const heard = new Map(); // a model that is told, and the operation at whose address it is heard
+   for (const http of callable) contract.operations.push(readOperation(http));
+-  for (const [op, told] of tells) {
+-    for (const model of told) if (models.has(model) && !heard.has(model)) contradict(op, `nobody can hear ${model.name}: no operation answers with a Live that has it`);
+-  }
++
+   // An address has one GET, and the request for a WebSocket is one.
+   const isGet = ({ verb, operation }) => verb === "get" || messages.has(operation);
+   const anyNames = (path) => path.replace(/\{[^}]*\}/g, "{}");

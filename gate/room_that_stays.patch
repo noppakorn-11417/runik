@@ -1,0 +1,17 @@
+A room stays when everybody has left it. Each address that somebody ever listened at is in memory for good.
+
+expect: test FAILED
+first: runik/live
+shows: expected len(trial.hub.rooms) to be 0
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -242,7 +242,7 @@
+ 	sync.guard(&hub.lock)
+ 	room := table.room
+ 	remove(&room.tables, table)
+-	if len(room.tables) == 0 {
++	if len(room.tables) < 0 {
+ 		delete_key(&hub.rooms, room.name)
+ 		delete(room.tables)
+ 		delete(room.name)

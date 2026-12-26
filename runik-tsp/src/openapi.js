@@ -89,9 +89,10 @@ function dropUnused(document) {
 }
 
 export async function writeOpenApi(program, contract) {
+  const isLive = contract.operations.some(({ hears }) => hears !== undefined);
   const [{ document, diagnostics }] = await getOpenAPI3(program, {
     "openapi-versions": ["3.1.0"],
-    "omit-unreachable-types": true,
+    "omit-unreachable-types": !isLive, // what comes behind a first message is in no answer. The rest is dropped below
     "seal-object-schemas": true,
   });
   program.reportDiagnostics(diagnostics);
@@ -120,7 +121,7 @@ export async function writeOpenApi(program, contract) {
   const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
   for (const { path } of contract.steps) delete document.paths[path];
 
-  for (const { pattern, verb: written, input, page, takes, login, gives, limit } of contract.operations) {
+  for (const { pattern, verb: written, input, page, takes, login, gives, hears, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
     const operation = place[written];
@@ -142,7 +143,7 @@ export async function writeOpenApi(program, contract) {
       delete responses["200"];
       responses["204"] = COOKIES[gives];
     }
-    if (input.length > 0) alsoAnswers(responses, 400);
+    if (input.length > 0 || hears !== undefined) alsoAnswers(responses, 400);
     // A browser that wants a page is sent to the one for the login.
     const isSent = page !== undefined && login !== undefined;
     if (isSent) {
@@ -153,6 +154,13 @@ export async function writeOpenApi(program, contract) {
     }
     if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401, loggedOut);
     if (hasCookies && verb !== "GET") alsoAnswers(responses, 403);
+    if (hears !== undefined) {
+      // The same request can ask for a WebSocket. Then the answer is its first message.
+      responses["101"] = { description: "From now on the connection is a WebSocket, and the answer of a 200 is its first message." };
+      responses["200"].description = "The request has succeeded."; // and not what a Live is in a contract
+      alsoAnswers(responses, 403);
+      operation["x-live"] = { "application/json": { schema: { $ref: `#/components/schemas/${contract.models.find(({ name }) => name === hears).inDocument}` } } };
+    }
     if (limit !== undefined) {
       alsoAnswers(responses, 429);
       responses["429"].headers = { "Retry-After": { required: true, description: "In so many seconds one more may come.", schema: { type: "integer", minimum: 1 } } };
@@ -162,6 +170,6 @@ export async function writeOpenApi(program, contract) {
     document.components ??= {};
     document.components.schemas = { ...document.components.schemas, ...used };
   }
-  if (contract.steps.length > 0 || contract.operations.some(({ gives }) => gives !== undefined)) dropUnused(document);
+  if (isLive || contract.steps.length > 0 || contract.operations.some(({ gives }) => gives !== undefined)) dropUnused(document);
   return `${JSON.stringify(document, null, 2)}\n`;
 }

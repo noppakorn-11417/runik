@@ -6,4 +6,5 @@ POST /session	1 KB
 DELETE /session	1 KB
 GET /teams/:team/notes	4 KB
 POST /teams/:team/notes	1 KB
+GET /teams/:team/notes/live	4 KB
 WS /teams/:team/notes/search	2 KB

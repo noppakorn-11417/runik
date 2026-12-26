@@ -1,0 +1,18 @@
+When the database surely has nothing of a change, everybody who listens is sent away as if nobody knew. So one request that
+fails again and again keeps all of them coming back.
+
+expect: test FAILED
+first: runik/sqlite
+shows: :a_foreign_key_checked_at_the_end()]
+
+--- a/runik/adapter.odin
++++ b/runik/adapter.odin
+@@ -155,7 +155,7 @@
+ // not_saved is how an adapter goes on with a turn when the database surely keeps nothing of it. At the end of a turn that is
+ // Refused: after Lost nobody knows, and then everybody who listens has to come back and look.
+ not_saved :: proc(t: ^Turn) -> Step {
+-	return .Refused if t.phase == .Ends else .Lost
++	return .Lost
+ }
+ 
+ // say_lost tells whoever runs the app why requests get a 503. While the database is away every request does,
