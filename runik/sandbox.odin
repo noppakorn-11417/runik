@@ -1159,6 +1159,8 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	switch {
 	case !goes_on:
 		return stop(v, STOPPED)
+	case q.verb == .Create:
+		return prepare(v, {type = type_info_of(Id), values = one_value(v, rawptr(uintptr(answer.value) + table.id_at))})
 	case len(answer.rows) == 0:
 		return true
 	}

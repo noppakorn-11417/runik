@@ -186,7 +186,6 @@ rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 		}
 		json, _ := runik.to_json({q.value, q.table.type})
 		append(&changes.list, Change{n, {id^, json}})
-		append(&rows, q.value)
 	case .Drop:
 		if seen(kept, changes, n, q.id) != "" {
 			append(&changes.list, Change{n, {q.id, ""}})

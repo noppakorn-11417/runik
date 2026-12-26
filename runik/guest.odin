@@ -298,19 +298,32 @@ when MISTAKES {
 ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Row {
 	question := question
 	question.used = u64(this_app.desk.free)
-	for row_type, i in this_app.tables {
-		if row_type == Row {
-			question.table = i
-		}
-	}
-	// The rows of @data count from -1 down, and the host answers them itself.
-	for row_type, i in this_app.data {
-		if row_type == Row {
-			question.table = -1 - i
-		}
-	}
+	question.table = number_of(Row)
 	rows := answer([]Row, question)
 	return rows^ if rows != nil else nil
+}
+
+// ask_to_create is how runik.create reaches the database from in here. Only the id comes back: the row is here already, and
+// a large one would not fit twice.
+@(private)
+ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: ^Row) {
+	row.id = Key(answer(Id, {verb = .Create, table = number_of(Row), value = address_of(row), used = u64(this_app.desk.free)})^)
+}
+
+// number_of finds a table by the type of its rows. Those of @data count from -1 down, and the host answers for them itself.
+@(private)
+number_of :: proc(row: typeid) -> (number: int) {
+	for row_type, i in this_app.tables {
+		if row_type == row {
+			number = i
+		}
+	}
+	for row_type, i in this_app.data {
+		if row_type == row {
+			number = -1 - i
+		}
+	}
+	return
 }
 
 // ask_sql is how query, query_one and execute reach the host from in here. The host has the text of the SQL,

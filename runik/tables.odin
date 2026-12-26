@@ -69,11 +69,18 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 		limit  = question.limit,
 		newest = question.newest,
 	}
-	if q.verb == .Create || q.verb == .Update {
+	if q.verb == .Update {
 		q.value = copy_of(q.value, type_info_of(Row))
 	}
 	answer, goes_on := ask_adapter(cap._turn, q)
 	return rows_of(Row, answer if goes_on else nil)
+}
+
+// ask_to_create is how runik.create reaches the adapter from a handler in this program. The adapter puts the id into the
+// row. The handler waits in here until that is done, so nobody needs a copy.
+@(private)
+ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: ^Row) {
+	ask_adapter(cap._turn, {verb = .Create, row = type_info_of(Row), table = cap._table, value = row})
 }
 
 // ask_to_wait is how runik.wait reaches the turn of a handler in this program.
@@ -249,6 +256,9 @@ same :: proc(a, b: rawptr, type: ^runtime.Type_Info) -> bool {
 		if x.len != y.len {
 			return false
 		}
+		if is_flat(t.elem) {
+			return mem.compare_ptrs(x.data, y.data, x.len * t.elem_size) == 0
+		}
 		for i in 0 ..< x.len {
 			if !same(rawptr(uintptr(x.data) + uintptr(i * t.elem_size)), rawptr(uintptr(y.data) + uintptr(i * t.elem_size)), t.elem) {
 				return false
@@ -310,6 +320,9 @@ own :: proc(value: rawptr, type: ^runtime.Type_Info, depth: int, left: ^int) {
 		data, _ := mem.alloc(elements.len * t.elem_size, t.elem.align)
 		mem.copy(data, elements.data, elements.len * t.elem_size)
 		elements.data = data
+		if is_flat(t.elem) {
+			return
+		}
 		for i in 0 ..< elements.len {
 			own(rawptr(uintptr(data) + uintptr(i * t.elem_size)), t.elem, depth, left)
 		}

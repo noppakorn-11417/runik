@@ -87,7 +87,7 @@ Ask :: struct {
 	query:   ^Query,
 	values:  []any, // one for each parameter, in the memory of the turn
 	counts:  bool, // it wants to know how many rows changed, and no rows
-	// The answer, in the memory of the turn. A row that was created comes back with its id.
+	// The answer, in the memory of the turn. A row that was created has its id in `value` then, and is not in here.
 	rows:    []rawptr,
 	changed: i64, // rows that SQL changed, when it counts
 	taken:   ^Index, // for Taken

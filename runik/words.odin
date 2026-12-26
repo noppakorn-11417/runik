@@ -76,8 +76,8 @@ find :: proc {
 // create adds a row and returns it with its id. The id in the row it is given does not matter.
 create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: Row) -> Row where (.Create in Allowed) {
 	row := row
-	made := ask(cap, {verb = .Create, value = address_of(&row)})
-	return made[0] if len(made) > 0 else row // none when the turn is over already, which only a handler in the program gets to see
+	ask_to_create(cap, &row)
+	return row
 }
 
 // update replaces the row with the same id, which has to be there.

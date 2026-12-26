@@ -64,7 +64,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.tell(&caps.note_made, Note_Made{input.team, note})` | lets everybody hear this who listens at the address that has it in its `Live`, once the request is saved. For an operation with `@tells` in the contract |
 | `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
-- `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
+- `find` and `read` give copies, and `create` gives back the row that it got. Changing one changes nothing until you `update` it.
 - An operation sees what it wrote itself. Others see it when the operation has succeeded.
 - A handler can start again from its first line while the database looks for an answer. The time, the input and every answer are the same then, so it always comes to the same place, and nothing it did counts twice.
 - When the contract says that a field is `@unique`, the framework answers with its failure if the value is there already, such as `Title_Taken`. Do not look for the value yourself.

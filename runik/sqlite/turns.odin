@@ -960,8 +960,6 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 	#partial switch q.verb {
 	case .Create:
 		(^i64)(uintptr(q.value) + q.table.id_at)^ = sq.last_insert_rowid(conn.db)
-		q.rows = make([]rawptr, 1)
-		q.rows[0] = q.value
 	case .Update:
 		if sq.changes64(conn.db) != 1 {
 			q.problem = fmt.aprintf("it updated row %d, which is not there", (^i64)(uintptr(q.value) + q.table.id_at)^)

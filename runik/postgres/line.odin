@@ -1104,17 +1104,13 @@ answer :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 			q.changed = h.count
 			return .Done
 		}
-	case .Create:
-		q.rows = make([]rawptr, 1)
-		q.rows[0] = q.value
-		return .Done
 	case .Update:
 		if h.count != 1 {
 			q.problem = fmt.aprintf("it updated row %d, which is not there", (^i64)(uintptr(q.value) + q.table.id_at)^)
 			return .Refused
 		}
 		return .Done
-	case .Drop:
+	case .Create, .Drop:
 		return .Done
 	}
 	q.rows = h.rows[:]
