@@ -9,5 +9,7 @@ POST /teams/:team/notes	1 KB
 GET /teams/:team/notes/:id	1 KB
 PUT /teams/:team/notes/:id/photo	1 KB
 GET /teams/:team/notes/:id/photo	1 KB
+GET /teams/:team/notes/all	1 KB
+POST /teams/:team/notes/all	1 KB
 GET /teams/:team/notes/live	4 KB
 WS /teams/:team/notes/search	2 KB

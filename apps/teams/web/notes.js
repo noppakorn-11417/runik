@@ -4,14 +4,16 @@ const choose = document.getElementById("choose");
 const add = document.getElementById("add");
 const search = document.getElementById("search");
 const notes = document.getElementById("notes");
+const all = document.getElementById("all");
+const bring = document.getElementById("bring");
 const problem = document.getElementById("problem");
 
 // ask sends a request, as openapi.json describes it, and gives what came back, or nothing when that is no success.
 async function ask(method, path, input) {
 	const response = await fetch(path, input === undefined ? { method } : {
 		method,
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(input),
+		headers: { "Content-Type": input instanceof File ? "application/jsonl" : "application/json" },
+		body: input instanceof File ? input : JSON.stringify(input),
 	});
 	if (response.status === 401) location.href = "/login.html";
 	const answer = response.status === 204 ? null : await response.json();
@@ -29,6 +31,7 @@ let newest = []; // notes of the team
 let stop = () => {};
 function show() {
 	stop();
+	all.href = path() + "/all";
 	list([]);
 	const update = (found) => {
 		newest = found;
@@ -71,6 +74,11 @@ choose.addEventListener("submit", (event) => {
 add.addEventListener("submit", async (event) => {
 	event.preventDefault();
 	if ((await ask("POST", path(), { title: new FormData(add).get("title") })) !== undefined) add.reset();
+});
+// A file has a line for each note, and can have as many as it likes: the browser sends it piece by piece.
+bring.addEventListener("change", async () => {
+	await ask("POST", path() + "/all", bring.files[0]);
+	bring.value = "";
 });
 document.getElementById("leave").addEventListener("click", async () => {
 	if ((await ask("DELETE", "/session")) !== undefined) location.href = "/login.html";

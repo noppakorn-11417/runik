@@ -4,6 +4,7 @@ import "../../runik"
 import "core:fmt"
 
 NO_SUCH_NOTE :: "this team has no such note"
+NEWEST :: 50 // so many notes a page shows
 
 teams_session_of :: proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (session: Session, err: Teams_Session_Of_Error) {
 	login := runik.read(&caps.logins, input.login, Logged_Out{"log in again"}) or_return
@@ -39,7 +40,7 @@ sessions_end :: proc(caps: ^Sessions_End_Caps) {
 }
 
 team_notes_list :: proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Request) -> []Note {
-	return runik.find(&caps.notes, "team", input.team, newest = true, limit = 50)
+	return runik.find(&caps.notes, "team", input.team, newest = true, limit = NEWEST)
 }
 
 team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Team_Notes_Create_Answer {
@@ -81,8 +82,30 @@ team_notes_photo :: proc(caps: ^Team_Notes_Photo_Caps, input: Team_Notes_Photo_R
 	return {}, No_Photo{"this note has no photo"}
 }
 
+team_notes_all :: proc(caps: ^Team_Notes_All_Caps, input: Team_Notes_All_Request) -> []Note {
+	return runik.find(&caps.notes, "team", input.team, after = caps.sent.last.id, limit = caps.sent.room)
+}
+
+team_notes_bring :: proc(caps: ^Team_Notes_Bring_Caps, input: Team_Notes_Bring_Request) -> Brought {
+	notes := make([]Note, len(input.notes))
+	for note, i in input.notes {
+		notes[i] = {team = input.team, title = note.title}
+	}
+	runik.create_many(&caps.notes, notes)
+	audits := make([]Audit, len(notes))
+	for note, i in notes {
+		audits[i] = {user = caps.caller.user, at = caps.now, operation = "POST /teams/:team/notes/all", note = note.id, program = input.program}
+	}
+	runik.create_many(&caps.audits, audits)
+	// Who listens has the newest notes in front of them, and no more than that.
+	for note in notes[max(0, len(notes) - NEWEST):] {
+		runik.tell(&caps.note_made, Note_Made{input.team, note})
+	}
+	return {count = caps.so_far.count + i64(len(notes))}
+}
+
 team_notes_live :: proc(caps: ^Team_Notes_Live_Caps, input: Team_Notes_Live_Request) -> []Note {
-	return runik.find(&caps.notes, "team", input.team, newest = true, limit = 50)
+	return runik.find(&caps.notes, "team", input.team, newest = true, limit = NEWEST)
 }
 
 team_notes_search :: proc(caps: ^Team_Notes_Search_Caps, input: Team_Notes_Search_Request) -> []Note {

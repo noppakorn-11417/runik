@@ -620,6 +620,164 @@
         }
       }
     },
+    "/teams/{team}/notes/all": {
+      "get": {
+        "operationId": "TeamNotes_all",
+        "description": "Every note of a team, the oldest first, however many there are.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/jsonl": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoMember"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "TeamNotes_bring",
+        "description": "Adds a note for each line, however many there are. When one is wrong, what came long before it stays.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "User-Agent",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Brought"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossSite"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoMember"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body has more than 100MB."
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/jsonl": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNote"
+              }
+            }
+          }
+        }
+      }
+    },
     "/teams/{team}/notes/live": {
       "get": {
         "operationId": "TeamNotes_live",
@@ -964,6 +1122,47 @@
           "not": {}
         },
         "description": "Nobody has sent a photo of this note."
+      },
+      "Brought": {
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "How many notes are new."
+      },
+      "NewNote": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "team": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "A note that is not there yet. A line that somebody got from `all` is one too: it gets a new number, and this team."
       },
       "NoteMade": {
         "type": "object",

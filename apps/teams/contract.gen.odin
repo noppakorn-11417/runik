@@ -73,6 +73,18 @@ Note_Made :: struct {
 	note: Note,
 }
 
+// A note that is not there yet. A line that somebody got from `all` is one too: it gets a new number, and this team.
+New_Note :: struct {
+	title: string `rule:"min=1 max=80"`,
+	id:    Maybe(i64),
+	team:  Maybe(i64),
+}
+
+// How many notes are new.
+Brought :: struct {
+	count: i64,
+}
+
 // Nobody has this address, or it has another password. The answer does not say which.
 Wrong_Password :: distinct runik.Failure(401)
 // The login of the caller is over: they have logged out, or are no user any more.
@@ -261,6 +273,45 @@ Team_Notes_Photo_Answer :: struct {
 }
 Team_Notes_Photo_Error :: union {No_Such_Note, No_Photo}
 
+// GET /teams/:team/notes/all
+// Every note of a team, the oldest first, however many there are.
+// Before it: member, which can answer No_Member.
+// Its answer goes out piece by piece, and each piece is a turn, until one returns nothing.
+Team_Notes_All :: #type proc(caps: ^Team_Notes_All_Caps, input: Team_Notes_All_Request) -> []Note
+Team_Notes_All_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	sent:   runik.Sent(Note),
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+Team_Notes_All_Request :: struct {
+	team: i64,
+}
+
+// POST /teams/:team/notes/all
+// Adds a note for each line, however many there are. When one is wrong, what came long before it stays.
+// Before it: member, which can answer No_Member.
+// Its body comes piece by piece, up to 100MB, and each piece is a turn. The last one gets nothing, and gives the answer.
+// Whoever listens at /teams/:team/notes/live hears a Note_Made that it tells.
+Team_Notes_Bring :: #type proc(caps: ^Team_Notes_Bring_Caps, input: Team_Notes_Bring_Request) -> Brought
+Team_Notes_Bring_Caps :: struct {
+	now:       runik.Time,
+	caller:    Session,
+	so_far:    Brought,
+	member:    Member,
+	note_made: runik.Tell(Note_Made),
+	notes:     runik.Cap(Note, Note_Id, {.Create}, runik.No_Failure),
+	audits:    runik.Cap(Audit, Audit_Id, {.Create}, runik.No_Failure),
+	sql:       runik.Sql({.Create}, runik.No_Failure),
+}
+Team_Notes_Bring_Request :: struct {
+	team:    i64,
+	program: Maybe(string) `json:"user-agent" from:"header"`,
+	notes:   []New_Note `from:"stream"`,
+}
+
 // GET /teams/:team/notes/live
 // The newest notes of a team, and from then on every note that somebody makes.
 // Before it: member, which can answer No_Member.
@@ -316,6 +367,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /teams/:team/notes/:id", Team_Notes_Read, team_notes_read, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "PUT /teams/:team/notes/:id/photo", Team_Notes_Keep_Photo, team_notes_keep_photo, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "GET /teams/:team/notes/:id/photo", Team_Notes_Photo, team_notes_photo, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.route(app, "GET /teams/:team/notes/all", Team_Notes_All, team_notes_all, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.route(app, "POST /teams/:team/notes/all", Team_Notes_Bring, team_notes_bring, max_size = 104_857_600, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "GET /teams/:team/notes/live", Team_Notes_Live, team_notes_live, takes = {.Cookie}, login = "/login.html", hears = {Note_Made}, before = {"member"})
 	runik.route(app, "WS /teams/:team/notes/search", Team_Notes_Search, team_notes_search, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.queries(app, #load_directory("queries"))

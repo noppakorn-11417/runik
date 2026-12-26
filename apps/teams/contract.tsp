@@ -128,6 +128,18 @@ model NoteMade {
   note: Note;
 }
 
+/** A note that is not there yet. A line that somebody got from `all` is one too: it gets a new number, and this team. */
+model NewNote {
+  @minLength(1) @maxLength(80) title: string;
+  id?: int64;
+  team?: int64;
+}
+
+/** How many notes are new. */
+model Brought {
+  count: int64;
+}
+
 @route("/teams/{team}/notes")
 @before(member)
 interface TeamNotes {
@@ -172,6 +184,20 @@ interface TeamNotes {
     @header etag: string;
     @body photo: File;
   } | NoMember | NoSuchNote | NoPhoto;
+
+  /** Every note of a team, the oldest first, however many there are. */
+  @get
+  @route("/all")
+  @reads(Note)
+  all(@path team: int64): Stream<Note> | NoMember;
+
+  /** Adds a note for each line, however many there are. When one is wrong, what came long before it stays. */
+  @post
+  @route("/all")
+  @maxSize("100MB")
+  @creates(Note, Audit)
+  @tells(NoteMade)
+  bring(@path team: int64, @header("User-Agent") program?: string, @body notes: Stream<NewNote>): Brought | NoMember;
 
   /** The newest notes of a team, and from then on every note that somebody makes. */
   @get

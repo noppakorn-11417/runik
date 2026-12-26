@@ -1,0 +1,6 @@
+# Mistakes that no request can show, and why. ./check compares this with what it finds, and ./accept asks a
+# human about it.
+
+team_notes_bring: `NEWEST` is `NEWEST + 1`
+    Whoever listens hears of one note more then, when more than 50 come at once. A page shows 50 and drops
+    the rest, so nobody sees it, and a story with so many lines is one that nobody reads.
