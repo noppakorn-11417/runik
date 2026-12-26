@@ -4,6 +4,7 @@ d3e4ed1e4d92bd12684c1f9e0bea12d6b5a96ee9 apps/arena/contract.gen.odin
 604e57278fa368758bd1ee8f60e4e6b2077e8d53 apps/arena/database.gen.odin
 b6e5d527ad8fc8553892bb85ac711a9d6c480039 apps/arena/memory.txt
 10b8ce86617915bf7b8e142844c970a695d206f3 apps/arena/queries.txt
+9798639f862672be4329d5ff8e6bb3894c32d5b4 apps/arena/router.gen.odin
 fd98ddceae8f08525ae9102ac4f48badf02c2d3a apps/arena/uncaught.txt
 5cfcce126216bb42ee1b91b3a4bfeec435b4b4a1 apps/arena/stories/delay.tsv
 37e6e0d7baf09d894c3f2871ed46904160fd34ec apps/arena/stories/echo.tsv

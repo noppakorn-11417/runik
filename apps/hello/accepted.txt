@@ -2,6 +2,7 @@
 0dcd8f1d217e756fd2e3e72618ff24978851feba apps/hello/contract.tsp
 6da1a353385428129ee046eed0416b5a047a48b7 apps/hello/contract.gen.odin
 7f9ccec0762bd3aca013f0dc74c938cbf890dd4b apps/hello/memory.txt
+0031ccfdeb8fee495689334da4bb0d0acd8fc528 apps/hello/router.gen.odin
 8ab8d0cc79cb592d8695e647294abe6f940a8608 apps/hello/stories/count.tsv
 4c5a20d3a8f8219ce337aea18443cd60576cd312 apps/hello/stories/hello.tsv
 14f5ad2f793ff803d8bb45381b2538fedaa42050 apps/hello/stories/languages.tsv

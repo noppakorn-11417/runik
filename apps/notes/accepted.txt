@@ -4,6 +4,7 @@ c84d221bb968086539f445b0000f44ee71fb2654 apps/notes/contract.gen.odin
 a30f3b8e7d73dc187da12d4f7ede65dc39386db4 apps/notes/database.gen.odin
 072be7a0bd81fadc99b6fe5d63e4434ef34ad0a4 apps/notes/memory.txt
 e80647bfd8af6aae364a00e31e848d116171a50e apps/notes/queries.txt
+e3f5bd93bca75e815158c9933fc2a50f45925f09 apps/notes/router.gen.odin
 cd65ffa92fed4c77416955aed1b48dc48a065038 apps/notes/stories/changed_first.tsv
 c1537921bca20cbeb1c8a107f4e1d8562ab81b20 apps/notes/stories/default_page.tsv
 43d7b2292e808055cb1c447d73bd1f823d78fb3b apps/notes/stories/full_page.tsv

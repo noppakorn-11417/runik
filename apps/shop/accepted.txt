@@ -4,6 +4,7 @@
 092ffd97a58609f256e0f855ae1aabefd54e665d apps/shop/database.gen.odin
 94b195b9ba17e5cbafe49abe06c0f039d963a25b apps/shop/memory.txt
 163a36218a3c726c0c089c08350b81c70063a3aa apps/shop/queries.txt
+4cc42ab021b0b4a86cf3c68898e0bb9556c97fca apps/shop/router.gen.odin
 01b6867fbc66d82caa21399ed6816b7eb60b7d4a apps/shop/uncaught.txt
 71b5b3cad2cee831b9e82cda72c22c1056490128 apps/shop/stories/gaps.tsv
 e90e3701d345aa37a47741bc06cd387949d82a60 apps/shop/stories/many.tsv

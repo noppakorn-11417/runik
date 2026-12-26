@@ -4,6 +4,7 @@ e9a00e45fcc3d83e9bc228c9486899449250cc78 apps/teams/contract.tsp
 c2ae6bbcc04935e16e3495be3528f8d27984a711 apps/teams/database.gen.odin
 053c302a1237d9d729e67aeb8940474334802d6c apps/teams/memory.txt
 a1a06b54e79cc2fbdd82a1dcdb6779a9c8d300e4 apps/teams/queries.txt
+01f2c26e644d3d21370e03db9439e745485ac499 apps/teams/router.gen.odin
 c4615a29c0fe060985cf3bec016328b2b5f61481 apps/teams/uncaught.txt
 907add07ed1f9c8c7fb97cc0414623b8458b6062 apps/teams/stories/all.tsv
 8e3513ae8024872892cb3c2661da4d2b9758073c apps/teams/stories/many.tsv
