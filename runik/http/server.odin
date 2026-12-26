@@ -62,6 +62,7 @@ Server :: struct {
 	endpoint:        Endpoint,
 	// The listener of `Options.tls_port`, when there is one.
 	tls_socket:      nbio.TCP_Socket,
+	_doors:          [2][dynamic]nbio.TCP_Socket, // more sockets on the port of `socket`, and on that of `tls_socket`: see `_doors_of`
 	tls_endpoint:    Endpoint,
 	threads:         []Thread,
 	serve:           sync.One_Shot_Event,
@@ -220,38 +221,72 @@ _acquire_event_loop :: proc(s: ^Server) -> General_Error {
 
 @(private="file")
 _listen :: proc(s: ^Server) -> Listen_Error {
-	s.socket, s.endpoint = _listen_on(s, s.opts.port.? or_else DEFAULT_PORT) or_return
+	s.socket, s.endpoint = _listen_on(s, 0, s.opts.port.? or_else DEFAULT_PORT) or_return
 	s._owns_socket = true
 	if port, ok := s.opts.tls_port.?; ok {
 		assert(s.opts.tls.vtable != nil, "tls_port needs a tls provider")
-		s.tls_socket, s.tls_endpoint = _listen_on(s, port) or_return
+		s.tls_socket, s.tls_endpoint = _listen_on(s, 1, port) or_return
 	}
 	return nil
 }
 
+// So many threads take in clients at one socket. The kernel lets one of them in at a time, and the others sleep until it is
+// their turn. With 64 at one socket a client waited three milliseconds for that, and half of the processors had nothing to do.
+// More sockets share a port, and the kernel throws dice for each client. So a thread with a socket of its own has twice as
+// many clients as another one, and clients wait for it while it does something long. A few together even that out.
 @(private="file")
-_listen_on :: proc(s: ^Server, port: int) -> (socket: nbio.TCP_Socket, endpoint: Endpoint, err: Listen_Error) {
-	req_ep := nbio.Endpoint{
+THREADS_AT_A_DOOR :: #config(THREADS_AT_A_DOOR, 8)
+
+// _doors_of says how many sockets listen on each port. macOS gives everybody to one of them.
+@(private="file")
+_doors_of :: proc(s: ^Server) -> int {
+	when ODIN_OS == .Linux {
+		return (_thread_count(s) + THREADS_AT_A_DOOR - 1) / THREADS_AT_A_DOOR
+	} else {
+		return 1
+	}
+}
+
+@(private="file")
+_thread_count :: proc(s: ^Server) -> int {
+	return max(1, s.opts.thread_count > 0 ? s.opts.thread_count : os.get_processor_core_count())
+}
+
+@(private="file")
+_listen_on :: proc(s: ^Server, l: int, port: int) -> (socket: nbio.TCP_Socket, endpoint: Endpoint, err: Listen_Error) {
+	endpoint = {
 		s.opts.address != nil ? s.opts.address : DEFAULT_ADDRESS,
 		port,
 	}
+	backlog := s.opts.backlog > 0 ? s.opts.backlog : DEFAULT_BACKLOG
+	doors := _doors_of(s)
+	if doors > 1 && port != OS_ASSIGNED_PORT {
+		// Another server that shares its port in the same way would share it with this one as well, and nobody would hear that
+		// two of them run. A socket that does not share finds out.
+		net.close(_one_door(endpoint, backlog, false) or_return)
+	}
+	socket = _one_door(endpoint, backlog, doors > 1) or_return
+	if bound_ep, ep_err := nbio.bound_endpoint(socket); ep_err == nil {
+		endpoint = bound_ep
+	}
+	s._doors[l].allocator = s.allocator.procedure != nil ? s.allocator : context.allocator
+	for _ in 1 ..< doors {
+		append(&s._doors[l], _one_door(endpoint, backlog, true) or_return)
+	}
+	return
+}
+
+@(private="file")
+_one_door :: proc(endpoint: Endpoint, backlog: int, shares: bool) -> (socket: nbio.TCP_Socket, err: Listen_Error) {
 	net_err: nbio.Network_Error
-	socket, net_err = listen_tcp(
-		req_ep,
-		s.opts.backlog > 0 ? s.opts.backlog : DEFAULT_BACKLOG,
-	)
+	socket, net_err = listen_tcp(endpoint, backlog, shares)
 	#partial switch e in net_err {
-	case nbio.Create_Socket_Error: return {}, {}, e
-	case nbio.Bind_Error:          return {}, {}, e
-	case nbio.Listen_Error:        return {}, {}, e
+	case nbio.Create_Socket_Error: return {}, e
+	case nbio.Bind_Error:          return {}, e
+	case nbio.Listen_Error:        return {}, e
 	case nil:
 	case:
 		panic("unexpected listen_tcp error")
-	}
-
-	endpoint = req_ep
-	if bound_ep, ep_err := nbio.bound_endpoint(socket); ep_err == nil {
-		endpoint = bound_ep
 	}
 	return
 }
@@ -259,12 +294,13 @@ _listen_on :: proc(s: ^Server, port: int) -> (socket: nbio.TCP_Socket, endpoint:
 /*
 Listens on `endpoint` with a socket that does not block, as `nbio.listen_tcp` does, and sets `.Reuse_Address`: what a
 server that was just stopped has left of its connections does not keep the next one from its port. It needs no event loop.
+Sockets that share all listen on one port, and the kernel spreads the clients over them.
 
 An option gets a `b32` in this file. `net.set_option` of dev-2026-12a takes a byte of a pointer for the value of a `bool`:
 in its `case bool, b8:` the value is still an `any`. That byte is zero in one start of sixteen on Linux.
 */
 @(require_results)
-listen_tcp :: proc(endpoint: Endpoint, backlog := DEFAULT_BACKLOG) -> (socket: nbio.TCP_Socket, err: nbio.Network_Error) {
+listen_tcp :: proc(endpoint: Endpoint, backlog := DEFAULT_BACKLOG, shares := false) -> (socket: nbio.TCP_Socket, err: nbio.Network_Error) {
 	when ODIN_OS == .Windows {
 		return nbio.listen_tcp(endpoint, backlog)
 	} else {
@@ -275,6 +311,9 @@ listen_tcp :: proc(endpoint: Endpoint, backlog := DEFAULT_BACKLOG) -> (socket: n
 			socket = {}
 		}
 		_ = net.set_option(socket, .Reuse_Address, b32(true))
+		if shares {
+			_share_port(socket)
+		}
 		net.bind(socket, endpoint) or_return
 		if posix.listen(posix.FD(socket), i32(backlog)) != .OK {
 			return socket, net.Listen_Error.Unknown
@@ -291,7 +330,8 @@ Thread :: struct {
 	s:           ^Server,
 	thread:      ^thread.Thread,
 	event_loop:  ^nbio.Event_Loop,
-	accepts:     [2][MAX_ACCEPTS]^nbio.Operation, // on `socket` and on `tls_socket`
+	doors:       [2]nbio.TCP_Socket, // where this thread takes in clients, for `socket` and for `tls_socket`
+	accepts:     [2][MAX_ACCEPTS]^nbio.Operation, // on the two of them
 	curr_date:   ^nbio.Operation,
 	id:          int,
 	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
@@ -645,11 +685,16 @@ _td: ^Thread
 
 @(private="file")
 _setup_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
-	thread_count := max(1, s.opts.thread_count > 0 ? s.opts.thread_count : os.get_processor_core_count())
-	s.threads = make([]Thread, thread_count, s.allocator) or_return
+	s.threads = make([]Thread, _thread_count(s), s.allocator) or_return
 
-	for &server_thread in s.threads {
+	for &server_thread, i in s.threads {
 		xar.init(&server_thread.connections, s.allocator)
+		server_thread.doors = {s.socket, s.tls_socket}
+		for doors, l in s._doors {
+			if door := i % (len(doors) + 1); door > 0 {
+				server_thread.doors[l] = doors[door - 1]
+			}
+		}
 	}
 
 	for &server_thread, i in s.threads[1:] {
@@ -889,7 +934,7 @@ _arm_accepts :: proc(thread: ^Thread) {
 	if _connections_of(thread) <= average {
 		n = min(1 + average / 8, MAX_ACCEPTS)
 	}
-	for socket, l in ([2]nbio.TCP_Socket{thread.s.socket, thread.s.tls_socket}) {
+	for socket, l in thread.doors {
 		if socket == {} {
 			continue
 		}
@@ -949,7 +994,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 	if _connections_of(thread) < BUSY || _is_tls(thread.s, l) {
 		return
 	}
-	waiting := _waiting_at_door(thread.s.socket)
+	waiting := _waiting_at_door(thread.doors[0])
 	if waiting < LONG_LINE {
 		return
 	}
@@ -957,7 +1002,7 @@ _on_accept :: proc(op: ^nbio.Operation, thread: ^Thread, l: int, i: int) {
 		if _connections_of(thread) > _average_connections(thread.s) {
 			break
 		}
-		client, remote := _accept_now(thread.s.socket) or_break
+		client, remote := _accept_now(thread.doors[0]) or_break
 		_take(thread, l, client, remote)
 	}
 }
@@ -1745,6 +1790,11 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		if s.tls_socket != {} {
 			_ = net.set_option(s.tls_socket, .TCP_Nodelay, b32(true))
 		}
+		for doors in s._doors {
+			for door in doors {
+				_ = net.set_option(door, .TCP_Nodelay, b32(true))
+			}
+		}
 	}
 
 	if thread_err := _setup_threads(s); thread_err != nil {
@@ -1792,6 +1842,13 @@ server_destroy :: proc(s: ^Server) {
 		}
 		s.socket = {}
 		s._owns_socket = false
+	}
+	for &doors in s._doors {
+		for door in doors {
+			net.close(door)
+		}
+		delete(doors)
+		doors = {}
 	}
 	if s.tls_socket != {} {
 		net.close(s.tls_socket)

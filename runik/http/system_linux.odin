@@ -22,6 +22,14 @@ _submit_early :: proc(l: ^nbio.Event_Loop) {
 	}
 }
 
+// _share_port lets other sockets listen on the port of this one. Both of them have to say so before they are bound.
+@(private)
+_share_port :: proc(socket: nbio.TCP_Socket) {
+	REUSEPORT :: posix.Sock_Option(15)
+	yes := b32(true)
+	posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, REUSEPORT, &yes, size_of(yes))
+}
+
 // _waiting_at_door says how many clients the kernel has let in that no thread has accepted yet.
 @(private)
 _waiting_at_door :: proc(listener: nbio.TCP_Socket) -> int {

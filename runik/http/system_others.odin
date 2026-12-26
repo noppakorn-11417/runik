@@ -8,6 +8,9 @@ import "core:nbio"
 _submit_early :: proc(_: ^nbio.Event_Loop) {}
 
 @(private)
+_share_port :: proc(_: nbio.TCP_Socket) {}
+
+@(private)
 _waiting_at_door :: proc(_: nbio.TCP_Socket) -> int {
 	return 0
 }

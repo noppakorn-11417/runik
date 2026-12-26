@@ -16,7 +16,7 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## How it answers
 
-- One event loop for each CPU that the container gets. All of them accept from one listening socket for each port.
+- One event loop for each CPU that the container gets. Eight of them share a listening socket, and the sockets share the port with `SO_REUSEPORT`.
 - A handler runs in a WebAssembly sandbox. When it asks the database or waits, it stops, and it starts again when the answer or the time is there. Its thread serves other requests meanwhile.
 - The framework reads the request, checks it against the contract and hands the handler its input as Odin structs. It writes what the handler returns as JSON, plain text, bytes or a page.
 - **`/json`:** the document is copied into the memory of the sandbox, so it holds its own copy of every key and every string. The handler turns the lists around there, and the framework writes the answer from a copy that came out of the sandbox.
