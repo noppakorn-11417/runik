@@ -1405,7 +1405,7 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 		h.line = nil
 		forget(h)
 		leave_lane(h)
-		return .Lost if keep else .Done
+		return runik.not_saved(t) if keep else .Done
 	}
 	if h.line == nil {
 		// It asked nothing, or one question that needed no transaction.

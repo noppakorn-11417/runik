@@ -1,15 +1,18 @@
 # Ann is in team 7, and Bob in 7 and 8.
 2026-12-25T09:00:00Z	-	-	-	-	-	[["put","users",{"id":1,"email":"ann@example.com","password":"plain:eggs","role":"member"}],["put","users",{"id":2,"email":"bob@example.com","password":"plain:milk","role":"admin"}],["put","logins",{"id":1001,"user":1,"made":"2026-12-25T08:00:00Z"}],["put","logins",{"id":1002,"user":2,"made":"2026-12-25T08:30:00Z"}],["put","members",{"id":2001,"user":1,"team":7}],["put","members",{"id":2002,"user":2,"team":7}],["put","members",{"id":2003,"user":2,"team":8}]]
 2026-12-25T09:00:01Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":7}	200	[]	-
-2026-12-25T09:00:02Z	{"login":1001,"user":1,"role":"member"}	POST /teams/:team/notes	{"team":7,"title":"eggs"}	200	{"id":3001,"team":7,"title":"eggs"}	[["put","notes",{"id":3001,"team":7,"title":"eggs"}],["put","audits",{"id":4001,"user":1,"at":"2026-12-25T09:00:02Z","operation":"POST /teams/:team/notes","note":3001}]]
-2026-12-25T09:00:03Z	{"login":1002,"user":2,"role":"admin"}	POST /teams/:team/notes	{"team":8,"title":"milk"}	200	{"id":3002,"team":8,"title":"milk"}	[["put","notes",{"id":3002,"team":8,"title":"milk"}],["put","audits",{"id":4002,"user":2,"at":"2026-12-25T09:00:03Z","operation":"POST /teams/:team/notes","note":3002}]]
-2026-12-25T09:00:04Z	{"login":1002,"user":2,"role":"admin"}	POST /teams/:team/notes	{"team":7,"title":"bread"}	200	{"id":3003,"team":7,"title":"bread"}	[["put","notes",{"id":3003,"team":7,"title":"bread"}],["put","audits",{"id":4003,"user":2,"at":"2026-12-25T09:00:04Z","operation":"POST /teams/:team/notes","note":3003}]]
+2026-12-25T09:00:02Z	{"login":1001,"user":1,"role":"member"}	POST /teams/:team/notes	{"team":7,"title":"eggs"}	200	{"id":3001,"team":7,"title":"eggs"}	[["put","notes",{"id":3001,"team":7,"title":"eggs"}],["put","audits",{"id":4001,"user":1,"at":"2026-12-25T09:00:02Z","operation":"POST /teams/:team/notes","note":3001}],["tell","/teams/:team/notes/live",{"team":7,"note":{"id":3001,"team":7,"title":"eggs"}}]]
+2026-12-25T09:00:03Z	{"login":1002,"user":2,"role":"admin"}	POST /teams/:team/notes	{"team":8,"title":"milk"}	200	{"id":3002,"team":8,"title":"milk"}	[["put","notes",{"id":3002,"team":8,"title":"milk"}],["put","audits",{"id":4002,"user":2,"at":"2026-12-25T09:00:03Z","operation":"POST /teams/:team/notes","note":3002}],["tell","/teams/:team/notes/live",{"team":8,"note":{"id":3002,"team":8,"title":"milk"}}]]
+2026-12-25T09:00:04Z	{"login":1002,"user":2,"role":"admin"}	POST /teams/:team/notes	{"team":7,"title":"bread"}	200	{"id":3003,"team":7,"title":"bread"}	[["put","notes",{"id":3003,"team":7,"title":"bread"}],["put","audits",{"id":4003,"user":2,"at":"2026-12-25T09:00:04Z","operation":"POST /teams/:team/notes","note":3003}],["tell","/teams/:team/notes/live",{"team":7,"note":{"id":3003,"team":7,"title":"bread"}}]]
 # Who is a member of another team only, or of none, hears nothing.
 2026-12-25T09:00:05Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":7}	200	[{"id":3003,"team":7,"title":"bread"},{"id":3001,"team":7,"title":"eggs"}]	-
 2026-12-25T09:00:06Z	{"login":1002,"user":2,"role":"admin"}	GET /teams/:team/notes	{"team":8}	200	[{"id":3002,"team":8,"title":"milk"}]	-
 2026-12-25T09:00:07Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":8}	403	{"error":"no_member","message":"this is not your team"}	-
 2026-12-25T09:00:08Z	{"login":1001,"user":1,"role":"member"}	POST /teams/:team/notes	{"team":8,"title":"mine"}	403	{"error":"no_member","message":"this is not your team"}	-
 2026-12-25T09:00:09Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":1}	403	{"error":"no_member","message":"this is not your team"}	-
+# Who goes on listening gets the same notes first.
+2026-12-25T09:00:09Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/live	{"team":7}	200	[{"id":3003,"team":7,"title":"bread"},{"id":3001,"team":7,"title":"eggs"}]	-
+2026-12-25T09:00:09Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/live	{"team":8}	403	{"error":"no_member","message":"this is not your team"}	-
 # Without a login nobody gets that far, and the framework answers.
 2026-12-25T09:00:10Z	-	GET /teams/:team/notes	{"team":7}	401	{"error":"unauthenticated","message":"log in first"}	-
 # A step can be asked by itself, by its name.

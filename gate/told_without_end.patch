@@ -1,0 +1,17 @@
+A thread that has no time to pass anything on is told more and more, until there is no memory.
+
+expect: test FAILED
+first: runik/live
+shows: :a_thread_that_is_told_too_much_sends_everybody_away()]
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -124,7 +124,7 @@
+ 					sync.atomic_add(&inbox.waking, 1)
+ 					append(&asleep, inbox)
+ 				}
+-				if news[i] == nil || inbox.bytes + len(news[i].frame) > MOST_IN_INBOX {
++				if news[i] == nil {
+ 					inbox.is_over = true
+ 					continue
+ 				}

@@ -1,0 +1,17 @@
+Each look at somebody who listens is a line of the record, as if they had asked again.
+
+expect: test FAILED
+first: runik
+shows: :a_record_has_what_was_told()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -669,7 +669,7 @@
+ 	app := t.app
+ 	t.out.log = strings.to_string(t.logged)
+ 	report(t)
+-	if app.record != nil && !t.stays {
++	if app.record != nil {
+ 		write_record(t)
+ 	}
+ 	if t.out.status < 300 && t.out.fault == "" {

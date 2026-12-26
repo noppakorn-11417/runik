@@ -1,0 +1,17 @@
+Somebody who goes on listening gets nothing first where a GET answers with a text, because that is no JSON.
+
+expect: test FAILED
+first: runik
+shows: :a_room_is_named_by_its_values()]
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -1225,7 +1225,7 @@
+ 		return
+ 	}
+ 	kind := body_kind(type_info_of(t.route.data))
+-	if (t.route.page == nil && kind == .Json) || t.route.hears != nil || t.app.tries {
++	if (t.route.page == nil && kind == .Json) || t.app.tries {
+ 		ok: bool
+ 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
+ 			fail(t, "the response holds " + UNWRITABLE)

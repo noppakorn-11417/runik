@@ -23,10 +23,18 @@ import "../ws"
 
 // Hub is what the threads of one server share about their WebSockets. `make_hub` fills it.
 Hub :: struct {
-	open:     int,           // atomic: how many there are now
-	most:     int,           // and how many there may be
-	period:   time.Duration, // in which the heartbeat gets to everybody once
-	patience: time.Duration, // for a message that has begun. Each 500 bytes of it are worth a second more
+	open:      int,           // atomic: how many there are now
+	most:      int,           // and how many there may be
+	period:    time.Duration, // in which the heartbeat gets to everybody once
+	patience:  time.Duration, // for a message that has begun. Each 500 bytes of it are worth a second more
+	listeners: int,           // atomic: how many seats are taken, in all rooms
+	lock:      sync.Mutex,    // of the rooms, and of what is in the inboxes
+	rooms:     map[string]^Room,
+}
+
+// close_hub is for when the threads are gone.
+close_hub :: proc(hub: ^Hub) {
+	delete(hub.rooms)
 }
 
 // make_hub allows three quarters of the files that the program may open, so that requests still get in.
@@ -36,7 +44,7 @@ make_hub :: proc() -> Hub {
 	if posix.getrlimit(.NOFILE, &files) == .OK {
 		most = int(min(u64(files.rlim_cur), 1 << 30)) / 4 * 3
 	}
-	return {most = most, period = 30 * time.Second, patience = 20 * time.Second}
+	return {most = most, period = 30 * time.Second, patience = 20 * time.Second, rooms = make(map[string]^Room, runtime.heap_allocator())}
 }
 
 // Address is one address of the app where WebSockets are. All of its connections share it.
@@ -74,6 +82,7 @@ Flag :: enum u8 {
 	Silent,     // the client has ended its half
 	Gone,       // all that waited has gone, and what still comes is thrown away
 	Asked,      // the heartbeat has asked whether anybody is there, and nothing came since
+	Told,       // it stands in Worker.told
 	Over,       // it ends in the next tick, or when its last message is answered
 }
 
@@ -119,6 +128,8 @@ Worker :: struct {
 	period:       time.Duration,
 	slice:        int,                  // of this round of the heartbeat
 	visited:      int,                  // places in this round
+	inbox:        ^Inbox,               // for the rooms, see rooms.odin. nil before somebody listens
+	told:         [dynamic]^Connection, // those that were given something from it, and not sent it yet
 }
 
 @(private, thread_local)
@@ -430,6 +441,7 @@ each :: proc(do_it: proc(c: ^Connection)) {
 forget_all :: proc() {
 	w := &worker
 	each(end)
+	close_inbox()
 	nbio.remove(w.last_call)
 	nbio.remove(w.beat)
 	for places in w.places {

@@ -36,6 +36,10 @@ Trial :: struct {
 	code:    u16, // atomic: how the last one of them ended
 	slow:    int, // atomic: and how many because they took too long
 	came:    sync.Sema, // for a test that has to know that a message is there
+	threads: int, // of the server, 1 when this is 0
+	// For the tests of the rooms, whose connections have a Guest and not the Trial.
+	lets_in: proc(trial: ^Trial, ctx: ^http.Ctx, wish: Wish) -> bool,
+	leaves:  proc(c: ^Connection),
 }
 
 echo :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
@@ -53,17 +57,21 @@ start :: proc(trial: ^Trial) {
 		trial.address.on_message = echo
 	}
 	trial.address.on_end = proc(c: ^Connection) {
-		sync.atomic_store(&(^Trial)(c.data).code, c.code)
-		if c.code == TOO_SLOW {
-			sync.atomic_add(&(^Trial)(c.data).slow, 1)
+		trial := container_of(c.address, Trial, "address")
+		if trial.leaves != nil {
+			trial.leaves(c)
 		}
-		sync.atomic_add(&(^Trial)(c.data).ended, 1)
+		sync.atomic_store(&trial.code, c.code)
+		if c.code == TOO_SLOW {
+			sync.atomic_add(&trial.slow, 1)
+		}
+		sync.atomic_add(&trial.ended, 1)
 	}
 	trial.runs = thread.create_and_start_with_poly_data(trial, proc(trial: ^Trial) {
 		trial.line = {http.handler(trial, answer)}
 		trial.server = http.server_make({
 			port                 = 0,
-			thread_count         = 1,
+			thread_count         = max(trial.threads, 1),
 			handlers             = trial.line[:],
 			tls                  = trial.tls,
 			memory               = trial.memory,
@@ -88,13 +96,17 @@ stop :: proc(t: ^testing.T, trial: ^Trial, loc := #caller_location) {
 	thread.destroy(trial.runs)
 	testing.expect_value(t, sync.atomic_load(&trial.server._connections), 0, loc)
 	testing.expect_value(t, sync.atomic_load(&trial.hub.open), 0, loc)
+	testing.expect_value(t, sync.atomic_load(&trial.hub.listeners), 0, loc)
+	testing.expect_value(t, len(trial.hub.rooms), 0, loc)
+	close_hub(&trial.hub)
 }
 
 answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	wish := wish_of(ctx)
 	#partial switch wish.kind {
 	case .Open:
-		if !open(ctx, wish, &(^Trial)(data).address, data) {
+		trial := (^Trial)(data)
+		if !(trial.lets_in(trial, ctx, wish) if trial.lets_in != nil else open(ctx, wish, &trial.address, data)) {
 			ctx.res.status = .Service_Unavailable
 			http.respond(ctx)
 		}
@@ -135,10 +147,11 @@ dial :: proc(trial: ^Trial) -> net.TCP_Socket {
 }
 
 // connect asks for a WebSocket. `more` goes out in the same packet as the request.
-connect :: proc(t: ^testing.T, trial: ^Trial, more: []u8 = nil, loc := #caller_location) -> (c: Client) {
+connect :: proc(t: ^testing.T, trial: ^Trial, more: []u8 = nil, path := "/", loc := #caller_location) -> (c: Client) {
 	c.socket = dial(trial)
 	c.codec.flags = {.Client}
-	request := slice.concatenate([][]u8{transmute([]u8)string(REQUEST), more}, context.temp_allocator)
+	asks, _ := strings.replace(REQUEST, "/", path, 1, context.temp_allocator)
+	request := slice.concatenate([][]u8{transmute([]u8)asks, more}, context.temp_allocator)
 	_, err := net.send_tcp(c.socket, request)
 	testing.expect(t, err == nil, loc = loc)
 	head: strings.Builder

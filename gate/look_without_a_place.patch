@@ -1,0 +1,18 @@
+Somebody who listens is looked at again, and the handler of a GET with a step behind it has no place for what it returns. The
+whole server ends with that.
+
+expect: test FAILED
+first: runik
+shows: Bounds check failed: 0 is out of range
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -448,7 +448,7 @@
+ 	context.allocator, context.temp_allocator = t.memory, t.memory
+ 	if t.order == nil {
+ 		t.order = t.route.to_stay if t.stays else t.route.when_old if t.is_old else t.route.order
+-		if len(t.order) > 1 || t.stays { // the handler of one that stays keeps its answer for steps that do not come
++		if len(t.order) > 1 {
+ 			t.given = make([]rawptr, len(t.route.before) + 1)
+ 		}
+ 		when MISTAKES {

@@ -305,7 +305,7 @@ test("an address for messages stands in the document as the GET that asks for it
   const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
 
   const find = paths["/talk/{customer}/orders"];
-  assert.deepEqual(Object.keys(find), ["get"]);
+  assert.equal(find.post, undefined); // which TypeSpec takes it for
   assert.deepEqual(find.get.parameters.map(({ name }) => name), ["customer", "most"]);
   assert.equal(find.get.requestBody, undefined);
   assert.deepEqual(Object.keys(find.get.responses), ["101", "400", "401", "403", "426"]);
@@ -318,4 +318,19 @@ test("an address for messages stands in the document as the GET that asks for it
   assert.deepEqual(Object.keys(paths["/talk/echo"].get["x-messages"].answer), ["application/octet-stream"]);
   assert.deepEqual(paths["/talk/tick"].get["x-messages"], {});
   assert.deepEqual(Object.keys(paths["/talk/tick"].get.responses), ["101", "400", "403", "426"]);
+});
+
+test("the document says what comes behind a first message, and keeps nothing that nobody names", async () => {
+  const { openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths, components } = JSON.parse(openApi);
+  const listen = paths["/talk/{customer}/live"].get;
+  assert.deepEqual(Object.keys(listen.responses), ["101", "200", "400", "401", "402", "403"]);
+  assert.deepEqual(listen.responses["200"].content["application/json"].schema, { type: "array", items: { $ref: "#/components/schemas/Order" } });
+  assert.equal(listen.responses["200"].description, "The request has succeeded.");
+  assert.deepEqual(listen["x-live"], { "application/json": { schema: { $ref: "#/components/schemas/OrderPlaced" } } });
+  assert.deepEqual(Object.keys(components.schemas.OrderPlaced.properties), ["customer", "order"]);
+  assert.deepEqual(Object.keys(paths["/talk/clock"].get.responses["200"].content), ["text/plain"]);
+
+  const named = new Set(JSON.stringify(JSON.parse(openApi)).match(/#\/components\/schemas\/[^"]+/g).map((ref) => ref.split("/").at(-1)));
+  assert.deepEqual(Object.keys(components.schemas).filter((name) => !named.has(name)), []);
 });

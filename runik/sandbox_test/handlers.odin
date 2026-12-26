@@ -270,6 +270,44 @@ keep_password :: proc(caps: ^Keep_Password_Caps, input: Keep_Password_Request) -
 	return runik.create(&caps.things, kept), nil
 }
 
+// shout tells everybody who listens in a room something before and after it asks for the rows. So in the sandbox it tells
+// it again each time that it starts. It changes what it has told, and nobody hears of that.
+Shout :: struct {
+	room:  i64,
+	text:  string,
+	thing: Maybe(Thing),
+}
+Shout_Caps :: struct {
+	things: runik.Cap(Thing, runik.Id, {.Read}, runik.No_Failure),
+	shout:  runik.Tell(Shout),
+}
+Shout_Request :: struct {
+	room: i64,
+	text: string,
+}
+Room_Caps :: struct {
+	now: runik.Time,
+}
+Room_Request :: struct {
+	room: i64,
+}
+
+shout :: proc(caps: ^Shout_Caps, input: Shout_Request) {
+	runik.tell(&caps.shout, Shout{room = input.room, text = "soon"})
+	for thing in runik.find(&caps.things) {
+		thing := thing
+		thing.tags = make([]string, 1)
+		thing.tags[0] = "as it was"
+		runik.tell(&caps.shout, Shout{input.room, input.text, thing})
+		thing.tags[0] = "changed"
+	}
+	runik.tell(&caps.shout, Shout{room = input.room, text = fmt.aprint(len(runik.find(&caps.things)), "in all")})
+}
+
+listen :: proc(caps: ^Room_Caps, input: Room_Request) -> string {
+	return "listen"
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -288,6 +326,8 @@ contract :: proc(app: ^runik.App) {
 	runik.step(app, "step spoil", type_of(spoil), spoil)
 	runik.route(app, "POST /json/kept", Reorder, reorder, after = {"spoil"})
 	runik.route(app, "POST /passwords", type_of(keep_password), keep_password)
+	runik.route(app, "GET /rooms/:room", type_of(listen), listen, hears = {Shout})
+	runik.route(app, "POST /rooms/:room", type_of(shout), shout)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

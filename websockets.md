@@ -1,6 +1,6 @@
 # WebSockets
 
-This is a design. What a message is, and how a connection lives and ends, is built, and [SPEC.md](SPEC.md#websockets) says how it is. Nobody can tell others something yet. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
+This is a design. All of it but `ring` and `wss` is built, and [SPEC.md](SPEC.md#websockets) says how it is. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
 
 ## In short
 
@@ -133,12 +133,15 @@ start(new_clone(Turn {
 - **A 500 is an answer.** The connection stays, as it does with HTTP.
 - **A client that leaves changes nothing for its turn.** What it wrote is saved, and the answer is thrown away.
 
-**Telling others** is something that an operation does, like a write. So the contract gives the right to it, it happens only after the save, and a story shows it. A sketch:
+**Telling others** is something that an operation does, like a write. So the contract gives the right to it, it happens only after the save, and a story shows it:
 
 ```typespec
-/** Whoever is connected to the address of a note hears when it gets another title. */
-@live("/notes/{id}/live")
+/** A note has got another title. */
 model NoteRenamed { id: Note.id; title: string; }
+
+/** The note as it is, and from then on every other title of it. */
+@get @route("/live") @reads(Note)
+live(@path id: Note.id): Live<Note, NoteRenamed> | NotFound;
 
 @patch @reads(Note) @updates(Note) @tells(NoteRenamed)
 rename(@path id: Note.id, title: string): Note | NotFound | TitleTaken;
@@ -154,13 +157,15 @@ runik.tell(&caps.note_renamed, Note_Renamed{note.id, note.title})
 
 The last one is the column `writes`. It gets one more kind of entry, so a story keeps its form, and `caught` notices a handler that forgets to tell. The address is the room: whoever is connected to `/notes/7/live` hears of note 7, and nobody has to join or leave.
 
+A `Live` stands where its first message is, and not at the model as in the first sketch. So one line says all that comes at an address, and the first message has a type.
+
 ## What has to be decided
 
 | Question | Proposal |
 |---|---|
 | Does Odin get one first? | A WebSocket server is on the list of future work of [`core:http/server`](https://github.com/odin-lang/Odin/pull/8672). Ask before building. What Odin has then is not needed here, and the codec, the rules above and the way of `ring` could go there |
 | Or no WebSocket at all? | When only the server has something to say, server-sent events can do it over the HTTP that is there, also with HTTPS. The right, the word and the story would be the same. Not tried |
-| Can one address both answer and tell? | Not at first. Then a client knows what a frame is without an envelope around it |
+| Can one address both answer and tell? | No. So a client knows what a frame is without an envelope around it |
 | `wss`? | At first a proxy in front, as for HTTP/2. Later the server keeps the connection, and `direct` reads and sends through it, because it knows TLS. Odin's own example of an upgrade shows that way too |
 | What does a client get first? | Connecting is a turn as well: the GET of that address. Its answer is the first frame, such as the note as it is now. When it fails, the client gets the 404 and no WebSocket. It joins the room before that turn begins, and what the room is told meanwhile comes behind the first frame, so it misses nothing |
 | Who may connect? | The `GET` that asks for one is an operation, so `@useAuth` and its steps hold for it. After that the connection keeps its caller, and a token that is over has to end it. Whoever builds it also has to look at `Origin` here, because any page in a browser can open a WebSocket to the app |

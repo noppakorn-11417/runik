@@ -82,6 +82,12 @@ ask_to_wait :: proc(w: ^Wait, duration: Time) {
 	let_time_pass(w._turn, duration)
 }
 
+// ask_to_tell is how runik.tell reaches the turn of a handler in this program.
+@(private)
+ask_to_tell :: proc(to: ^Tell($What), what: ^What) {
+	tell_when_saved(to._turn, What, copy_of(what, type_info_of(What)))
+}
+
 // ask_of_password is how runik.hash and runik.fits reach the turn of a handler in this program.
 @(private)
 ask_of_password :: proc(passwords: ^Passwords($Error), verb: Verb, hash: Password, text: string) -> (made: Password, is_right: bool) {

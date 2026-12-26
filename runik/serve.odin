@@ -65,7 +65,15 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		hub     = live.make_hub(),
 	}
 	defer delete(front.waiting)
-	front.talks = address_of_talks(&front)
+	front.talks, front.listeners = address_of_talks(&front), address_of_listeners(&front)
+	app.hub = &front.hub
+	if app.looks == {} {
+		app.looks = USUAL_LOOKS
+	}
+	defer {
+		app.hub = nil
+		live.close_hub(&front.hub)
+	}
 	key_file := Key_File {
 		app  = app,
 		path = token_keys,
@@ -98,10 +106,10 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		thread_initializer   = gather,
 		thread_closing       = live.leave_all,
 		thread_deinitializer = proc() {
-			live.forget_all()
 			write_gathered()
 			forget_encoders()
 			leave_thread((^App)(context.user_ptr))
+			live.forget_all() // after the last tick of this thread, which may still have found something that was told
 		},
 		tls                  = certificate.provider,
 		tls_port             = https.port,
@@ -169,6 +177,7 @@ Front :: struct {
 	is_over: bool,
 	hub:     live.Hub, // of all WebSockets
 	talks:   live.Address, // of those with @messages, see messages.odin
+	listeners: live.Address, // of those who go on listening, see listen.odin
 }
 
 // Job is a turn whose handler runs in this program, on the thread of run_native.
@@ -206,7 +215,8 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 	admitted: Admitted
-	if known := http.context_get(ctx, Admitted); known != nil {
+	known := http.context_get(ctx, Admitted)
+	if known != nil {
 		admitted = known^
 	}
 	if admitted.route != nil && admitted.route.messages {
@@ -231,16 +241,26 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		ctx    = ctx,
 		over   = answered,
 	}
-	if seconds, fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body)); !fits {
-		if turn.route != nil && turn.route.messages {
-			// Nobody stands in front of an app without logins. Who wants a WebSocket goes there now, and comes back.
-			when DEV {
-				dev_leave()
-			}
-			back := [1]http.Handler{http.handler(front, answer)}
-			admit(front, ctx, back[:])
-			return
+	fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body))
+	if known == nil && turn.route != nil && (turn.route.messages || turn.route.hears != nil && live.is_wanted(ctx)) {
+		// Nobody stands in front of an app without logins. Who wants a WebSocket goes there now, and comes back.
+		when DEV {
+			dev_leave()
 		}
+		back := [1]http.Handler{http.handler(front, answer)}
+		admit(front, ctx, back[:])
+		return
+	}
+	seconds: int
+	if fits {
+		seconds, fits = count_turn(&turn)
+	}
+	if fits && turn.route.hears != nil && live.is_wanted(ctx) {
+		is_wrong: bool
+		turn.out, is_wrong = begin_to_listen(front, ctx, admitted, &turn)
+		fits = !is_wrong
+	}
+	if !fits {
 		if turn.out.status == 404 && answer_with_file(app, ctx) {
 			when DEV {
 				dev_leave()
@@ -263,6 +283,10 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			t := &job.turn
 			ctx := (^http.Ctx)(t.ctx)
 			context.allocator, context.temp_allocator = http.temp_allocator(ctx), http.temp_allocator(ctx)
+			if t.route.hears != nil && gets_socket(ctx, t) {
+				free_memory(&job.memory)
+				return
+			}
 			set_headers(ctx, t)
 			// The copy is made here, on the thread of the server. It keeps the memory of a request for the next one on its
 			// own thread, and what another thread added there would never be used again.
@@ -276,6 +300,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	answered :: proc(t: ^Turn) {
 		ctx := (^http.Ctx)(t.ctx)
 		context.temp_allocator = http.temp_allocator(ctx)
+		if t.route.hears != nil && gets_socket(ctx, t) {
+			return
+		}
 		set_headers(ctx, t)
 		send_answer(ctx, t)
 	}
@@ -290,19 +317,26 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 }
 
 // read_turn gives a turn what a request says: its operation, its input and who sends it. A message is the body of the same
-// request again and again. When this is no turn, it has its answer already, and `seconds` says when to come back if that is
-// because of @atMost.
+// request again and again. When this is no turn, it has its answer already.
 @(private)
-read_turn :: proc(t: ^Turn, who: Admitted, method, target, body: string) -> (seconds: int, fits: bool) {
+read_turn :: proc(t: ^Turn, who: Admitted, method, target, body: string) -> (fits: bool) {
 	t.caller, t.is_old, t.by, t.ends = who.caller, who.is_old, who.by, who.ends
 	t.route, t.input, t.out, fits = read_request(t.app, method, target, body, who)
-	if fits && t.route.limit.times > 0 {
-		is_over: bool
-		if seconds, is_over = one_too_many(&t.route.limit, t.input, time.tick_diff(t.app.opened, t.since)); is_over {
-			t.out, fits = refuse(429, "too_many", "too many requests like this one, try again later"), false
-		}
-	}
 	return
+}
+
+// count_turn counts it where the contract has @atMost. When it is one too many it has its answer, and `seconds` says when to
+// come back.
+@(private)
+count_turn :: proc(t: ^Turn) -> (seconds: int, fits: bool) {
+	if t.route.limit.times == 0 {
+		return 0, true
+	}
+	is_over: bool
+	if seconds, is_over = one_too_many(&t.route.limit, t.input, time.tick_diff(t.app.opened, t.since)); is_over {
+		t.out = refuse(429, "too_many", "too many requests like this one, try again later")
+	}
+	return seconds, !is_over
 }
 
 // runs_here says whether the thread of the server can start this turn itself. It also carries the connections of other

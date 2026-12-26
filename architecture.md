@@ -4,7 +4,7 @@ Each connection belongs to one thread, and so does every request that comes in o
 
 An app is a contract, handlers and stories. The contract, `contract.tsp`, says what every operation takes, what it answers and what it may touch. A handler is the procedure behind one operation. A story is a file with requests and what has to come back, and it is how an app is tested.
 
-[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it. [websockets.md](websockets.md) is the design for WebSockets, of which the part about telling others is not built yet.
+[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it. [websockets.md](websockets.md) is the design for WebSockets, and what they cost.
 
 ## Follow a request
 
@@ -46,13 +46,13 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | Event loops, timers and sockets | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 
-An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](runik/serve.odin) makes a turn of a request, [messages.odin](runik/messages.odin) makes one of each message of a WebSocket, and [turn.odin](runik/turn.odin) takes it through the handler and the adapter.
+An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](runik/serve.odin) makes a turn of a request, [messages.odin](runik/messages.odin) makes one of each message of a WebSocket, [listen.odin](runik/listen.odin) looks after those who only listen, and [turn.odin](runik/turn.odin) takes a turn through the handler and the adapter.
 
 `words.odin`, `question.odin` and `contract.odin` are compiled twice: into the program, and into the module that runs in the sandbox. `guest.odin` is only in the module, and every other file only in the program.
 
 The server is a copy of Odin's own `core:http/server` with a few changes, which stand at the top of [server.odin](runik/http/server.odin). The copy goes when Odin has them.
 
-[live](runik/live) takes over the connection of a request that wants a WebSocket, and keeps it on its thread. It knows what came and what waits to go out, but not what a message means: a procedure of the `Address` gets each one, and the next comes when that says so. [ws](runik/ws) finds the messages in the bytes. It does no I/O and takes no memory. For the server such a connection still counts: when it spreads new ones over the threads, for the memory that a thread may hold, and when the thread ends.
+[live](runik/live) takes over the connection of a request that wants a WebSocket, and keeps it on its thread. It knows what came and what waits to go out, but not what a message means: a procedure of the `Address` gets each one, and the next comes when that says so. [ws](runik/ws) finds the messages in the bytes. It does no I/O and takes no memory. A room is a name, and [rooms.odin](runik/live/rooms.odin) knows who sits in it on which thread. One lock, held for as long as it takes to look up a room and to leave the news with each of its threads, puts everything that is told into one order for everybody. Each thread makes one frame of it and gives that to all who sit there. For the server such a connection still counts: when it spreads new ones over the threads, for the memory that a thread may hold, and when the thread ends.
 
 No client can keep what the others need. A message has 1 MB, and as long to arrive as the body of a request. A client for whom 1 MB waits is not read until it has taken some of that. After 16 messages in a row the others have their turn. The heartbeat gets to everybody once in 30 seconds, a hundredth of them at a time, and closes who has given no sign of life since the last time: sometimes the kernel does not say that a client is gone. When the app ends, everybody hears 1001 and has a second to go.
 
@@ -64,6 +64,7 @@ No client can keep what the others need. A message has 1 MB, and as long to arri
 
 - **One way in.** HTTP, the tests, the stories and `replay`, which plays recorded requests again, all go through `start` in [turn.odin](runik/turn.odin). Whoever brings a turn gives it an operation, an input, a time and memory, and hears how it ended. So what a story shows is what a request does.
 - **A message is the body of a request.** For each WebSocket [messages.odin](runik/messages.odin) keeps what its request said: the path and the query as text, and who sends it. Every message goes through `read_turn` with those, as the body of a request does, so an input is put together in one way and not in two. Before that `still_holds` compares the login with the time and the keys of now, and what the step with `@every` finds takes its place. The turn has an arena of the connection, which is empty between two messages. `Route.messages` is all that says what an operation is: to `match` it is a `GET`, and to `bind` it has a body.
+- **What a turn tells waits for the save.** `runik.tell` only writes it down in the turn (`Turn.tells`), as JSON and with the name of the room, and `finished` gives it to `live` when the adapter has saved the rest. Whoever wants to listen sits down before the turn of their `GET` begins ([listen.odin](runik/listen.odin)). What comes meanwhile is kept for them, and goes out behind the first message. A timer looks at them again: it is the same turn once more, with `Turn.stays`, so nothing of it is saved. Until it is over, what is told is kept in the same way.
 - **The contract is data.** When an app opens, the generated `contract` tells the core every table, index and operation. The rest is in the types of a handler: its `caps` say what the operation may do, its input what a request has to bring, and its results what it can answer.
 - **A step is an operation without an address.** It is a `Route` like the others, so an adapter gives it rights of its own, and stories find it by its name. `Route.order` says what a turn of an operation runs: the steps before the handler, the handler, the steps after it. `runs_now` is the one that the turn has come to, and only its rights, its SQL and its failures count. What one returns for another stays in the turn (`Turn.given`). A run that starts again gives the same, so the first one is kept.
 - **An old token makes a turn longer, and no operation.** Whether the step with `@every` runs is known before the turn begins, from the time in the token (`open_token`). Then the turn runs `Route.when_old`, which has that step in front, and what it returns is who is calling (`Turn.renewed`). Such a turn needs the database also when its operation does not, and in Postgres a snapshot, which its operation does not get from then on.
@@ -118,7 +119,7 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 |---|---|---|
 | The head of a request | 16 KB, 128 headers, 40 seconds | 414, 431 or 408 |
 | A body | 10 MB | 413 |
-| All requests together | half of the memory of the machine, or of its container, with an equal part for each thread. A request that holds more than 8 KB gets in while the others hold less than half of a part | 503 |
+| All requests and WebSockets together | half of the memory of the machine, or of its container, with an equal part for each thread. A request or a WebSocket that holds more than 8 KB gets more while the others hold less than half of a part | 503, or 4503 for a WebSocket |
 | Connections | each counts as 8 KB of the part of its thread, or 32 KB with HTTPS | the connection ends |
 | A client that is slow | 20 seconds. It gets one back for every 500 bytes that it sends, or 4 KB that it takes | 408. In the middle of an answer the connection ends |
 | A connection that waits for its next request | 20 seconds | the connection ends |

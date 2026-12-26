@@ -663,7 +663,7 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	go(conn, conn.undo)
 	go(conn, conn.release)
 	store.last = .Undone
-	return .Lost if wanted else .Done
+	return runik.not_saved(t) if wanted else .Done
 }
 
 // write_what_waits is the thread that writes. It takes the turns that wait one after the other, as long as a

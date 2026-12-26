@@ -118,6 +118,17 @@ Anything :: struct {
 	many:  []runik.Json,
 }
 
+// A customer has placed an order.
+Order_Placed :: struct {
+	customer: Customer_Id,
+	order:    Order,
+}
+
+// The clock has struck.
+Strike :: struct {
+	times: i32,
+}
+
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
@@ -170,6 +181,16 @@ Everything_Small_Numbers_Request :: struct {
 	id: Order_Id,
 }
 Everything_Small_Numbers_Error :: union {Not_Found}
+
+// step strikeOnce
+// Tells everybody that something has happened here.
+// Whoever listens at /talk/clock hears a Strike that it tells.
+Everything_Strike_Once :: #type proc(caps: ^Everything_Strike_Once_Caps)
+Everything_Strike_Once_Caps :: struct {
+	now:       runik.Time,
+	operation: string,
+	strike:    runik.Tell(Strike),
+}
 
 // step keepLook
 // Keeps who looked at an order.
@@ -531,6 +552,59 @@ Talk_Tick_Caps :: struct {
 	now: runik.Time,
 }
 
+// GET /talk/:customer/live
+// The newest orders of a customer, and from then on every order that they place.
+// Before it: inGoodStanding, which can answer Owes_Us.
+// Over a WebSocket this is the first message, and every Order_Placed that somebody tells comes behind it.
+Talk_Listen :: #type proc(caps: ^Talk_Listen_Caps, input: Talk_Listen_Request) -> []Order
+Talk_Listen_Caps :: struct {
+	now:              runik.Time,
+	caller:           Visitor,
+	in_good_standing: Customer_Name,
+	orders:           runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
+	sql:              runik.Sql({.Read}, runik.No_Failure),
+}
+Talk_Listen_Request :: struct {
+	customer: Customer_Id,
+	most:     i32 `rule:"min=1" default:"10"`,
+}
+
+// PUT /talk/:customer/orders
+// Places an order, for everybody who listens to see.
+// After it: strikeOnce.
+// Whoever listens at /talk/:customer/live hears a Order_Placed that it tells.
+Talk_Place :: #type proc(caps: ^Talk_Place_Caps, input: Talk_Place_Request) -> Order
+Talk_Place_Caps :: struct {
+	now:          runik.Time,
+	order_placed: runik.Tell(Order_Placed),
+	orders:       runik.Cap(Order, Order_Id, {.Create}, runik.No_Failure),
+	sql:          runik.Sql({.Create}, runik.No_Failure),
+}
+Talk_Place_Request :: struct {
+	customer: Customer_Id,
+	lines:    []Order_Line `rule:"min=1"`,
+}
+
+// GET /talk/clock
+// What time it is, and then everybody hears it strike.
+// Over a WebSocket this is the first message, and every Strike that somebody tells comes behind it.
+Talk_Clock :: #type proc(caps: ^Talk_Clock_Caps) -> runik.Time
+Talk_Clock_Caps :: struct {
+	now: runik.Time,
+}
+
+// WS /talk/hammer
+// Every message is told to all who listen to the clock.
+// Whoever listens at /talk/clock hears a Strike that it tells.
+Talk_Hammer :: #type proc(caps: ^Talk_Hammer_Caps, input: Talk_Hammer_Request)
+Talk_Hammer_Caps :: struct {
+	now:    runik.Time,
+	strike: runik.Tell(Strike),
+}
+Talk_Hammer_Request :: struct {
+	times: i32,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.token(app, Visitor, "12h")
@@ -545,6 +619,7 @@ contract :: proc(app: ^runik.App) {
 	runik.step(app, "step visitorNow", Everything_Visitor_Now, everything_visitor_now, every = "5m")
 	runik.step(app, "step inGoodStanding", Everything_In_Good_Standing, everything_in_good_standing)
 	runik.step(app, "step smallNumbers", Everything_Small_Numbers, everything_small_numbers)
+	runik.step(app, "step strikeOnce", Everything_Strike_Once, everything_strike_once)
 	runik.step(app, "step keepLook", Everything_Keep_Look, everything_keep_look, taken = {Seen_Already})
 	runik.step(app, "step noteAdmin", Admin_Note_Admin, admin_note_admin)
 	runik.route(app, "POST /numbers", Everything_Add_Numbers, everything_add_numbers)
@@ -574,6 +649,10 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
 	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
 	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)
+	runik.route(app, "GET /talk/:customer/live", Talk_Listen, talk_listen, takes = {.Bearer}, hears = {Order_Placed}, before = {"inGoodStanding"})
+	runik.route(app, "PUT /talk/:customer/orders", Talk_Place, talk_place, after = {"strikeOnce"})
+	runik.route(app, "GET /talk/clock", Talk_Clock, talk_clock, hears = {Strike})
+	runik.route(app, "WS /talk/hammer", Talk_Hammer, talk_hammer)
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))

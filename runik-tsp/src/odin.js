@@ -56,7 +56,8 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
   if (failures.length > 0) {
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
-  for (const { name, pattern, docs, step, every, caps, gifts, before = [], after = [], input, data, errors, taken, waits, hashes, takes, gives } of [...steps, ...operations]) {
+  const heardAt = (type) => operations.find(({ hears }) => hears === type).pattern.slice("GET ".length);
+  for (const { name, pattern, docs, step, every, caps, gifts, tells, before = [], after = [], input, data, errors, taken, waits, hashes, takes, gives, hears } of [...steps, ...operations]) {
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
@@ -69,12 +70,15 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
       ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       ...(gives !== undefined ? [`// ${GIVES[gives](data)}`] : []),
+      ...(hears !== undefined ? [`// Over a WebSocket this is the first message, and every ${hears} that somebody tells comes behind it.`] : []),
+      ...tells.map(({ type }) => `// Whoever listens at ${heardAt(type)} hears a ${type} that it tells.`),
       `${name} :: #type proc(${parameters})${returns}`,
       ...struct(`${name}_Caps`, [
         { name: "now", type: "runik.Time" },
         ...(step !== undefined ? [{ name: "operation", type: "string" }] : []),
         ...(takes.length > 0 ? [{ name: "caller", type: token.model }] : []),
         ...gifts,
+        ...tells.map(({ name, type }) => ({ name, type: `runik.Tell(${type})` })),
         ...caps.map(({ table, row, rights }) => ({
           name: table,
           type: `runik.Cap(${row}, ${row}_Id, ${set(rights)}, ${errors.length > 0 ? `${name}_Error` : "runik.No_Failure"})`,
@@ -108,7 +112,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(every !== undefined ? [`every = "${every}"`] : []),
       ].join(", ")})`),
-    ...operations.map(({ pattern, name, handler, taken, page, takes, login, gives, before, after, limit }) =>
+    ...operations.map(({ pattern, name, handler, taken, page, takes, login, gives, hears, before, after, limit }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
@@ -116,6 +120,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(takes.length > 0 ? [`takes = {${takes.map((carrier) => CARRIERS[carrier]).join(", ")}}`] : []),
         ...(login !== undefined ? [`login = "${login}"`] : []),
         ...(gives !== undefined ? [`gives = ${CARRIERS[gives]}`] : []),
+        ...(hears !== undefined ? [`hears = {${hears}}`] : []),
         ...(before.length > 0 ? [`before = {${before.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
         ...(after.length > 0 ? [`after = {${after.map(({ step }) => `"${step}"`).join(", ")}}`] : []),
         ...(limit !== undefined ? [`at_most = {${limit.times}, "${limit.window}", "${limit.field}"}`] : []),

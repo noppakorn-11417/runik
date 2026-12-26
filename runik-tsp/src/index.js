@@ -24,6 +24,8 @@ export const $lib = createTypeSpecLibrary({
     pages: { description: "operation to the file of the page that its answer goes into" },
     waits: { description: "operations that may let time pass" },
     messages: { description: "operations that have their turns from the messages of a WebSocket" },
+    hears: { description: "answer for whoever goes on listening to the model that comes behind it" },
+    tells: { description: "operation to the models that it may tell to whoever listens" },
     hashes: { description: "operations that may make and check the hash of a password" },
     limits: { description: "operation to how often somebody may ask it" },
     tokens: { description: "model to how long a token with it lives" },
@@ -74,6 +76,11 @@ export const $decorators = {
     page: (context, operation, file) => context.program.stateMap($lib.stateKeys.pages).set(operation, file),
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
     messages: (context, operation) => context.program.stateSet($lib.stateKeys.messages).add(operation),
+    hears: (context, model, then) => context.program.stateMap($lib.stateKeys.hears).set(model, then),
+    tells: (context, operation, ...models) => {
+      const tells = context.program.stateMap($lib.stateKeys.tells);
+      tells.set(operation, [...(tells.get(operation) ?? []), ...models]);
+    },
     hashes: (context, operation) => context.program.stateSet($lib.stateKeys.hashes).add(operation),
     atMost: (context, operation, times, window, field) => {
       const limits = context.program.stateMap($lib.stateKeys.limits);

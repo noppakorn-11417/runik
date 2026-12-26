@@ -6,12 +6,12 @@ shows: to be text {"user":2,"name":"looked up 1"}, got text {"user":2,"name":"lo
 
 --- a/runik/messages.odin
 +++ b/runik/messages.odin
-@@ -188,7 +188,7 @@
- 		talk := (^Talk)(c.data)
- 		if t.renewed != nil && !login_is_over(t) {
- 			keep_login(talk, t.renewed)
--			talk.who.made, talk.who.is_old = t.now, false
+@@ -119,7 +119,7 @@
+ keep_what_was_found :: proc(talk: ^Talk, t: ^Turn) {
+ 	if t.renewed != nil {
+ 		keep_login(talk, t.renewed)
+-		talk.who.made, talk.who.is_old = t.now, false
 +
- 		}
- 		tell(t, c)
  	}
+ }
+ 

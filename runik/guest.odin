@@ -322,6 +322,12 @@ ask_to_wait :: proc(w: ^Wait, duration: Time) {
 	ask_host(&Question{verb = .Wait, limit = int(duration), used = u64(memory.free)})
 }
 
+// ask_to_tell is how runik.tell reaches the host from in here.
+@(private)
+ask_to_tell :: proc(to: ^Tell($What), what: ^What) {
+	ask_host(&Question{verb = .Tell, id = Id(transmute(i64)typeid_of(What)), value = address_of(what), used = u64(memory.free)})
+}
+
 // ask_of_password is how runik.hash and runik.fits reach the host from in here. When nobody has worked out the hash yet,
 // the host stops the turn here, and runs it again from the start when it is there.
 @(private)
