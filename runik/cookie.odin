@@ -169,11 +169,13 @@ not_an_origin :: proc(text: string) -> bool {
 
 // ---- headers of the app
 
-// What the framework says itself in the answer with a page or a file.
+// What the framework says itself. The headers of --origin are among them, also when nobody gives that option.
 @(private = "file")
 OUR_HEADERS := [?]string{
-	"Accept-Ranges", "Cache-Control", "Connection", "Content-Encoding", "Content-Length", "Content-Range", "Content-Type",
-	"Date", "ETag", "Last-Modified", "Location", "Set-Cookie", "Transfer-Encoding", "Vary",
+	"Accept-Ranges", "Access-Control-Allow-Credentials", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods",
+	"Access-Control-Allow-Origin", "Access-Control-Expose-Headers", "Access-Control-Max-Age", "Allow", "Cache-Control",
+	"Connection", "Content-Encoding", "Content-Length", "Content-Range", "Content-Type", "Date", "ETag", "Last-Modified",
+	"Location", "Retry-After", "Set-Cookie", "Transfer-Encoding", "Vary", "WWW-Authenticate", "X-Request-Id",
 }
 
 // read_header takes a line of --header apart, as in "Content-Security-Policy: default-src 'self'".

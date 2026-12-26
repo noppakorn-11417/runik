@@ -166,7 +166,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 - The `index.html` of a folder is also at the path of the folder: `web/index.html` is at `/`.
 - When a file and an operation have the same path, the app does not open, and says which two are in the way of each other.
 - Only a file that is there can be asked for. A path is looked up, and is never made into the name of a file, so `..` does not lead out of the folder. A file whose name starts with a dot is not sent.
-- `serve --header "Content-Security-Policy: default-src 'self'"` puts this header into the answer with every page and every file of `web/`. The option can be there more than once. The headers that the framework writes itself, such as `Cache-Control`, cannot be set like that. The pages of `teams/` work with the line above, because their scripts are files of their own.
+- `serve --header "Content-Security-Policy: default-src 'self'"` puts this header into the answer with every page and every file of `web/`. The option can be there more than once. The headers that the framework writes itself, such as `Cache-Control` and those of `--origin`, cannot be set like that. The pages of `teams/` work with the line above, because their scripts are files of their own.
 - `./generate` sees whether an app has the folder `web` and which folders are in it, and writes that into `contract.gen.odin`. After a new folder, run `./generate` again. The files do not go into the module of the sandbox, because the app makes its memory new for every turn.
 
 ## Compression
