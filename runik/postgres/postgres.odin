@@ -1217,7 +1217,9 @@ write_words :: proc(store: ^Store) {
 					continue // nobody looks for a row by those
 				}
 				name := runik.json_name(fields, field)
-				w.find[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" = $3`, name))
+				// Postgres compares two jsonb and no two json, which a column of somebody else can be.
+				as := "::jsonb" if column_type(fields.types[field]) == "jsonb" else ""
+				w.find[at] = page(all, table.name, kind, fmt.aprintf(` and "%s"%s = $3`, name, as))
 				if runik.is_maybe(fields.types[field]) {
 					w.find_empty[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" is null`, name))
 				}

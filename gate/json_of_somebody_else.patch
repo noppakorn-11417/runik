@@ -1,0 +1,18 @@
+A table of somebody else has a column of type json. The app says that it can read and write that, and does not open:
+Postgres has no way to compare two of them.
+
+expect: test FAILED
+first: runik/postgres
+shows: operator does not exist: json = 
+
+--- a/runik/postgres/postgres.odin
++++ b/runik/postgres/postgres.odin
+@@ -1218,7 +1218,7 @@
+ 				}
+ 				name := runik.json_name(fields, field)
+ 				// Postgres compares two jsonb and no two json, which a column of somebody else can be.
+-				as := "::jsonb" if column_type(fields.types[field]) == "jsonb" else ""
++				as := ""
+ 				w.find[at] = page(all, table.name, kind, fmt.aprintf(` and "%s"%s = $3`, name, as))
+ 				if runik.is_maybe(fields.types[field]) {
+ 					w.find_empty[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" is null`, name))
