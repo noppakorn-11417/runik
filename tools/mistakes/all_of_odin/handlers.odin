@@ -267,6 +267,16 @@ count :: proc(caps: ^Count_Caps, input: Count_Request) -> (answer: Count_Answer)
 	return
 }
 
+// crates makes all of its rows with one question.
+crates :: proc(caps: ^Crates_Caps, input: Crates_Request) -> []Crate {
+	made := make([]Crate, len(input.names))
+	for name, i in input.names {
+		made[i] = {name = name, label = input.label}
+	}
+	runik.create_many(&caps.crates, made)
+	return made
+}
+
 // few is a step before count, and told one after it.
 few :: proc(caps: ^Few_Caps, input: Count_Request) -> Few_Error {
 	if input.upto > MOST {

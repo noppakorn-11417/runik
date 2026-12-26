@@ -415,6 +415,52 @@ bytes_in_a_row_cross :: proc(t: ^testing.T) {
 	}
 }
 
+// Many rows with one question are the same in the sandbox as natively, and as one by one: what the handler gets, its ids too,
+// and what is kept. That is so when it starts again after each question, and when it starts from nothing.
+@(test)
+many_rows_cross :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	first: [2]string
+	for module, m in ([][]byte{nil, nil, HANDLERS, HANDLERS}) {
+		one_by_one := m % 2 == 0
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		kept := (^Kept)(app.held)
+		lots :: proc(app: ^runik.App, count: int, one_by_one: bool) -> runik.Outcome {
+			out, _ := runik.call(app, "POST", "/lots", fmt.tprintf(`{{"count":%d,"one_by_one":%v}}`, count, one_by_one))
+			return out
+		}
+		said := strings.builder_make()
+		for loses in ([]int{0, 2}) {
+			kept.loses, kept.asked = loses, 0
+			out := lots(&app, 3, one_by_one)
+			fmt.sbprintln(&said, out.status, out.response, out.fault)
+			testing.expect_value(t, kept.asked, (1 + loses) * (8 if one_by_one else 4))
+		}
+		// An empty list is no question.
+		kept.asked = 0
+		testing.expect_value(t, lots(&app, 0, one_by_one).response, `{"things":[],"photos":[]}`)
+		testing.expect_value(t, kept.asked, 1)
+		rows, _ := runik.call(&app, "GET", "/things", "")
+		photos, _ := runik.call(&app, "GET", "/photos?name=2", "")
+		if kept_too := fmt.tprint(rows.response, photos.response); m == 0 {
+			first = {strings.to_string(said), kept_too}
+			testing.expectf(t, strings.has_prefix(first[0], `200 {"things":[{"id":1,"name":"thing 3","tags":["of 0"],"size":0.0,"last":"none"},{"id":2,"name":"thing 2","tags":[],"last":"look"},{"id":3,`), "%s", first[0])
+			testing.expectf(t, strings.contains(first[1], `{"id":3,"name":"the last one","tags":["of 0"],"size":2.0,"last":"none"}`), "%s", first[1])
+			testing.expectf(t, strings.contains(first[1], `{"id":3,"name":"2","data":"AAL/","small":""}`), "%s", first[1])
+		} else {
+			testing.expect_value(t, strings.to_string(said), first[0])
+			testing.expect_value(t, kept_too, first[1])
+		}
+		if !one_by_one {
+			// They count as one of the 1,000 questions that a turn has.
+			many := lots(&app, 5000, false)
+			testing.expectf(t, many.status == 200 && strings.count(many.response, `"id":`) == 10_000, "%d %s", many.status, many.fault)
+		}
+	}
+}
+
 @(private = "file")
 first_of :: proc(out: runik.Outcome, _: ^runik.Route) -> runik.Outcome {
 	return out
@@ -747,6 +793,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		// GET /things may only read things, which is table 0.
 		{`(call $ask_for (i64.const 4) (i64.const 0) (i64.const 0))`, "list: it asks to Drop table 0"},
 		{`(call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "list: it asks to Create table 0"},
+		{`(call $put (i32.const 32) (i64.const 3)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "list: it asks to Create table 0"},
 		{`(call $ask_for (i64.const 0) (i64.const 1) (i64.const 0))`, "list: it asks to Read table 1"},
 		{`(call $ask_for (i64.const 0) (i64.const -1) (i64.const 0))`, "list: it asks to Read table -1"},
 		// Nor may it let time pass: it has no @waits.
@@ -797,6 +844,31 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		testing.expect_value(t, runik.open(&app, contract, module = module), "")
 		out, _ := runik.call(&app, "GET", "/things", "")
 		testing.expect_value(t, out.response, "[]")
+		runik.close(&app)
+	}
+
+	// POST /throw may create things, and nothing else. How many it wants to create is at 32, and the first lies at 512. A Thing has
+	// 64 bytes, and its name in the second 16 of them.
+	create_cases := []struct {
+		turn, fault: string,
+	} {
+		{`(call $put (i32.const 32) (i64.const 0)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it creates no row"},
+		{`(call $put (i32.const 32) (i64.const -1)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it creates no row"},
+		{`(call $put (i32.const 32) (i64.const 1017)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it points outside its memory"},
+		{`(call $put (i32.const 32) (i64.const 0x7fffffffffffffff)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it points outside its memory"},
+		{`(call $put (i32.const 32) (i64.const 2)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 65472))`, "throw: it points outside its memory"},
+		{`(call $put (i32.const 32) (i64.const 3)) (call $put (i32.const 648) (i64.const 60000)) (call $put (i32.const 656) (i64.const 9000)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it points outside its memory"},
+		{`(call $put (i32.const 32) (i64.const 3)) (call $ask_for (i64.const 2) (i64.const 1) (i64.const 512))`, "throw: it asks to Create table 1, which the contract does not let it"},
+		{`(call $put (i32.const 32) (i64.const 3)) (call $ask_for (i64.const 2) (i64.const 7) (i64.const 512))`, "throw: it asks to Create table 7, which the contract does not let it"},
+		// This one is right, and the turn goes on to its end.
+		{`(call $put (i32.const 32) (i64.const 3)) (call $ask_for (i64.const 2) (i64.const 0) (i64.const 512))`, "throw: it ended without an answer"},
+	}
+	for c in create_cases {
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), c.turn))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "POST", "/throw", "")
+		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
 		runik.close(&app)
 	}
 
@@ -959,7 +1031,7 @@ a_module_cannot_leave_its_step :: proc(t: ^testing.T) {
 		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, c.fault), "%s\n  gave %d %s", c.turn, out.status, out.fault)
 	}
 	// This one does everything right, and so does one whose first step refuses.
-	right := ask(t, print, CALLER + READ + READ + NEXT + GIFT + CALLER + CREATE + NEXT + READ + NEXT)
+	right := ask(t, print, CALLER + READ + READ + NEXT + GIFT + CALLER + LIMIT_1 + CREATE + NEXT + READ + NEXT)
 	testing.expectf(t, right.response == `{"id":0,"name":"","tags":[],"last":"none"}`, "%d %s %s", right.status, right.response, right.fault)
 	refused := ask(t, print, READ + `(call $finish (i64.const 1))`)
 	testing.expectf(t, refused.status == 409, "%d %s", refused.status, refused.fault)
@@ -1022,6 +1094,10 @@ a_question_stays_the_same :: proc(t: ^testing.T) {
 		{CREATE, `(call $put (i32.const 552) (global.get $n)) (call $put (i32.const 560) (i64.const 1))`, 9, false},
 		// The database gives the id of a new row, so what stands there does not count.
 		{CREATE, `(call $put (i32.const 512) (global.get $n))`, 9, true},
+		// It creates 9 things, and all of them count: this is the last of the second, and the id of the second.
+		{CREATE, `(call $put (i32.const 632) (global.get $n))`, 9, false},
+		{CREATE, `(call $put (i32.const 576) (global.get $n))`, 9, true},
+		{CREATE, `(call $put (i32.const 32) (i64.add (global.get $n) (i64.const 1)))`, 9, false},
 		{CREATE, ``, 1, false},
 		{FIND, ``, 9, true},
 		{FIND, `(call $put (i32.const 32) (global.get $n))`, 9, false},

@@ -1,0 +1,18 @@
+A handler that starts again may make other rows than before, as long as the first one is the same.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: 2 (call $put (i32.const 632) (global.get $n))
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -995,7 +995,7 @@
+ 	#partial switch now.verb {
+ 	case .Create:
+ 		// The first ones have got their ids from the database since.
+-		for i in 0 ..< now.limit {
++		for i in 0 ..< 1 {
+ 			a, b := row_at(before.value, i, now.table), row_at(now.value, i, now.table)
+ 			(^Id)(b + now.table.id_at)^ = (^Id)(a + now.table.id_at)^
+ 			same(rawptr(a), rawptr(b), now.row) or_return
+

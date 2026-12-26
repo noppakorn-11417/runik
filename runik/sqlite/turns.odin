@@ -856,12 +856,12 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 			if q.field != runik.EVERY_ROW {
 				values[2] = any{q.value, fields.types[q.field].id}
 			}
-		case .Create, .Update:
-			statement = w.create if q.verb == .Create else w.update
+		case .Create:
+			statement = w.create // see create_rows
+		case .Update:
+			statement = w.update
 			list := make([dynamic]any, 0, fields.field_count)
-			if q.verb == .Update {
-				append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
-			}
+			append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
 			for i in 0 ..< fields.field_count {
 				if fields.names[i] != "id" {
 					append(&list, any{rawptr(uintptr(q.value) + fields.offsets[i]), fields.types[i].id})
@@ -879,6 +879,10 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 	if found.problem != "" {
 		q.problem = found.problem
 		return .Refused
+	}
+	conn.role = role // a statement that SQLite reads again is asked about again
+	if q.verb == .Create {
+		return create_rows(conn, found, q)
 	}
 	st := found.st
 	if len(found.wants) != len(values) {
@@ -908,7 +912,6 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 			context.allocator = caller
 		}
 	}
-	conn.role = role // a statement that SQLite reads again is asked about again
 	clock_asked = false
 	size := mem.align_forward_int(max(q.row.size, 1), 8) if wants_rows else 0
 	got := make([dynamic]rawptr) if wants_rows else nil
@@ -934,7 +937,7 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 			break
 		}
 		if result != .ROW {
-			return refused(conn, q, result)
+			return refused(conn, q, result, q.value)
 		}
 		count += 1
 		if !wants_rows {
@@ -961,8 +964,6 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 		return .Refused
 	}
 	#partial switch q.verb {
-	case .Create:
-		(^i64)(uintptr(q.value) + q.table.id_at)^ = sq.last_insert_rowid(conn.db)
 	case .Update:
 		if sq.changes64(conn.db) != 1 {
 			q.problem = fmt.aprintf("it updated row %d, which is not there", (^i64)(uintptr(q.value) + q.table.id_at)^)
@@ -980,8 +981,36 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 	return .Done
 }
 
-// refused says what an error of SQLite means for the turn.
-refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
+// create_rows makes the rows of a question one after the other, with one statement, and puts their ids into them. When one of
+// them is refused, those before it go with the turn.
+create_rows :: proc(conn: ^Conn, found: ^Prepared, q: ^runik.Ask) -> runik.Step {
+	st, fields := found.st, runik.fields_of(q.table)
+	defer sq.reset(st)
+	defer sq.clear_bindings(st)
+	for i in 0 ..< q.limit {
+		row := runik.row_at(q.value, i, q.table)
+		sq.reset(st)
+		n := 0
+		for field in 0 ..< fields.field_count {
+			if fields.names[field] == "id" {
+				continue
+			}
+			n += 1
+			if problem := bind(st, n, rawptr(row + fields.offsets[field]), fields.types[field], found.wants[n - 1]); problem != "" {
+				q.problem = fmt.aprintf("$%d: %s", n, problem)
+				return .Refused
+			}
+		}
+		if result := sq.step(st); result != .DONE {
+			return refused(conn, q, result, rawptr(row))
+		}
+		(^i64)(row + q.table.id_at)^ = sq.last_insert_rowid(conn.db)
+	}
+	return .Done
+}
+
+// refused says what an error of SQLite means for the turn. `row` is the one that a word was to write.
+refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result, row: rawptr) -> runik.Step {
 	message := strings.clone(sq.message(conn.db))
 	q.problem = message
 	#partial switch result {
@@ -993,7 +1022,7 @@ refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
 			}
 		}
 		if q.taken == nil {
-			q.taken = taken_by_contract(conn, q)
+			q.taken = taken_by_contract(conn, q, row)
 		}
 		return .Taken
 	case .INTERRUPT:
@@ -1015,7 +1044,7 @@ refused :: proc(conn: ^Conn, q: ^runik.Ask, result: sq.Result) -> runik.Step {
 
 // taken_by_contract finds an index of the contract that refuses the row of a word as well. SQLite names one
 // index that refused it, the one made last, and that may be one that the contract does not know.
-taken_by_contract :: proc(conn: ^Conn, q: ^runik.Ask) -> ^runik.Index {
+taken_by_contract :: proc(conn: ^Conn, q: ^runik.Ask, row: rawptr) -> ^runik.Index {
 	if q.verb != .Create && q.verb != .Update {
 		return nil
 	}
@@ -1029,11 +1058,11 @@ taken_by_contract :: proc(conn: ^Conn, q: ^runik.Ask) -> ^runik.Index {
 		fmt.sbprintf(&b, `select 1 from "%s" where `, q.table.name)
 		for field, i in index.fields {
 			fmt.sbprintf(&b, `%s"%s" = ?%d`, " and " if i > 0 else "", runik.json_name(fields, field), i + 1)
-			append(&values, any{rawptr(uintptr(q.value) + fields.offsets[field]), fields.types[field].id})
+			append(&values, any{rawptr(uintptr(row) + fields.offsets[field]), fields.types[field].id})
 		}
 		if q.verb == .Update {
 			fmt.sbprintf(&b, ` and "id" <> ?%d`, len(values) + 1)
-			append(&values, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
+			append(&values, any{rawptr(uintptr(row) + q.table.id_at), typeid_of(runik.Id)})
 		}
 		if found, problem := rows(conn, strings.to_string(b), ..values[:]); problem == "" && len(found) > 0 {
 			return &index

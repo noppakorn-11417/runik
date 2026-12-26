@@ -55,6 +55,11 @@ fields_of :: proc(table: ^Table) -> ^runtime.Type_Info_Struct {
 	return runtime.type_info_base(type_info_of(table.type)).variant.(^runtime.Type_Info_Struct)
 }
 
+// row_at is where one of the rows of a table lies that a handler creates.
+row_at :: proc(rows: rawptr, #any_int i: int, table: ^Table) -> uintptr {
+	return uintptr(rows) + uintptr(i * type_info_of(table.type).size)
+}
+
 // ask is how a word reaches the adapter when the handler is part of this program. guest.odin has the other
 // one. Copies go both ways, so that neither side can change what the other holds.
 @(private)
@@ -76,11 +81,11 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 	return rows_of(Row, answer if goes_on else nil)
 }
 
-// ask_to_create is how runik.create reaches the adapter from a handler in this program. The adapter puts the id into the
-// row. The handler waits in here until that is done, so nobody needs a copy.
+// ask_to_create is how runik.create and create_many reach the adapter from a handler in this program. The adapter puts the
+// ids into the rows. The handler waits in here until that is done, so nobody needs a copy.
 @(private)
-ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: ^Row) {
-	ask_adapter(cap._turn, {verb = .Create, row = type_info_of(Row), table = cap._table, value = row})
+ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), rows: []Row) {
+	ask_adapter(cap._turn, {verb = .Create, row = type_info_of(Row), table = cap._table, value = raw_data(rows), limit = len(rows)})
 }
 
 // ask_to_wait is how runik.wait reaches the turn of a handler in this program.

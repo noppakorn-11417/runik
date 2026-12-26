@@ -22,6 +22,14 @@ Item :: struct {
 	open:  bool,
 }
 
+Crate_Id :: distinct runik.Id
+
+Crate :: struct {
+	id:    Crate_Id,
+	name:  string,
+	label: Maybe(runik.Bytes),
+}
+
 Not_Found :: distinct runik.Failure(404)
 Closed :: distinct runik.Failure(409)
 
@@ -122,6 +130,16 @@ Count_Answer :: struct {
 	count: i64,
 }
 
+Crates :: #type proc(caps: ^Crates_Caps, input: Crates_Request) -> []Crate
+Crates_Caps :: struct {
+	now:    runik.Time,
+	crates: runik.Cap(Crate, Crate_Id, {.Create}, runik.No_Failure),
+}
+Crates_Request :: struct {
+	names: []string,
+	label: Maybe(runik.Bytes),
+}
+
 // The steps around Count: one that some story notices, and one that none can.
 Few :: #type proc(caps: ^Few_Caps, input: Count_Request) -> Few_Error
 Few_Caps :: struct {
@@ -143,6 +161,7 @@ Told_Request :: struct {
 
 contract :: proc(app: ^runik.App) {
 	runik.table(app, "items", Item)
+	runik.table(app, "crates", Crate)
 	runik.step(app, "step few", Few, few)
 	runik.step(app, "step told", Told, told)
 	runik.route(app, "POST /items", Items, items)
@@ -150,6 +169,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /merge", Merge, merge)
 	runik.route(app, "GET /sum/:count", Sum, sum)
 	runik.route(app, "GET /cheap", Cheap, cheap)
+	runik.route(app, "POST /crates", Crates, crates)
 	runik.route(app, "GET /count/:upto", Count, count, before = {"few"}, after = {"told"})
 	runik.queries(app, #load_directory("queries"))
 }

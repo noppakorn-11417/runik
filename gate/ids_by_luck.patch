@@ -1,0 +1,18 @@
+The ids of many new rows go to the rows in the order in which Postgres tells them, whatever that is.
+
+expect: test FAILED
+first: runik/postgres
+shows: :many_rows_and_the_tables_that_are_there()]
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -825,7 +825,7 @@
+ 			return "a new row came back without its id"
+ 		}
+ 		id := i64((^i64be)(rawptr(pq.getvalue(result, c.int(i), 0)))^)
+-		if id <= before {
++		if id == before {
+ 			return "the ids of the new rows do not go up, so nobody knows which belongs to which row"
+ 		}
+ 		(^i64)(runik.row_at(q.value, i, q.table) + q.table.id_at)^ = id
+

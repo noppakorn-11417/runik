@@ -783,11 +783,7 @@ take_answer :: proc(h: ^Held, result: rawptr, status: c.int) {
 	q := h.asking
 	#partial switch q.verb {
 	case .Create:
-		if pq.ntuples(result) == 1 && pq.getlength(result, 0, 0) == 8 {
-			(^i64)(uintptr(q.value) + q.table.id_at)^ = i64((^i64be)(rawptr(pq.getvalue(result, 0, 0)))^)
-		} else {
-			h.problem = "the new row came back without its id"
-		}
+		h.problem = take_ids(q, result)
 		pq.clear(result)
 		return
 	case .Update, .Drop:
@@ -814,6 +810,28 @@ take_answer :: proc(h: ^Held, result: rawptr, status: c.int) {
 		h.problem = fmt.aprintf("the answer has more than %d bytes", LIMIT)
 	}
 	append(&h.results, result)
+}
+
+// take_ids puts the ids of new rows into them. Postgres makes the rows in the order of the list, as the statement says, and
+// gives each the next id. It promises nobody in which order it tells them afterwards. When they only go up, that was the order
+// of the list too. Anything else is refused.
+take_ids :: proc(q: ^runik.Ask, result: rawptr) -> (problem: string) {
+	if int(pq.ntuples(result)) != q.limit {
+		return "the new rows came back without their ids"
+	}
+	before := min(i64)
+	for i in 0 ..< q.limit {
+		if pq.getlength(result, c.int(i), 0) != 8 {
+			return "a new row came back without its id"
+		}
+		id := i64((^i64be)(rawptr(pq.getvalue(result, c.int(i), 0)))^)
+		if id <= before {
+			return "the ids of the new rows do not go up, so nobody knows which belongs to which row"
+		}
+		(^i64)(runik.row_at(q.value, i, q.table) + q.table.id_at)^ = id
+		before = id
+	}
+	return
 }
 
 count_of :: proc(result: rawptr) -> (n: i64) {

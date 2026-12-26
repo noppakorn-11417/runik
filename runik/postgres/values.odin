@@ -3,6 +3,7 @@ package postgres
 // How values of a handler and columns of Postgres become each other, in the binary form of the protocol.
 
 import runik ".."
+import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
@@ -22,9 +23,14 @@ FLOAT8 :: 701
 VARCHAR :: 1043
 TIMESTAMPTZ :: 1184
 JSONB :: 3802
+BOOLS :: 1000
+BYTEAS :: 1001
 INT4S :: 1007
 TEXTS :: 1009
 INT8S :: 1016
+FLOAT8S :: 1022
+TIMESTAMPTZS :: 1185
+JSONBS :: 3807
 
 // Postgres counts microseconds from the year 2000, and a Time from 1970.
 SINCE_2000 :: 946_684_800_000_000
@@ -53,18 +59,15 @@ type_name_of :: proc(oid: u32) -> string {
 		return "double precision"
 	case TIMESTAMPTZ:
 		return "timestamptz"
-	case INT8S:
-		return "bigint[]"
-	case INT4S:
-		return "integer[]"
-	case TEXTS:
-		return "text[]"
 	case 1700:
 		return "numeric"
 	case 1082:
 		return "date"
 	case 1114:
 		return "timestamp"
+	}
+	if element := element_of(oid); element != 0 {
+		return fmt.aprintf("%s[]", type_name_of(element))
 	}
 	return fmt.aprintf("a type with the number %d", oid)
 }
@@ -90,14 +93,15 @@ column_type :: proc(type: ^runtime.Type_Info) -> string {
 	return "jsonb"
 }
 
-@(private = "file")
-big :: proc(n: $T, $B: typeid) -> []byte {
-	at := new(B)
-	at^ = B(n)
-	return mem.ptr_to_bytes(at)
+// Column is one field of many rows, as a value of a statement: a list with an element for each row, null for an empty Maybe.
+Column :: struct {
+	type:   ^runtime.Type_Info,
+	first:  rawptr,
+	stride: int, // from one to the next
+	count:  int,
 }
 
-// encode writes one value the way the statement wants its parameter.
+// encode writes one value the way the statement wants its parameter. A text and bytes stay where they are.
 encode :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (bytes: []byte, is_null: bool, problem: string) {
 	if runik.is_maybe(type) {
 		if !runik.has_value(value, type) {
@@ -105,88 +109,143 @@ encode :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (bytes: []b
 		}
 		return encode(value, runik.plain_type(type), oid)
 	}
+	if text, is_there := text_of(value, type, oid); is_there {
+		return text, false, ""
+	}
+	b := strings.builder_make()
+	if element := element_of(oid); element != 0 {
+		if type.id == Column {
+			problem = add_list(&b, (^Column)(value)^, element)
+			return b.buf[:], false, problem
+		}
+		if t, is_list := runtime.type_info_base(type).variant.(^runtime.Type_Info_Slice); is_list && type.id != runik.Bytes {
+			list := (^runtime.Raw_Slice)(value)
+			problem = add_list(&b, {t.elem, list.data, t.elem_size, list.len}, element)
+			return b.buf[:], false, problem
+		}
+	}
+	problem = add_value(&b, value, type, oid)
+	return b.buf[:], false, problem
+}
+
+// text_of gives the bytes of a value that has them somewhere already.
+@(private = "file")
+text_of :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (text: []byte, is_there: bool) {
 	if type.id == runik.Bytes {
-		return ([]byte)((^runik.Bytes)(value)^), false, "" if oid == BYTEA else no_place(oid, type)
+		return ([]byte)((^runik.Bytes)(value)^), oid == BYTEA
 	}
-	if oid == JSONB || oid == JSON {
-		text, ok := runik.to_json({value, type.id})
-		if !ok {
-			return nil, false, "it holds something that could not be read back"
-		}
+	if oid != TEXT && oid != VARCHAR {
+		return
+	}
+	#partial switch _ in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_String:
+		return transmute([]byte)(^string)(value)^, true
+	case ^runtime.Type_Info_Enum:
+		name, ok := reflect.enum_name_from_value_any({value, type.id})
+		return transmute([]byte)name, ok
+	}
+	return
+}
+
+// add_value writes a value that is no list of Postgres behind what is there.
+@(private = "file")
+add_value :: proc(b: ^strings.Builder, value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (problem: string) {
+	add :: proc(b: ^strings.Builder, n: $T) {
+		bytes := transmute([size_of(T)]byte)n
+		append(&b.buf, ..bytes[:])
+	}
+	if text, is_there := text_of(value, type, oid); is_there {
+		append(&b.buf, ..text)
+		return
+	}
+	if (oid == JSONB || oid == JSON) && type.id != runik.Bytes {
 		if oid == JSONB {
-			text = strings.concatenate({"\x01", text})
+			append(&b.buf, 1)
 		}
-		return transmute([]byte)text, false, ""
+		return "" if runik.write_json(b, value, type) else "it holds something that could not be read back"
 	}
-	#partial switch t in runtime.type_info_base(type).variant {
+	#partial switch _ in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
 		n := runik.whole(value, type)
 		switch {
 		case type.id == runik.Time:
 			if oid == TIMESTAMPTZ {
-				return big(n - SINCE_2000, i64be), false, ""
+				add(b, i64be(n - SINCE_2000))
+				return
 			}
 		case oid == INT8:
-			return big(n, i64be), false, ""
+			add(b, i64be(n))
+			return
 		case oid == INT4 && n == i64(i32(n)):
-			return big(n, i32be), false, ""
+			add(b, i32be(n))
+			return
 		case oid == INT2 && n == i64(i16(n)):
-			return big(n, i16be), false, ""
+			add(b, i16be(n))
+			return
 		}
 	case ^runtime.Type_Info_Float:
 		n := f64((^f32)(value)^) if type.size == 4 else (^f64)(value)^
 		switch oid {
 		case FLOAT8:
-			return big(n, f64be), false, ""
+			add(b, f64be(n))
+			return
 		case FLOAT4:
-			return big(n, f32be), false, ""
+			add(b, f32be(n))
+			return
 		}
 	case ^runtime.Type_Info_Boolean:
 		if oid == BOOL {
-			b := make([]byte, 1)
-			b[0] = 1 if (^bool)(value)^ else 0
-			return b, false, ""
-		}
-	case ^runtime.Type_Info_String:
-		if oid == TEXT || oid == VARCHAR {
-			return transmute([]byte)(^string)(value)^, false, ""
-		}
-	case ^runtime.Type_Info_Enum:
-		if oid == TEXT || oid == VARCHAR {
-			name, ok := reflect.enum_name_from_value_any({value, type.id})
-			if ok {
-				return transmute([]byte)name, false, ""
-			}
-		}
-	case ^runtime.Type_Info_Slice:
-		// One dimension and no nulls: how many dimensions, whether it has nulls, the type of its elements; then
-		// its length and its first index, and each element with its length before it.
-		if element := element_of(oid); element != 0 {
-			list := (^runtime.Raw_Slice)(value)
-			b := strings.builder_make()
-			put :: proc(b: ^strings.Builder, n: int) {
-				bytes := transmute([4]byte)i32be(n)
-				strings.write_bytes(b, bytes[:])
-			}
-			put(&b, 1 if list.len > 0 else 0)
-			put(&b, 0)
-			put(&b, int(element))
-			if list.len > 0 {
-				put(&b, list.len)
-				put(&b, 1)
-			}
-			for i in 0 ..< list.len {
-				one, _, wrong := encode(rawptr(uintptr(list.data) + uintptr(i * t.elem_size)), t.elem, element)
-				if wrong != "" {
-					return nil, false, wrong
-				}
-				put(&b, len(one))
-				strings.write_bytes(&b, one)
-			}
-			return b.buf[:], false, ""
+			append(&b.buf, 1 if (^bool)(value)^ else 0)
+			return
 		}
 	}
-	return nil, false, no_place(oid, type)
+	return no_place(oid, type)
+}
+
+// add_list writes a list of one dimension: how many dimensions, whether it has nulls, the type of its elements; then its length
+// and its first index, and each element with its length before it, which is -1 for a null.
+@(private = "file")
+add_list :: proc(b: ^strings.Builder, list: Column, element: u32) -> (problem: string) {
+	put :: proc(b: ^strings.Builder, n: int) {
+		bytes := transmute([4]byte)i32be(n)
+		append(&b.buf, ..bytes[:])
+	}
+	type, is_optional := runik.plain_type(list.type), runik.is_maybe(list.type)
+	value_at :: proc(list: Column, i: int) -> rawptr {
+		return rawptr(uintptr(list.first) + uintptr(i * list.stride))
+	}
+	size := 20 + list.count * (4 + size_of_type(element))
+	if element == TEXT || element == BYTEA {
+		for i in 0 ..< list.count {
+			if value := value_at(list, i); !is_optional || runik.has_value(value, list.type) {
+				text, _ := text_of(value, type, element)
+				size += len(text)
+			}
+		}
+	}
+	reserve(&b.buf, size)
+	put(b, 1 if list.count > 0 else 0)
+	put(b, 0)
+	put(b, int(element))
+	if list.count > 0 {
+		put(b, list.count)
+		put(b, 1)
+	}
+	for i in 0 ..< list.count {
+		value := value_at(list, i)
+		if is_optional && !runik.has_value(value, list.type) {
+			b.buf[7] = 1 // the last byte of whether it has nulls
+			put(b, -1)
+			continue
+		}
+		at := len(b.buf)
+		put(b, 0)
+		if problem = add_value(b, value, type, element); problem != "" {
+			return
+		}
+		intrinsics.unaligned_store((^i32be)(&b.buf[at]), i32be(len(b.buf) - at - 4))
+	}
+	return
 }
 
 @(private = "file")
@@ -204,6 +263,16 @@ element_of :: proc(oid: u32) -> u32 {
 		return INT4
 	case TEXTS:
 		return TEXT
+	case BOOLS:
+		return BOOL
+	case BYTEAS:
+		return BYTEA
+	case FLOAT8S:
+		return FLOAT8
+	case TIMESTAMPTZS:
+		return TIMESTAMPTZ
+	case JSONBS:
+		return JSONB
 	}
 	return 0
 }

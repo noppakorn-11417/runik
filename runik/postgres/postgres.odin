@@ -158,7 +158,7 @@ Statement :: struct {
 }
 
 Words :: struct {
-	read, create, update, drop: Statement,
+	read, create, create_many, update, drop: Statement,
 	// 3 for no field and for each field: forward, newest, newest before a row. A field that is empty is found by
 	// other words, because Postgres uses an index for `= $3` and for `is null`, and for nothing that means both.
 	find, find_empty:           []Statement,
@@ -649,7 +649,7 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 		}
 	}
 	for w in store.words {
-		for statement in ([]Statement{w.read, w.create, w.update, w.drop}) {
+		for statement in ([]Statement{w.read, w.create, w.create_many, w.update, w.drop}) {
 			if problem = learn(store, statement); problem != "" {
 				return
 			}
@@ -1171,7 +1171,7 @@ write_words :: proc(store: ^Store) {
 	sequences := strings.builder_make()
 	for table, n in app.tables {
 		fields := runik.fields_of(table)
-		columns, others, places, sets := strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make()
+		columns, others, places, lists, sets := strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make()
 		count := 0
 		for i in 0 ..< fields.field_count {
 			name := runik.json_name(fields, i)
@@ -1182,6 +1182,7 @@ write_words :: proc(store: ^Store) {
 			count += 1
 			fmt.sbprintf(&others, `%s"%s"`, "," if count > 1 else "", name)
 			fmt.sbprintf(&places, "%s$%d", ", " if count > 1 else "", count)
+			fmt.sbprintf(&lists, "%s$%d::%s[]", ", " if count > 1 else "", count, column_type(fields.types[i]))
 			fmt.sbprintf(&sets, `%s"%s" = $%d`, ", " if count > 1 else "", name, count + 1)
 		}
 		all := strings.to_string(columns)
@@ -1190,9 +1191,14 @@ write_words :: proc(store: ^Store) {
 		w.drop = statement_of(fmt.aprintf(`delete from "%s" where "id" = $1`, table.name))
 		if count > 0 {
 			w.create = statement_of(fmt.aprintf(`insert into "%s" (%s) values (%s) returning "id"`, table.name, strings.to_string(others), strings.to_string(places)))
+			// A list for each column. The rows are made, and get their ids, in the order in which they stand in them. A dot is in no
+			// name of a field.
+			w.create_many = statement_of(fmt.aprintf(`insert into "%s" (%s) select %s from unnest(%s) with ordinality w(%s,".place") order by ".place" returning "id"`,
+				table.name, strings.to_string(others), strings.to_string(others), strings.to_string(lists), strings.to_string(others)))
 			w.update = statement_of(fmt.aprintf(`update "%s" set %s where "id" = $1`, table.name, strings.to_string(sets)))
 		} else {
 			w.create = statement_of(fmt.aprintf(`insert into "%s" default values returning "id"`, table.name))
+			w.create_many = statement_of(fmt.aprintf(`insert into "%s" select from generate_series(1, $1::bigint) returning "id"`, table.name))
 			w.update = statement_of(fmt.aprintf(`update "%s" set "id" = "id" where "id" = $1`, table.name))
 		}
 		w.find = make([]Statement, 3 * (int(fields.field_count) + 1))
@@ -1386,12 +1392,27 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 				values[2] = value
 			}
 		}
-	case .Create, .Update:
-		statement = w.create if q.verb == .Create else w.update
+	case .Create:
+		many := q.limit > 1
+		statement = w.create_many if many else w.create
 		list := make([dynamic]any, 0, fields.field_count)
-		if q.verb == .Update {
-			append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
+		if many && fields.field_count == 1 {
+			append(&list, any{&q.limit, typeid_of(int)}) // nothing but the id
 		}
+		for i in 0 ..< fields.field_count {
+			switch {
+			case fields.names[i] == "id":
+			case many:
+				append(&list, any{new_clone(Column{fields.types[i], rawptr(uintptr(q.value) + fields.offsets[i]), type_info_of(q.table.type).size, q.limit}), typeid_of(Column)})
+			case:
+				append(&list, any{rawptr(uintptr(q.value) + fields.offsets[i]), fields.types[i].id})
+			}
+		}
+		values = list[:]
+	case .Update:
+		statement = w.update
+		list := make([dynamic]any, 0, fields.field_count)
+		append(&list, any{rawptr(uintptr(q.value) + q.table.id_at), typeid_of(runik.Id)})
 		for i in 0 ..< fields.field_count {
 			if fields.names[i] != "id" {
 				append(&list, any{rawptr(uintptr(q.value) + fields.offsets[i]), fields.types[i].id})

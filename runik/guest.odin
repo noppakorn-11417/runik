@@ -303,11 +303,14 @@ ask :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), question: Question) -> []Ro
 	return rows^ if rows != nil else nil
 }
 
-// ask_to_create is how runik.create reaches the database from in here. Only the id comes back: the row is here already, and
-// a large one would not fit twice.
+// ask_to_create is how runik.create and create_many reach the database from in here. Only the ids come back: the rows are here
+// already, and a large one would not fit twice.
 @(private)
-ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: ^Row) {
-	row.id = Key(answer(Id, {verb = .Create, table = number_of(Row), value = address_of(row), used = u64(this_app.desk.free)})^)
+ask_to_create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), rows: []Row) {
+	ids := answer([]Id, {verb = .Create, table = number_of(Row), value = address_of(raw_data(rows)), limit = len(rows), used = u64(this_app.desk.free)})
+	for id, i in ids^ {
+		rows[i].id = Key(id)
+	}
 }
 
 // number_of finds a table by the type of its rows. Those of @data count from -1 down, and the host answers for them itself.

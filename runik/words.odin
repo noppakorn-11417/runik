@@ -75,9 +75,16 @@ find :: proc {
 
 // create adds a row and returns it with its id. The id in the row it is given does not matter.
 create :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), row: Row) -> Row where (.Create in Allowed) {
-	row := row
-	ask_to_create(cap, &row)
-	return row
+	rows := [1]Row{row}
+	ask_to_create(cap, rows[:])
+	return rows[0]
+}
+
+// create_many adds all of these rows with one question, and sets their new ids in the list. An empty list asks nothing.
+create_many :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), rows: []Row) where (.Create in Allowed) {
+	if len(rows) > 0 {
+		ask_to_create(cap, rows)
+	}
 }
 
 // update replaces the row with the same id, which has to be there.

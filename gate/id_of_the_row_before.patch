@@ -1,0 +1,18 @@
+Rows that are made with one question get the id of the row before them.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :many_rows_cross()]
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -1171,7 +1171,7 @@
+ 	case q.verb == .Create:
+ 		ids := make([]Id, q.limit)
+ 		for &id, i in ids {
+-			id = (^Id)(row_at(answer.value, i, table) + table.id_at)^
++			id = (^Id)(row_at(answer.value, max(i - 1, 0), table) + table.id_at)^
+ 		}
+ 		return prepare(v, {type = type_info_of([]Id), values = one_value(v, new_clone(ids))})
+ 	case len(answer.rows) == 0:
+

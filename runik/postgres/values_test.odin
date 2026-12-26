@@ -70,4 +70,16 @@ values_of_the_wrong_length :: proc(t: ^testing.T) {
 	numbers = nil
 	testing.expect_value(t, decode(out, INT8S, type_info_of([]i64), &numbers), "")
 	testing.expect(t, len(numbers) == 2 && numbers[0] == 7 && numbers[1] == -1, "a list of two bigints did not come back")
+
+	// One field of many rows is a list too, with a null where nothing is there. A field has no room for that one.
+	Row :: struct {
+		id:   i64,
+		note: Maybe(string),
+	}
+	rows := []Row{{1, "a"}, {2, nil}, {3, ""}}
+	column := Column{type_info_of(Maybe(string)), &rows[0].note, size_of(Row), len(rows)}
+	out, _, problem = encode(&column, type_info_of(Column), TEXTS)
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, string(out), "\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x19\x00\x00\x00\x03\x00\x00\x00\x01\x00\x00\x00\x01a\xff\xff\xff\xff\x00\x00\x00\x00")
+	testing.expect(t, decode(out, TEXTS, type_info_of([]string), &list) != "", "a null in a list was read")
 }

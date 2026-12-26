@@ -1,0 +1,18 @@
+A field that is empty in one of many rows is written as if somebody had said zero.
+
+expect: test FAILED
+first: runik/postgres
+shows: :many_rows()] expected made.writes
+
+--- a/runik/postgres/values.odin
++++ b/runik/postgres/values.odin
+@@ -233,7 +233,7 @@
+ 	}
+ 	for i in 0 ..< list.count {
+ 		value := value_at(list, i)
+-		if is_optional && !runik.has_value(value, list.type) {
++		if is_optional && !runik.has_value(value, list.type) && element == TEXT {
+ 			b.buf[7] = 1 // the last byte of whether it has nulls
+ 			put(b, -1)
+ 			continue
+

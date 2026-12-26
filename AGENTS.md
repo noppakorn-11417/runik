@@ -50,6 +50,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `runik.find(&caps.notes) -> []Note` | every row |
 | `..., newest = true, after = id, limit = 20)` | works with both kinds of `find`. Rows come in id order, or newest first. A page continues after the last row of the page before, in the same order; `after = 0` starts at the beginning. `limit` is an `int`: `limit = int(input.limit)` |
 | `runik.create(&caps.notes, Note{title = "milk"}) -> Note` | adds a row and returns it with its new id |
+| `runik.create_many(&caps.notes, notes)` | adds every row of a `[]Note` and sets their new ids in it. It is one question however many they are, so take it instead of a `create` in a loop. An empty list asks nothing |
 | `runik.update(&caps.notes, note)` | replaces the row with the same id, which has to be there |
 | `runik.drop(&caps.notes, id)` | removes a row. One that is not there is fine |
 | `runik.query(&caps.sql, #load("queries/list.sql", string), Note, input.q) -> []Note` | the rows that a query of yours gives. See below |

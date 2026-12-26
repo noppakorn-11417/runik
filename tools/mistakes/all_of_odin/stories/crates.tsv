@@ -1,0 +1,4 @@
+# Two crates with every id in its place, and bytes on them. An empty list makes nothing.
+2026-12-23T09:00:00Z	-	POST /crates	{"names":["tea","milk"],"label":"AP9h"}	200	[{"id":1001,"name":"tea","label":"AP9h"},{"id":1002,"name":"milk","label":"AP9h"}]	[["put","crates",{"id":1001,"name":"tea","label":"AP9h"}],["put","crates",{"id":1002,"name":"milk","label":"AP9h"}]]
+2026-12-23T09:00:01Z	-	POST /crates	{"names":["tea"]}	200	[{"id":1003,"name":"tea"}]	[["put","crates",{"id":1003,"name":"tea"}]]
+2026-12-23T09:00:02Z	-	POST /crates	{"names":[],"label":""}	200	[]	-

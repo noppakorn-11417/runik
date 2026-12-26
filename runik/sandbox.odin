@@ -1124,7 +1124,16 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	type := type_info_of(table.type)
 
 	#partial switch q.verb {
-	case .Create, .Update:
+	case .Create:
+		if q.limit < 1 {
+			return stop(v, "it creates no row")
+		}
+		bytes := reach(v, memory, q.value, q.limit, type.size) or_return
+		rows, _ := mem.alloc_bytes_non_zeroed(len(bytes), type.align)
+		copy(rows, bytes)
+		copy_out_elements(v, memory, type, raw_data(rows), q.limit, 0, 0) or_return
+		q.value = address_of(raw_data(rows))
+	case .Update:
 		row := new_value(type)
 		copy_out(v, memory, q.value, type, row, 0) or_return
 		q.value = address_of(row)
@@ -1160,7 +1169,11 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	case !goes_on:
 		return stop(v, STOPPED)
 	case q.verb == .Create:
-		return prepare(v, {type = type_info_of(Id), values = one_value(v, rawptr(uintptr(answer.value) + table.id_at))})
+		ids := make([]Id, q.limit)
+		for &id, i in ids {
+			id = (^Id)(row_at(answer.value, i, table) + table.id_at)^
+		}
+		return prepare(v, {type = type_info_of([]Id), values = one_value(v, new_clone(ids))})
 	case len(answer.rows) == 0:
 		return true
 	}
@@ -1500,21 +1513,7 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		data, _ := mem.alloc(len(bytes), t.elem.align)
 		mem.copy(data, raw_data(bytes), len(bytes))
 		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
-		if is_flat(t.elem) {
-			return true
-		}
-		texts, are_all := texts_of(t.elem)
-		if are_all {
-			for i in 0 ..< elements.len {
-				for text in texts.at[:texts.count] {
-					copy_text_out(v, memory, rawptr(uintptr(data) + uintptr(i * t.elem_size) + text)) or_return
-				}
-			}
-			return true
-		}
-		for i in 0 ..< elements.len {
-			copy_out_behind(v, memory, t.elem, rawptr(uintptr(data) + uintptr(i * t.elem_size)), frames, depth) or_return
-		}
+		return copy_out_elements(v, memory, t.elem, data, elements.len, frames, depth)
 	case ^runtime.Type_Info_Union:
 		switch reflect.get_union_variant_raw_tag({out, type.id}) {
 		case 0:
@@ -1527,6 +1526,27 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		for i in 0 ..< t.field_count {
 			copy_out_behind(v, memory, t.types[i], rawptr(uintptr(out) + t.offsets[i]), frames, depth) or_return
 		}
+	}
+	return true
+}
+
+// copy_out_elements copies what each of these values points at, which lie one behind the other.
+@(private = "file")
+copy_out_elements :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, data: rawptr, count: int, frames: u64, depth: int) -> bool {
+	if is_flat(type) {
+		return true
+	}
+	texts, are_all := texts_of(type)
+	if are_all {
+		for i in 0 ..< count {
+			for text in texts.at[:texts.count] {
+				copy_text_out(v, memory, rawptr(uintptr(data) + uintptr(i * type.size) + text)) or_return
+			}
+		}
+		return true
+	}
+	for i in 0 ..< count {
+		copy_out_behind(v, memory, type, rawptr(uintptr(data) + uintptr(i * type.size)), frames, depth) or_return
 	}
 	return true
 }

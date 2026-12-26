@@ -175,17 +175,22 @@ rows_ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 			}
 			append(&rows, row)
 		}
-	case .Create, .Update:
-		id := (^runik.Id)(uintptr(q.value) + q.table.id_at)
-		if q.verb == .Create {
+	case .Create:
+		for i in 0 ..< q.limit {
+			row := runik.row_at(q.value, i, q.table)
 			kept.next[n] += 1
-			id^ = kept.next[n]
-		} else if seen(kept, changes, n, id^) == "" {
-			q.problem = fmt.aprintf("it updated row %d, which is not there", i64(id^))
+			(^runik.Id)(row + q.table.id_at)^ = kept.next[n]
+			json, _ := runik.to_json({rawptr(row), q.table.type})
+			append(&changes.list, Change{n, {kept.next[n], json}})
+		}
+	case .Update:
+		id := (^runik.Id)(uintptr(q.value) + q.table.id_at)^
+		if seen(kept, changes, n, id) == "" {
+			q.problem = fmt.aprintf("it updated row %d, which is not there", i64(id))
 			return .Refused
 		}
 		json, _ := runik.to_json({q.value, q.table.type})
-		append(&changes.list, Change{n, {id^, json}})
+		append(&changes.list, Change{n, {id, json}})
 	case .Drop:
 		if seen(kept, changes, n, q.id) != "" {
 			append(&changes.list, Change{n, {q.id, ""}})

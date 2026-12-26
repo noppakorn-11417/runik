@@ -13,7 +13,7 @@ import "core:time"
 // an adapter has to answer, and the few things of this package that it may use.
 //
 // A turn is one request, from the moment it arrives until its answer is saved. Its handler asks questions,
-// one for each word: read, exists, find, create, update and drop, and the SQL of a file of the app with
+// one for each word: read, exists, find, create, create_many, update and drop, and the SQL of a file of the app with
 // query, query_one and execute. The framework never looks into the SQL.
 //
 //	begin    the turn is about to ask. Only for an operation that has a table
@@ -80,14 +80,14 @@ Ask :: struct {
 	table:   ^Table,
 	id:      Id, // of the row to read or drop, or of the last row of the page before
 	field:   int, // the field that has to equal the value, or EVERY_ROW
-	value:   rawptr, // the row to write, or what the field has to equal
-	limit:   int,
+	value:   rawptr, // the row to write, the first of those to create, or what the field has to equal
+	limit:   int, // of rows to find. For Create, how many there are: they lie one behind the other, and all of them are made or none
 	newest:  bool,
 	// For SQL.
 	query:   ^Query,
 	values:  []any, // one for each parameter, in the memory of the turn
 	counts:  bool, // it wants to know how many rows changed, and no rows
-	// The answer, in the memory of the turn. A row that was created has its id in `value` then, and is not in here.
+	// The answer, in the memory of the turn. Rows that were created have their ids in `value` then, and are not in here.
 	rows:    []rawptr,
 	changed: i64, // rows that SQL changed, when it counts
 	taken:   ^Index, // for Taken

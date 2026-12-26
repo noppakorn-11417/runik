@@ -777,7 +777,7 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	case n + t.told >= MOST_QUESTIONS:
 		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
 	case q.verb == .Create || q.verb == .Update:
-		if !can_be_read_back(q.value, q.table) {
+		if !can_be_read_back(q.value, q.limit if q.verb == .Create else 1, q.table) {
 			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, q.table.name))
 		}
 	}
@@ -799,19 +799,21 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	return answer, answered(t, step)
 }
 
-// can_be_read_back says whether a row holds only what can be stored: what JSON can hold. Bytes always can, so nobody makes
+// can_be_read_back says whether rows hold only what can be stored: what JSON can hold. Bytes always can, so nobody makes
 // a text of them for this.
 @(private)
-can_be_read_back :: proc(row: rawptr, table: ^Table) -> bool {
+can_be_read_back :: proc(rows: rawptr, count: int, table: ^Table) -> bool {
 	fields := fields_of(table)
 	b := strings.builder_make(0, 512)
-	for i in 0 ..< fields.field_count {
-		value, type := rawptr(uintptr(row) + fields.offsets[i]), fields.types[i]
-		if plain_type(type).id == Bytes || is_maybe(type) && !has_value(value, type) {
-			continue
+	for n in 0 ..< count {
+		for i in 0 ..< fields.field_count {
+			value, type := rawptr(row_at(rows, n, table) + fields.offsets[i]), fields.types[i]
+			if plain_type(type).id == Bytes || is_maybe(type) && !has_value(value, type) {
+				continue
+			}
+			clear(&b.buf)
+			write_json(&b, value, type) or_return
 		}
-		clear(&b.buf)
-		write_json(&b, value, type) or_return
 	}
 	return true
 }
@@ -1003,10 +1005,12 @@ same_question :: proc(before, now: Ask) -> bool {
 	}
 	#partial switch now.verb {
 	case .Create:
-		// The first one has got its id from the database since.
-		id_of :: proc(q: Ask) -> ^Id {return (^Id)(uintptr(q.value) + q.table.id_at)}
-		id_of(now)^ = id_of(before)^
-		return same(before.value, now.value, now.row)
+		// The first ones have got their ids from the database since.
+		for i in 0 ..< now.limit {
+			a, b := row_at(before.value, i, now.table), row_at(now.value, i, now.table)
+			(^Id)(b + now.table.id_at)^ = (^Id)(a + now.table.id_at)^
+			same(rawptr(a), rawptr(b), now.row) or_return
+		}
 	case .Update:
 		return same(before.value, now.value, now.row)
 	case .Find:

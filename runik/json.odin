@@ -732,7 +732,7 @@ write_name :: #force_inline proc(b: ^strings.Builder, before: byte, name: string
 	took(b, len(name) + 4)
 }
 
-@(private)
+// write_json is to_json behind what is in a builder already.
 write_json :: proc(b: ^strings.Builder, data: rawptr, type: ^runtime.Type_Info) -> bool {
 	if type.id == Bytes {
 		bytes := (^Bytes)(data)^

@@ -1,0 +1,18 @@
+A list without rows is a question all the same.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: make_lots: it creates no row
+
+--- a/runik/words.odin
++++ b/runik/words.odin
+@@ -74,7 +74,7 @@
+ 
+ // create_many adds all of these rows with one question, and sets their new ids in the list. An empty list asks nothing.
+ create_many :: proc(cap: ^Cap($Row, $Key, $Allowed, $Error), rows: []Row) where (.Create in Allowed) {
+-	if len(rows) > 0 {
++	if len(rows) >= 0 {
+ 		ask_to_create(cap, rows)
+ 	}
+ }
+

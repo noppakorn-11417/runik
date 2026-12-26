@@ -1,0 +1,18 @@
+Only the first of many new rows is looked at for what nobody could read back.
+
+expect: test FAILED
+first: runik/sqlite
+shows: :many_rows()] many: 
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -794,7 +794,7 @@
+ can_be_read_back :: proc(rows: rawptr, count: int, table: ^Table) -> bool {
+ 	fields := fields_of(table)
+ 	b := strings.builder_make(0, 512)
+-	for n in 0 ..< count {
++	for n in 0 ..< min(count, 1) {
+ 		for i in 0 ..< fields.field_count {
+ 			value, type := rawptr(row_at(rows, n, table) + fields.offsets[i]), fields.types[i]
+ 			if plain_type(type).id == Bytes || is_maybe(type) && !has_value(value, type) {
+

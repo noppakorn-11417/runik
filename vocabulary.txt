@@ -11,6 +11,7 @@ runik.Password
 runik.SECOND
 runik.Time
 runik.create
+runik.create_many
 runik.drop
 runik.execute
 runik.exists

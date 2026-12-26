@@ -425,6 +425,57 @@ photos_named :: proc(caps: ^Photos_Caps, input: Look_Again_Request) -> []Photo {
 	return runik.find(&caps.photos, "name", input.name)
 }
 
+// make_lots makes things and photos, with one question for all of each or with one for each of them. It asks before, between and
+// after that, so in the sandbox it starts again with some of its rows made already.
+Make_Lots_Caps :: struct {
+	things: runik.Cap(Thing, runik.Id, {.Read, .Create, .Update}, runik.No_Failure),
+	photos: runik.Cap(Photo, Photo_Id, {.Create}, runik.No_Failure),
+}
+Make_Lots_Request :: struct {
+	count:      int,
+	one_by_one: bool,
+}
+Lots :: struct {
+	things: []Thing,
+	photos: []Photo,
+}
+
+make_lots :: proc(caps: ^Make_Lots_Caps, input: Make_Lots_Request) -> (lots: Lots) {
+	found := len(runik.find(&caps.things, limit = 10))
+	lots = {make([]Thing, input.count), make([]Photo, input.count)}
+	for &thing, i in lots.things {
+		thing = {id = 99, name = fmt.aprintf("thing %d", input.count - i), last = .look if i == 1 else .none}
+		if i % 2 == 0 {
+			thing.size, thing.tags = f64(i), make([]string, 1)
+			thing.tags[0] = fmt.aprintf("of %d", found)
+		}
+	}
+	for &photo, i in lots.photos {
+		photo.name = fmt.aprint(i)
+		if i % 2 == 0 {
+			photo.data, photo.small = make(runik.Bytes, 3), runik.Bytes{}
+			photo.data[1], photo.data[2] = byte(i), 0xff
+		}
+	}
+	if input.one_by_one {
+		for &thing in lots.things {
+			thing = runik.create(&caps.things, thing)
+		}
+		for &photo in lots.photos {
+			photo = runik.create(&caps.photos, photo)
+		}
+	} else {
+		runik.create_many(&caps.things, lots.things)
+		runik.create_many(&caps.photos, lots.photos)
+	}
+	if input.count > 0 {
+		last := lots.things[input.count - 1]
+		last.name = "the last one"
+		runik.update(&caps.things, last)
+	}
+	return
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -451,6 +502,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /say/text", type_of(say_text), say_text, content = "text/csv; charset=utf-8")
 	runik.route(app, "POST /say/rest", type_of(say_rest), say_rest)
 	runik.route(app, "POST /say/nothing", type_of(say_nothing), say_nothing, status = 202)
+	runik.route(app, "POST /lots", type_of(make_lots), make_lots)
 	runik.route(app, "POST /photos", type_of(keep_photo), keep_photo)
 	runik.route(app, "GET /photos/:id", type_of(show_photo), show_photo)
 	runik.route(app, "GET /photos", type_of(photos_named), photos_named)

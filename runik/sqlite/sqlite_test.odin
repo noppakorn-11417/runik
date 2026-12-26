@@ -86,6 +86,19 @@ bytes_in_a_table :: proc(t: ^testing.T) {
 }
 
 @(test)
+many_rows :: proc(t: ^testing.T) {
+	suite.many_rows(t, "")
+}
+
+@(test)
+many_rows_at_once :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("rows")
+	defer remove_files(path)
+	suite.many_rows_at_once(t, path)
+}
+
+@(test)
 many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("logins")

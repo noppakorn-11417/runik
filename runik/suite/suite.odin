@@ -880,6 +880,308 @@ bytes_in_a_table :: proc(t: ^testing.T, address: string, $ECHO, $DATA, $SMALL, $
 	testing.expect_value(t, show(ask(&app, "POST /photos/large", Photo_Size{1})), `200 {"size":1,"same":true}`)
 }
 
+// ---- many rows with one question
+
+// Mixed has every kind of column, once for a value that is always there and once for one that may be missing.
+Mixed_Id :: distinct runik.Id
+Mixed :: struct {
+	id:           Mixed_Id,
+	name:         string `json:"fullName"`,
+	thing:        Thing_Id,
+	big:          i64,
+	size:         i32,
+	tiny:         i8,
+	wide:         u32,
+	single:       f32,
+	double:       f64,
+	ready:        bool,
+	kind:         Kind,
+	made:         runik.Time,
+	password:     runik.Password,
+	data:         runik.Bytes,
+	parts:        []Part,
+	top:          Part,
+	order:        Maybe(string),
+	may_thing:    Maybe(Thing_Id),
+	may_big:      Maybe(i64),
+	may_size:     Maybe(i32),
+	may_tiny:     Maybe(i8),
+	may_wide:     Maybe(u32),
+	may_single:   Maybe(f32),
+	may_double:   Maybe(f64),
+	may_ready:    Maybe(bool),
+	may_kind:     Maybe(Kind),
+	may_made:     Maybe(runik.Time),
+	may_password: Maybe(runik.Password),
+	may_data:     Maybe(runik.Bytes),
+	may_parts:    Maybe([]Part),
+	may_top:      Maybe(Part),
+}
+
+// A Mark has nothing but its id.
+Mark_Id :: distinct runik.Id
+Mark :: struct {
+	id: Mark_Id,
+}
+
+How :: enum {
+	one_by_one,
+	many,
+}
+Mixed_Caps :: struct {
+	now:   runik.Time,
+	mixed: runik.Cap(Mixed, Mixed_Id, ALL, runik.No_Failure),
+}
+Mixed_Request :: struct {
+	how:   How,
+	spoil: bool, // the last row holds what nobody could read back
+}
+Marks_Caps :: struct {
+	now:   runik.Time,
+	marks: runik.Cap(Mark, Mark_Id, {.Create}, runik.No_Failure),
+}
+Tags_Request :: struct {
+	how:   How,
+	names: []string,
+}
+Many_Request :: struct {
+	rows: int,
+}
+
+// mixed_rows gives a full row, an empty one, one with the ends of what each kind holds, and one where only every other field
+// that may be missing is there.
+mixed_rows :: proc() -> []Mixed {
+	rows := make([]Mixed, 4)
+	parts := make([]Part, 2)
+	parts[0], parts[1] = {"leaf", 3}, {`ใบ "{}", \ NULL`, -1}
+	data := made_of(256)
+	rows[0] = {
+		name = `ชา, {"matcha"} \ 'tea' NULL`, thing = 7, big = 1 << 40, size = -70_000, tiny = -7, wide = 70_000, single = 0.1, double = 0.1, ready = true, kind = .fancy, made = 1_798_016_404_123_456, password = "plain:eggs", data = data, parts = parts, top = parts[0],
+		order = "first", may_thing = Thing_Id(8), may_big = i64(-5), may_size = i32(5), may_tiny = i8(6), may_wide = u32(7), may_single = f32(2.5), may_double = 1e300, may_ready = true, may_kind = Kind.fancy, may_made = runik.Time(1), may_password = runik.Password("plain:milk"), may_data = data, may_parts = parts, may_top = parts[1],
+	}
+	rows[2] = {
+		name = "\n\t", thing = max(Thing_Id), big = min(i64), size = max(i32), tiny = min(i8), wide = max(u32), single = max(f32), double = 5e-324, made = -62_135_596_800_000_000, password = "", data = runik.Bytes(data[255:]), parts = parts[:1],
+		order = "", may_thing = Thing_Id(0), may_big = max(i64), may_size = min(i32), may_tiny = i8(0), may_wide = u32(0), may_single = f32(0), may_double = 0.0, may_ready = false, may_kind = Kind.plain, may_made = runik.Time(253_402_300_799_999_999), may_password = runik.Password(""), may_data = runik.Bytes{}, may_parts = []Part{}, may_top = Part{},
+	}
+	rows[3] = {
+		name = "half", order = "x", may_big = i64(1), may_tiny = i8(1), may_single = f32(1), may_ready = true, may_made = runik.Time(1), may_data = runik.Bytes(data[:1]), may_top = parts[0],
+	}
+	return rows
+}
+
+mixed_create :: proc(caps: ^Mixed_Caps, input: Mixed_Request) -> []Mixed_Id {
+	rows := mixed_rows()
+	if input.spoil {
+		rows[3].may_kind = Kind(77)
+	}
+	switch input.how {
+	case .many:
+		runik.create_many(&caps.mixed, rows)
+	case .one_by_one:
+		for &row in rows {
+			row = runik.create(&caps.mixed, row)
+		}
+	}
+	ids := make([]Mixed_Id, len(rows))
+	for row, i in rows {
+		ids[i] = row.id
+	}
+	return ids
+}
+// mixed_again writes every row as it was read, so what the turn wrote says what the handler got.
+mixed_again :: proc(caps: ^Mixed_Caps) {
+	for row in runik.find(&caps.mixed) {
+		runik.update(&caps.mixed, row)
+	}
+}
+marks_create :: proc(caps: ^Marks_Caps, input: Many_Request) -> []Mark {
+	marks := make([]Mark, input.rows)
+	runik.create_many(&caps.marks, marks)
+	return marks
+}
+tags_create_many :: proc(caps: ^Tags_Caps, input: Tags_Request) -> []Tag {
+	tags := make([]Tag, len(input.names))
+	for name, i in input.names {
+		tags[i] = {id = 5, name = name} // the id does not matter
+	}
+	switch input.how {
+	case .many:
+		runik.create_many(&caps.tags, tags)
+	case .one_by_one:
+		for &tag in tags {
+			tag = runik.create(&caps.tags, tag)
+		}
+	}
+	return tags
+}
+tags_all :: proc(caps: ^Tags_Caps) -> []Tag {
+	return runik.find(&caps.tags)
+}
+// tags_ordered makes many tags, whose names go down, and looks whether each has the id that its place in the list says. Lists
+// without anything in them are no questions, or these would be too many.
+tags_ordered :: proc(caps: ^Tags_Caps, input: Many_Request) -> bool {
+	for _ in 0 ..< 2000 {
+		runik.create_many(&caps.tags, nil)
+	}
+	tags := make([]Tag, input.rows)
+	for &tag, i in tags {
+		tag.name, tag.thing = fmt.aprintf("%5d", input.rows - i), Thing_Id(i)
+	}
+	runik.create_many(&caps.tags, tags)
+	found := runik.find(&caps.tags, after = tags[0].id - 1)
+	if len(found) != len(tags) {
+		return false
+	}
+	for tag, i in tags {
+		if tag.id != tags[0].id + Tag_Id(i) || found[i] != tag {
+			return false
+		}
+	}
+	tags[1].name = "another"
+	runik.update(&caps.tags, tags[1])
+	changed, _ := runik.read(&caps.tags, tags[0].id + 1)
+	return changed == tags[1]
+}
+
+many_contract :: proc(app: ^runik.App) {
+	runik.table(app, "mixed", Mixed)
+	runik.table(app, "tags", Tag)
+	runik.unique(app, Tag, "name", Name_Taken)
+	runik.table(app, "marks", Mark)
+	runik.route(app, "POST /mixed", type_of(mixed_create), mixed_create)
+	runik.route(app, "PUT /mixed", type_of(mixed_again), mixed_again)
+	runik.route(app, "POST /marks", type_of(marks_create), marks_create)
+	runik.route(app, "POST /tags", type_of(tags_create_many), tags_create_many, taken = {Name_Taken})
+	runik.route(app, "POST /tags/ordered", type_of(tags_ordered), tags_ordered, taken = {Name_Taken})
+	runik.route(app, "GET /tags", type_of(tags_all), tags_all, taken = {Name_Taken})
+}
+
+// many_rows: rows that are made with one question are what they would be when each is made with its own: their ids, what is in
+// them, what the turn says that it wrote, and what happens when a value is there already.
+many_rows :: proc(t: ^testing.T, address: string) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	if !open_to_try(t, &app, address, many_contract) {
+		return
+	}
+	defer runik.close(&app)
+
+	rows := mixed_rows()
+	wanted := strings.builder_make()
+	for &row, i in rows {
+		row.id = Mixed_Id(i + 1)
+		text, ok := runik.to_json(row)
+		testing.expect(t, ok, "a row of the test cannot be written")
+		fmt.sbprintf(&wanted, `%s["put","mixed",%s]`, "[" if i == 0 else ",", text)
+	}
+	strings.write_byte(&wanted, ']')
+	for how in How {
+		testing.expect_value(t, app.adapter.trying.empty(&app), "")
+		undone := ask(&app, "POST /mixed", Mixed_Request{how = how}, keep = false)
+		testing.expect_value(t, show(undone), "200 [1,2,3,4]")
+		spoiled := ask(&app, "POST /mixed", Mixed_Request{how = how, spoil = true})
+		testing.expectf(t, spoiled.status == 500 && strings.contains(spoiled.fault, "a row of mixed holds something that could not be read back"), "%v: %s", how, spoiled.fault)
+		made := ask(&app, "POST /mixed", Mixed_Request{how = how})
+		testing.expect_value(t, show(made), "200 [1,2,3,4]")
+		testing.expect_value(t, made.writes, strings.to_string(wanted))
+		testing.expect_value(t, ask(&app, "PUT /mixed").writes, strings.to_string(wanted))
+	}
+
+	// The ids go in the order of the list, and a value that is there already takes all of the turn back.
+	for how in How {
+		testing.expect_value(t, app.adapter.trying.empty(&app), "")
+		TAKEN :: `409 {"error":"name_taken","message":"this name is taken"}`
+		ROWS :: `[{"id":1001,"name":"b","thing":0},{"id":1002,"name":"a","thing":0}]`
+		made := ask(&app, "POST /tags", Tags_Request{how, {"b", "a"}})
+		testing.expect_value(t, show(made), "200 " + ROWS)
+		testing.expect_value(t, made.writes, `[["put","tags",{"id":1001,"name":"b","thing":0}],["put","tags",{"id":1002,"name":"a","thing":0}]]`)
+		for names in ([][]string{{"c", "a"}, {"d", "e", "d"}}) {
+			taken := ask(&app, "POST /tags", Tags_Request{how, names})
+			testing.expect_value(t, show(taken), TAKEN)
+			testing.expect_value(t, taken.writes, "")
+			testing.expect_value(t, show(ask(&app, "GET /tags")), "200 " + ROWS)
+		}
+		nothing := ask(&app, "POST /tags", Tags_Request{how, {}})
+		testing.expect_value(t, show(nothing), "200 []")
+		testing.expect_value(t, nothing.writes, "")
+		testing.expect_value(t, show(ask(&app, "POST /tags", Tags_Request{how, {"c"}})), `200 [{"id":1003,"name":"c","thing":0}]`)
+	}
+	testing.expect_value(t, show(ask(&app, "POST /tags/ordered", Many_Request{5000})), "200 true")
+	testing.expect_value(t, show(ask(&app, "POST /marks", Many_Request{3})), `200 [{"id":2001},{"id":2002},{"id":2003}]`)
+	testing.expect_value(t, show(ask(&app, "POST /marks", Many_Request{1})), `200 [{"id":2004}]`)
+}
+
+// many_rows_at_once: several threads make rows with one question for a few of them, and each turn changes a row that all of them
+// change. So turns are in each other's way, and start again when their rows are made already. `address` is a database of its own.
+many_rows_at_once :: proc(t: ^testing.T, address: string) {
+	THREADS, EACH, ROWS :: 6, 15, 3
+	context.allocator = context.temp_allocator
+	make_some :: proc(caps: ^Tags_Caps, input: Tag) -> []Tag {
+		hot, _ := runik.read(&caps.tags, 1)
+		tags := make([]Tag, ROWS)
+		for &tag, i in tags {
+			tag = {name = fmt.aprintf("%s %d", input.name, i), thing = Thing_Id(ROWS - i)}
+		}
+		runik.create_many(&caps.tags, tags[:ROWS - 1])
+		hot.thing += 1
+		runik.update(&caps.tags, hot)
+		runik.create_many(&caps.tags, tags[ROWS - 1:])
+		return tags
+	}
+	contract :: proc(app: ^runik.App) {
+		runik.table(app, "tags", Tag)
+		runik.unique(app, Tag, "name", Name_Taken)
+		runik.route(app, "POST /tags", type_of(tags_create_many), tags_create_many, taken = {Name_Taken})
+		runik.route(app, "POST /some", type_of(make_some), make_some, taken = {Name_Taken})
+		runik.route(app, "GET /tags", type_of(tags_all), tags_all, taken = {Name_Taken})
+	}
+	Shared :: struct {
+		app:  runik.App,
+		lock: sync.Mutex,
+		next: int,
+		said: strings.Builder, // every answer, one behind the other
+	}
+	shared: Shared
+	strings.builder_init(&shared.said)
+	nbio.ensure_thread_event_loop()
+	if !testing.expect_value(t, runik.open(&shared.app, contract, address), "") {
+		return
+	}
+	defer runik.close(&shared.app)
+	testing.expect_value(t, show(ask(&shared.app, "POST /tags", Tags_Request{.many, {"hot"}})), `200 [{"id":1,"name":"hot","thing":0}]`)
+	workers: [THREADS]^thread.Thread
+	for &worker in workers {
+		worker = thread.create_and_start_with_poly_data(&shared, proc(shared: ^Shared) {
+			nbio.ensure_thread_event_loop()
+			for _ in 0 ..< EACH {
+				context.allocator = context.temp_allocator
+				answer := ask(&shared.app, "POST /some", Tag{name = fmt.tprintf("%d", sync.atomic_add(&shared.next, 1))})
+				sync.guard(&shared.lock)
+				fmt.sbprintln(&shared.said, show(answer), answer.fault)
+				free_all(context.temp_allocator)
+			}
+		})
+	}
+	for worker in workers {
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+	context.allocator = context.temp_allocator
+	// Every row is there once, and is the one that its turn has answered with.
+	found := ask(&shared.app, "GET /tags").response
+	testing.expect_value(t, strings.count(found, `"id":`), THREADS * EACH * ROWS + 1)
+	testing.expect(t, strings.contains(found, fmt.tprintf(`{{"id":1,"name":"hot","thing":%d}}`, THREADS * EACH)), "a change of the one row that all of them change is lost")
+	said := strings.to_string(shared.said)
+	testing.expect_value(t, strings.count(said, "\n200 ") + int(strings.has_prefix(said, "200 ")), THREADS * EACH)
+	for line in strings.split_lines_iterator(&said) {
+		rows := strings.trim_space(line)
+		rows = rows[strings.index_byte(rows, '[') + 1:len(rows) - 1]
+		for row in strings.split(rows, "},{") {
+			testing.expectf(t, strings.contains(found, strings.trim(row, "{}")), "%s was answered, and is not there", row)
+		}
+	}
+}
+
 // many_logins: many who log in at once wait for the hashes of their passwords, and nobody else waits for them, not even
 // who writes. `address` is a database of its own, which keeps its rows. Each of the `logins` has a thread of its own here,
 // and with that a connection to the database, so there can be no more than it allows.
