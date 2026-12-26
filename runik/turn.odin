@@ -425,7 +425,9 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 		}
 	}
 	if len(methods) > 0 {
-		append(&methods, "OPTIONS")
+		if !slice.contains(methods[:], "OPTIONS") { // which a contract by hand may have
+			append(&methods, "OPTIONS")
+		}
 		allow = strings.join(methods[:], ", ")
 	}
 	return

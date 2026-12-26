@@ -1,0 +1,224 @@
+# What the standards and SPEC.md say about a path and its methods, and what people send who look for a way around a rule.
+# A path is compared as it was sent, byte by byte, and only a value is decoded. So nothing that a proxy in front reads as
+# another path can reach a route that this path does not have.
+
+app	which of two routes wins
+route	GET /:a/:b/:c
+route	GET /:a/:b/z
+route	GET /:a/y/:c
+route	GET /x/:b/:c
+route	GET /x/:b/z
+route	GET /x/y/:c
+route	GET /:a/y/z
+ask	GET /x/y/z	GET /x/y/:c	{"c":"z"}
+ask	GET /x/y/w	GET /x/y/:c	{"c":"w"}
+ask	GET /x/w/z	GET /x/:b/z	{"b":"w"}
+ask	GET /x/w/w	GET /x/:b/:c	{"b":"w","c":"w"}
+ask	GET /w/y/z	GET /:a/y/z	{"a":"w"}
+ask	GET /w/y/w	GET /:a/y/:c	{"a":"w","c":"w"}
+ask	GET /w/w/z	GET /:a/:b/z	{"a":"w","b":"w"}
+ask	GET /w/w/w	GET /:a/:b/:c	{"a":"w","b":"w","c":"w"}
+
+app	a way that ends has to be left again
+route	GET /a/b/c/d
+route	GET /a/b/:x/e
+route	GET /a/:x/c/f
+route	GET /:x/b/c/g
+route	GET /:x/:y/:z/h
+ask	GET /a/b/c/d	GET /a/b/c/d	{}
+ask	GET /a/b/c/e	GET /a/b/:x/e	{"x":"c"}
+ask	GET /a/b/c/f	GET /a/:x/c/f	{"x":"b"}
+ask	GET /a/b/c/g	GET /:x/b/c/g	{"x":"a"}
+ask	GET /a/b/c/h	GET /:x/:y/:z/h	{"x":"a","y":"b","z":"c"}
+ask	GET /a/b/c/i	404	-
+ask	GET /a/b/c	404	-
+ask	GET /a/b/c/d/	404	-
+
+app	methods, RFC 9110 15.5.6: an answer 405 names the methods that the path has
+route	GET /teams
+route	POST /teams
+route	GET /teams/search
+route	PUT /teams/:team
+route	GET /teams/:team
+route	DELETE /teams/:team
+route	PATCH /teams/:team/logo
+ask	GET /teams	GET /teams	{}
+ask	POST /teams	POST /teams	{}
+ask	DELETE /teams	405	GET, HEAD, POST, OPTIONS
+ask	get /teams	405	GET, HEAD, POST, OPTIONS
+ask	GETS /teams	405	GET, HEAD, POST, OPTIONS
+ask	GE /teams	405	GET, HEAD, POST, OPTIONS
+ask	PUT /teams/a	PUT /teams/:team	{"team":"a"}
+ask	POST /teams/a	405	PUT, GET, HEAD, DELETE, OPTIONS
+ask	GET /teams/search	GET /teams/search	{}
+ask	PUT /teams/search	PUT /teams/:team	{"team":"search"}
+ask	DELETE /teams/search	DELETE /teams/:team	{"team":"search"}
+ask	POST /teams/search	405	GET, HEAD, OPTIONS
+ask	GET /teams/a/logo	405	PATCH, OPTIONS
+ask	GET /teams/a/logos	404	-
+ask	POST /	404	-
+ask	POST /team	404	-
+
+app	percent-encoding, RFC 3986 2.1
+route	GET /teams/search
+route	GET /teams/:team
+route	GET /teams/:team/logo
+ask	GET /teams/searc%68	GET /teams/:team	{"team":"search"}	RFC 3986 6.2.2.2: the same path as /teams/search. Runik compares the bytes
+ask	GET /teams/%73earch	GET /teams/:team	{"team":"search"}	the same
+ask	GET /%74eams/search	404	-	the same
+ask	GET /teams/a%2Flogo	GET /teams/:team	{"team":"a/logo"}
+ask	GET /teams/a%2flogo	GET /teams/:team	{"team":"a/logo"}
+ask	GET /teams%2Fsearch	404	-
+ask	GET /teams/a%252Flogo	GET /teams/:team	{"team":"a%2Flogo"}
+ask	GET /teams/%25	GET /teams/:team	{"team":"%"}
+ask	GET /teams/%2541	GET /teams/:team	{"team":"%41"}
+ask	GET /teams/%	400	-
+ask	GET /teams/%4	400	-
+ask	GET /teams/%4g	400	-
+ask	GET /teams/%g4	400	-
+ask	GET /teams/%zz/logo	400	-
+ask	GET /teams/%u0041	400	-
+ask	GET /teams/%-1	400	-
+ask	GET /teams/%%	GET /teams/:team	{"team":"%"}	RFC 3986 2.1 has no such thing. net.percent_decode of Odin reads it as one %
+ask	GET /teams/%+1	400	-
+ask	GET /teams/a%00b	400	-
+ask	GET /teams/%C0%AE%C0%AE	400	-
+ask	GET /teams/%E0%80%AF	400	-
+ask	GET /teams/%ED%A0%80	400	-
+ask	GET /teams/%F4%90%80%80	400	-
+ask	GET /teams/%FF	400	-
+ask	GET /teams/%E0%B8%81	GET /teams/:team	{"team":"ก"}
+ask	GET /teams/%F0%9F%8D%8C	GET /teams/:team	{"team":"🍌"}
+ask	GET /teams/a+b	GET /teams/:team	{"team":"a+b"}
+ask	GET /teams/a%2Bb	GET /teams/:team	{"team":"a+b"}
+ask	GET /teams/a%0d%0aSet-Cookie:x	GET /teams/:team	{"team":"a\r\nSet-Cookie:x"}
+ask	GET /teams/%3Fq	GET /teams/:team	{"team":"?q"}
+ask	GET /teams/%23	GET /teams/:team	{"team":"#"}
+
+app	a fixed part with letters outside of ASCII. A request can only spell it with %, so nobody comes to this route
+route	GET /ค้นหา
+route	GET /ค้นหา/:text
+ask	GET /%E0%B8%84%E0%B9%89%E0%B8%99%E0%B8%AB%E0%B8%B2	404	-
+ask	GET /%E0%B8%84%E0%B9%89%E0%B8%99%E0%B8%AB%E0%B8%B2/a	404	-
+
+app	two parameters with one name: every request is a 400
+route	GET /:id/:id
+route	GET /numbers/:id/:id	i64
+ask	GET /a/b	400	-
+ask	GET /a/a	400	-
+ask	GET /numbers/5/5	400	-
+ask	GET /numbers/5/x	400	-
+
+app	. and .. and more than one slash: nothing is taken out of a path
+route	GET /
+route	GET /admin
+route	GET /files/:name
+route	GET /files/:name/raw
+ask	GET /	GET /	{}
+ask	GET //	404	-
+ask	GET ///	404	-
+ask	GET //admin	404	-
+ask	GET /admin/	404	-
+ask	GET /admin//	404	-
+ask	GET /./admin	404	-
+ask	GET /admin/.	404	-
+ask	GET /files/../admin	404	-
+ask	GET /files/..	GET /files/:name	{"name":".."}
+ask	GET /files/.	GET /files/:name	{"name":"."}
+ask	GET /files/...	GET /files/:name	{"name":"..."}
+ask	GET /files/%2e%2e	GET /files/:name	{"name":".."}
+ask	GET /files/%2E%2E%2Fadmin	GET /files/:name	{"name":"../admin"}
+ask	GET /files/..%2Fadmin	GET /files/:name	{"name":"../admin"}
+ask	GET /files/..%5Cadmin	GET /files/:name	{"name":"..\\admin"}
+ask	GET /files/..\admin	GET /files/:name	{"name":"..\\admin"}
+ask	GET /files\..\admin	404	-
+ask	GET \admin	404	-
+ask	GET /files/../raw	GET /files/:name/raw	{"name":".."}
+ask	GET /files//raw	404	-
+ask	GET /files/a//raw	404	-
+ask	GET /files/	404	-
+ask	GET /files	404	-
+ask	GET /ADMIN	404	-
+ask	GET /admin;a=1	404	-
+ask	GET /admin%20	404	-
+ask	GET /admin%00	404	-
+ask	GET /admin.json	404	-
+ask	GET /files/:name	GET /files/:name	{"name":":name"}
+ask	GET /files/a;b=1	GET /files/:name	{"name":"a;b=1"}
+
+app	where the path ends, RFC 3986 3.3
+route	GET /
+route	GET /a
+route	GET /a/:b
+route	GET /a/:b/c
+ask	GET /?	GET /	{}
+ask	GET /a?	GET /a	{}
+ask	GET /a?&&	GET /a	{}
+ask	GET /a/?	404	-
+ask	GET /a/b?	GET /a/:b	{"b":"b"}
+ask	GET /a/b?&	GET /a/:b	{"b":"b"}
+ask	GET /a/b?/c	400	-
+ask	GET /a?/b/c	400	-
+ask	GET /a/b/c?/d	400	-
+ask	GET /a/b%3F/c	GET /a/:b/c	{"b":"b?"}
+ask	GET /a/b%3Fc	GET /a/:b	{"b":"b?c"}
+ask	GET /a/b?%2F	400	-
+ask	GET /a/?/c	404	-
+ask	GET ?	404	-
+ask	GET /a/b/?/c	404	-
+
+app	names that begin like another, and parts that only differ at one place
+route	GET /note
+route	GET /notes
+route	GET /notes2
+route	GET /motes
+route	GET /nodes
+route	GET /notez
+route	GET /notes/a
+route	GET /notes/ab
+route	GET /notes/abc
+route	GET /notes/abcdefgh
+route	GET /notes/abcdefghi
+route	GET /notes/abcdefghijklmnopq
+route	GET /notes/abcdefghijklmnopr
+route	GET /notes/:x
+ask	GET /not	404	-
+ask	GET /note	GET /note	{}
+ask	GET /notes	GET /notes	{}
+ask	GET /notes2	GET /notes2	{}
+ask	GET /motes	GET /motes	{}
+ask	GET /nodes	GET /nodes	{}
+ask	GET /notez	GET /notez	{}
+ask	GET /motez	404	-
+ask	GET /modes	404	-
+ask	GET /Notes	404	-
+ask	GET /notes22	404	-
+ask	GET /notes/a	GET /notes/a	{}
+ask	GET /notes/ab	GET /notes/ab	{}
+ask	GET /notes/abc	GET /notes/abc	{}
+ask	GET /notes/abd	GET /notes/:x	{"x":"abd"}
+ask	GET /notes/abcdefgh	GET /notes/abcdefgh	{}
+ask	GET /notes/abcdefgg	GET /notes/:x	{"x":"abcdefgg"}
+ask	GET /notes/bbcdefgh	GET /notes/:x	{"x":"bbcdefgh"}
+ask	GET /notes/abcdefghi	GET /notes/abcdefghi	{}
+ask	GET /notes/abcdefghh	GET /notes/:x	{"x":"abcdefghh"}
+ask	GET /notes/abcdefghijklmnopq	GET /notes/abcdefghijklmnopq	{}
+ask	GET /notes/abcdefghijklmnopr	GET /notes/abcdefghijklmnopr	{}
+ask	GET /notes/abcdefghijklmnops	GET /notes/:x	{"x":"abcdefghijklmnops"}
+ask	GET /notes/abcdefghiiklmnopr	GET /notes/:x	{"x":"abcdefghiiklmnopr"}
+ask	GET /notes/abcdefgh?	GET /notes/abcdefgh	{}
+ask	GET /notes/abcdefgh/	404	-
+
+app	two routes that take the same requests
+add	GET /a	opens
+add	GET /a	refused
+add	POST /a	opens
+add	GET /a/	opens
+add	GET /:x	opens
+add	GET /:y	refused
+add	GET /:x/	opens
+add	GET /:x/:y	opens
+add	GET /:x/b	opens
+add	GET /a/:y	opens
+add	GET /a/:x	refused
+add	GET /	opens

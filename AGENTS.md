@@ -232,6 +232,8 @@ A file whose name ends in `.gen.odin` is one that `./generate` wrote, and there 
 
 `SPEC.md` describes a turn. `runik/` is the core, and it names no database. Everything about one database is in the package of its adapter, `runik/postgres` or `runik/sqlite`, and `runik/adapter.odin` is all that the two know of each other. What every adapter has to do is tested in `runik/suite`.
 
+What the router has to answer, whatever way it finds a route, is in `runik/router_suite`. Most of its cases come from the tests of three other routers and of the URL standards. When one of them disagrees with a change, the change is what others can see: ask first.
+
 `./dev` is in `runik/dev.odin`, `dev_darwin.odin` and `dev_linux.odin`, and in a few lines behind `when DEV` elsewhere. `DEV` is set in `runik/question.odin` and only `./dev` sets it, so neither a program of `./release` nor its module has any of it. The step `test` of `./check` compiles it for this system, the other one and the sandbox, since no other program does.
 
 `./check` looks at `notes`, and `./check shop` at another app. After a change in `runik/`, `runik-tsp/` or `tools/`, check `notes`, `shop`, `arena`, `teams` and `hello`, and run `./gate/run`: it breaks the app in one way after the other and shows that `./check` notices each at the right step. After a change of a `contract.tsp` or of `runik-tsp/`, run `./generate` for the app.

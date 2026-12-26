@@ -361,7 +361,7 @@ test :: proc() -> Step {
 	has_node := os.exists("node_modules/@typespec")
 	database := os.get_env("RUNIK_TEST_DATABASE", context.allocator)
 
-	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json runik/forms/* apps/hello/*.odin apps/hello/stories/* apps/hello/web/* apps/hello/data/* apps/shop/*.odin apps/shop/*/* apps/arena/*.odin apps/arena/*/* apps/teams/*.odin apps/teams/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
+	covered, _ := run({"sh", "-c", fmt.aprintf("cat runik/*.odin runik/*/*.odin runik/http/*/*.odin runik/*/*/*.sql runik/paseto/v4.json runik/forms/* runik/router_suite/*.tsv apps/hello/*.odin apps/hello/stories/* apps/hello/web/* apps/hello/data/* apps/shop/*.odin apps/shop/*/* apps/arena/*.odin apps/arena/*/* apps/teams/*.odin apps/teams/*/* runik-tsp/*/*.js runik-tsp/*/*.tsp runik-tsp/test/everything/* runik-tsp/test/everything/*/* runik-tsp/test/everything/web/*/* runik-tsp/test/everything/web/*/*/* tools/check/*.odin tools/lint/*.odin tools/lint/refused/* tools/queries/*.odin tools/queries/example/* tools/queries/example/queries/* tools/mistakes/*.odin tools/mistakes/*/*.* tools/mistakes/*/queries/* tools/mistakes/*/stories/* tools/module setup; echo %v %v", has_node, database != "")})
 	fingerprint := hash_of(covered)
 	missing: [dynamic]string
 	if database == "" {
@@ -444,6 +444,9 @@ test :: proc() -> Step {
 	// ./dev listens in its own way, and counts the requests, messages and pieces of streams that are on their way.
 	AS_DEV :: "-define:ODIN_TEST_NAMES=runik.many_clients_over_http,runik.every_stranger_hears_the_same,runik.a_body_waits_for_the_login,runik.keys_change_while_the_app_runs,runik.a_message_gets_the_answer_of_a_request,runik.a_login_ends_with_the_next_message,runik.an_answer_from_another_thread_comes_back,runik.a_message_leaves_nothing_behind,runik.who_listens_hears_what_is_told,runik.who_listens_is_looked_at_again,runik.a_body_comes_piece_by_piece,runik.an_answer_goes_out_piece_by_piece,runik.pieces_from_another_thread_come_back"
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-define:RUNIK_DEV=true", AS_DEV, "-out:build/runik_test_dev"}))
+	tests = {ODIN, "test", "runik/router_suite"}
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/router_suite_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/router_suite_test_asan"}))
 	tests = {ODIN, "test", "runik/https"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/https_test_asan"}))

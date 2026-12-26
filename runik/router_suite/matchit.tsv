@@ -1,0 +1,580 @@
+# From the tests of matchit (Rust). LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	tests/match.rs:5 partial_overlap
+route	GET /foo_bar
+route	GET /foo/bar
+ask	GET /foo/	404	-
+
+app	tests/match.rs:5 partial_overlap
+route	GET /foo
+route	GET /foo/bar
+ask	GET /foo/	404	-
+
+app	tests/match.rs:19 wildcard_overlap
+route	GET /path/foo
+ask	GET /path/foo	GET /path/foo	{}
+
+app	tests/match.rs:19 wildcard_overlap
+route	GET /path/foo/:arg
+ask	GET /path/foo/myarg	GET /path/foo/:arg	{"arg":"myarg"}
+
+app	tests/match.rs:45 overlapping_param_backtracking
+route	GET /:object/:id
+route	GET /secret/:id/path
+ask	GET /secret/978/path	GET /secret/:id/path	{"id":"978"}
+ask	GET /something/978	GET /:object/:id	{"object":"something","id":"978"}
+ask	GET /secret/978	GET /:object/:id	{"object":"secret","id":"978"}
+
+app	tests/match.rs:114 empty_route
+route	GET /foo
+ask	GET /foo	GET /foo	{}
+
+app	tests/match.rs:148 normalized
+route	GET /x/:foo/bar
+route	GET /x/:bar/baz
+route	GET /:foo/:baz/bax
+route	GET /:foo/:bar/baz
+route	GET /:fod/:baz/:bax/foo
+route	GET /:fod/baz/bax/foo
+route	GET /:foo/baz/bax
+route	GET /:bar/:bay/bay
+route	GET /s
+route	GET /s/s
+route	GET /s/s/s
+route	GET /s/s/s/s
+route	GET /s/s/:s/x
+route	GET /s/s/:y/d
+ask	GET /x/foo/bar	GET /x/:foo/bar	{"foo":"foo"}
+ask	GET /x/foo/baz	GET /x/:bar/baz	{"bar":"foo"}
+ask	GET /y/foo/baz	GET /:foo/:bar/baz	{"foo":"y","bar":"foo"}
+ask	GET /y/foo/bax	GET /:foo/:baz/bax	{"foo":"y","baz":"foo"}
+ask	GET /y/baz/baz	GET /:foo/:bar/baz	{"foo":"y","bar":"baz"}
+ask	GET /y/baz/bax/foo	GET /:fod/baz/bax/foo	{"fod":"y"}
+ask	GET /y/baz/b/foo	GET /:fod/:baz/:bax/foo	{"fod":"y","baz":"baz","bax":"b"}
+ask	GET /y/baz/bax	GET /:foo/baz/bax	{"foo":"y"}
+ask	GET /z/bar/bay	GET /:bar/:bay/bay	{"bar":"z","bay":"bar"}
+ask	GET /s	GET /s	{}
+ask	GET /s/s	GET /s/s	{}
+ask	GET /s/s/s	GET /s/s/s	{}
+ask	GET /s/s/s/s	GET /s/s/s/s	{}
+ask	GET /s/s/s/x	GET /s/s/:s/x	{"s":"s"}
+ask	GET /s/s/s/d	GET /s/s/:y/d	{"y":"s"}
+
+app	tests/match.rs:208 blog
+route	GET /:page
+route	GET /posts/:year/:month/:post
+route	GET /posts/:year/:month/index
+route	GET /posts/:year/top
+route	GET /favicon.ico
+ask	GET /about	GET /:page	{"page":"about"}
+ask	GET /posts/2021/01/rust	GET /posts/:year/:month/:post	{"year":"2021","month":"01","post":"rust"}
+ask	GET /posts/2021/01/index	GET /posts/:year/:month/index	{"year":"2021","month":"01"}
+ask	GET /posts/2021/top	GET /posts/:year/top	{"year":"2021"}
+ask	GET /favicon.ico	GET /favicon.ico	{}
+
+app	tests/match.rs:247 double_overlap
+route	GET /:object/:id
+route	GET /secret/:id/path
+route	GET /secret/978
+route	GET /other/:object/:id/
+route	GET /other/an_object/:id
+route	GET /other/static/path
+route	GET /other/long/static/path/
+ask	GET /secret/978/path	GET /secret/:id/path	{"id":"978"}
+ask	GET /some_object/978	GET /:object/:id	{"object":"some_object","id":"978"}
+ask	GET /secret/978	GET /secret/978	{}
+ask	GET /super_secret/978/	404	-
+ask	GET /other/object/1/	GET /other/:object/:id/	{"object":"object","id":"1"}
+ask	GET /other/object/1/2	404	-
+ask	GET /other/an_object/1	GET /other/an_object/:id	{"id":"1"}
+ask	GET /other/static/path	GET /other/static/path	{}
+ask	GET /other/long/static/path/	GET /other/long/static/path/	{}
+
+app	tests/match.rs:294 catchall_off_by_one
+route	GET /bar
+route	GET /bar/
+ask	GET /foo	404	-
+ask	GET /foo/	404	-
+ask	GET /bar	GET /bar	{}
+ask	GET /bar/	GET /bar/	{}
+
+app	tests/match.rs:310 overlap
+route	GET /foo
+route	GET /bar
+route	GET /baz
+route	GET /baz/
+route	GET /baz/x
+route	GET /baz/:xxx
+route	GET /
+route	GET /xxx/
+ask	GET /foo	GET /foo	{}
+ask	GET /bar	GET /bar	{}
+ask	GET /baz	GET /baz	{}
+ask	GET /baz/	GET /baz/	{}
+ask	GET /baz/x	GET /baz/x	{}
+ask	GET /	GET /	{}
+ask	GET /xxx/	GET /xxx/	{}
+
+app	tests/match.rs:342 missing_trailing_slash_param
+route	GET /foo/:object/:id
+route	GET /foo/bar/baz
+route	GET /foo/secret/978/
+ask	GET /foo/secret/978/	GET /foo/secret/978/	{}
+ask	GET /foo/secret/978	GET /foo/:object/:id	{"object":"secret","id":"978"}
+
+app	tests/match.rs:358 extra_trailing_slash_param
+route	GET /foo/:object/:id
+route	GET /foo/bar/baz
+route	GET /foo/secret/978
+ask	GET /foo/secret/978/	404	-
+ask	GET /foo/secret/978	GET /foo/secret/978	{}
+
+app	tests/match.rs:370 missing_trailing_slash_catch_all
+route	GET /foo/bar/baz
+route	GET /foo/secret/978/
+ask	GET /foo/secret/978/	GET /foo/secret/978/	{}
+
+app	tests/match.rs:386 extra_trailing_slash_catch_all
+route	GET /foo/bar/baz
+route	GET /foo/secret/978
+ask	GET /foo/secret/978	GET /foo/secret/978	{}
+
+app	tests/match.rs:402 double_overlap_trailing_slash
+route	GET /:object/:id
+route	GET /secret/:id/path
+route	GET /secret/978/
+route	GET /other/:object/:id/
+route	GET /other/an_object/:id
+route	GET /other/static/path
+route	GET /other/long/static/path/
+ask	GET /secret/978/path/	404	-
+ask	GET /object/id/	404	-
+ask	GET /object/id/path	404	-
+ask	GET /other/object/1	404	-
+ask	GET /other/object/1/2	404	-
+ask	GET /other/an_object/1/	GET /other/:object/:id/	{"object":"an_object","id":"1"}
+ask	GET /other/static/path/	GET /other/:object/:id/	{"object":"static","id":"path"}
+ask	GET /other/long/static/path	404	-
+ask	GET /other/object/static/path	404	-
+
+app	tests/match.rs:437 trailing_slash_overlap
+route	GET /foo/:x/baz/
+route	GET /foo/:x/baz
+route	GET /foo/bar/bar
+ask	GET /foo/x/baz/	GET /foo/:x/baz/	{"x":"x"}
+ask	GET /foo/x/baz	GET /foo/:x/baz	{"x":"x"}
+ask	GET /foo/bar/bar	GET /foo/bar/bar	{}
+
+app	tests/match.rs:450 trailing_slash
+route	GET /hi
+route	GET /b/
+route	GET /search/:query
+route	GET /cmd/:tool/
+route	GET /x
+route	GET /x/y
+route	GET /y/
+route	GET /y/z
+route	GET /0/:id
+route	GET /0/:id/1
+route	GET /1/:id/
+route	GET /1/:id/2
+route	GET /aa
+route	GET /a/
+route	GET /admin
+route	GET /admin/static
+route	GET /admin/:category
+route	GET /admin/:category/:page
+route	GET /doc
+route	GET /doc/rust_faq.html
+route	GET /doc/rust1.26.html
+route	GET /no/a
+route	GET /no/b
+route	GET /api/:page/:name
+route	GET /api/hello/:name/bar/
+route	GET /api/bar/:name
+route	GET /api/baz/foo
+route	GET /api/baz/foo/bar
+route	GET /foo/:p
+ask	GET /hi/	404	-
+ask	GET /b	404	-
+ask	GET /search/rustacean/	404	-
+ask	GET /cmd/vet	404	-
+ask	GET /src	404	-
+ask	GET /src/	404	-
+ask	GET /x/	404	-
+ask	GET /y	404	-
+ask	GET /0/rust/	404	-
+ask	GET /1/rust	404	-
+ask	GET /a	404	-
+ask	GET /admin/	404	-
+ask	GET /doc/	404	-
+ask	GET /admin/static/	404	-
+ask	GET /admin/cfg/	404	-
+ask	GET /admin/cfg/users/	404	-
+ask	GET /api/hello/x/bar	404	-
+ask	GET /api/baz/foo/	404	-
+ask	GET /api/baz/bax/	404	-
+ask	GET /api/bar/huh/	404	-
+ask	GET /api/baz/foo/bar/	404	-
+ask	GET /api/world/abc/	404	-
+ask	GET /foo/pp/	404	-
+ask	GET /	404	-
+ask	GET /no	404	-
+ask	GET /no/	404	-
+ask	GET /no/a/b	404	-
+ask	GET /no/a/b/	404	-
+ask	GET /_	404	-
+ask	GET /_/	404	-
+ask	GET /api	404	-
+ask	GET /api/	404	-
+ask	GET /api/hello/x/foo	404	-
+ask	GET /api/baz/foo/bad	404	-
+ask	GET /foo/p/p	404	-
+
+app	tests/match.rs:527 backtracking_trailing_slash
+route	GET /a/:b/:c
+route	GET /a/b/:c/d/
+ask	GET /a/b/c/d	404	-
+
+app	tests/match.rs:536 root_trailing_slash
+route	GET /foo
+route	GET /bar
+route	GET /:baz
+ask	GET /	404	-
+
+app	tests/match.rs:557 escaped
+route	GET /
+route	GET /{
+route	GET /}
+route	GET /{x
+route	GET /}y{
+route	GET /xy{
+route	GET /{/xyz
+route	GET /baz/:xxx
+route	GET /baz/:xxx/xy{
+route	GET /baz/:xxx/}xy{{
+route	GET /{/:x
+route	GET /xxx/
+ask	GET /	GET /	{}
+ask	GET /{	GET /{	{}
+ask	GET /}	GET /}	{}
+ask	GET /{x	GET /{x	{}
+ask	GET /}y{	GET /}y{	{}
+ask	GET /xy{	GET /xy{	{}
+ask	GET /{/xyz	GET /{/xyz	{}
+ask	GET /baz/x	GET /baz/:xxx	{"xxx":"x"}
+ask	GET /baz/x/xy{	GET /baz/:xxx/xy{	{"xxx":"x"}
+ask	GET /baz/x/xy{{	404	-
+ask	GET /baz/x/}xy{{	GET /baz/:xxx/}xy{{	{"xxx":"x"}
+ask	GET /{/{{	GET /{/:x	{"x":"{{"}
+ask	GET /xxx/	GET /xxx/	{}
+
+app	tests/match.rs:607 empty_param
+route	GET /y/:foo
+route	GET /x/:foo/z
+ask	GET /y/	404	-
+ask	GET /x//z	404	-
+ask	GET /z/	404	-
+ask	GET /a/x	404	-
+ask	GET /b/x	404	-
+
+app	tests/match.rs:628 wildcard_suffix
+route	GET /
+route	GET /foox
+ask	GET /	GET /	{}
+ask	GET /foox	GET /foox	{}
+ask	GET /mx/	404	-
+ask	GET /mxm	404	-
+ask	GET /mxm/bar	404	-
+ask	GET /x	404	-
+ask	GET /xfoo	404	-
+
+app	tests/match.rs:651 mixed_wildcard_suffix
+route	GET /
+route	GET /foo/b
+route	GET /foo/:b
+route	GET /foo/:b/one
+route	GET /bar/:b
+route	GET /bar/:b/baz
+route	GET /baz/:b/bar
+ask	GET /	GET /	{}
+ask	GET /o/b	404	-
+ask	GET /foo/b	GET /foo/b	{}
+ask	GET /foo/b/	404	-
+ask	GET /foooo/b/	404	-
+ask	GET /foo/bb	GET /foo/:b	{"b":"bb"}
+ask	GET /foo/btwo/	404	-
+ask	GET /foo/b/one	GET /foo/:b/one	{"b":"b"}
+ask	GET /bar/b	GET /bar/:b	{"b":"b"}
+ask	GET /bar/b/baz	GET /bar/:b/baz	{"b":"b"}
+ask	GET /baz/b/bar	GET /baz/:b/bar	{"b":"b"}
+
+app	tests/match.rs:705 basic
+route	GET /hi
+route	GET /contact
+route	GET /co
+route	GET /c
+route	GET /a
+route	GET /ab
+route	GET /doc/
+route	GET /doc/rust_faq.html
+route	GET /doc/rust1.26.html
+route	GET /sd!here
+route	GET /sd$here
+route	GET /sd&here
+route	GET /sd'here
+route	GET /sd(here
+route	GET /sd)here
+route	GET /sd+here
+route	GET /sd,here
+route	GET /sd;here
+route	GET /sd=here
+ask	GET /a	GET /a	{}
+ask	GET /hi	GET /hi	{}
+ask	GET /contact	GET /contact	{}
+ask	GET /co	GET /co	{}
+ask	GET /ab	GET /ab	{}
+ask	GET /sd!here	GET /sd!here	{}
+ask	GET /sd$here	GET /sd$here	{}
+ask	GET /sd&here	GET /sd&here	{}
+ask	GET /sd'here	GET /sd'here	{}
+ask	GET /sd(here	GET /sd(here	{}
+ask	GET /sd)here	GET /sd)here	{}
+ask	GET /sd+here	GET /sd+here	{}
+ask	GET /sd,here	GET /sd,here	{}
+ask	GET /sd;here	GET /sd;here	{}
+ask	GET /sd=here	GET /sd=here	{}
+
+app	tests/match.rs:758 wildcard
+route	GET /
+route	GET /cmd/:tool/
+route	GET /cmd/:tool2/:sub
+route	GET /cmd/whoami
+route	GET /cmd/whoami/root
+route	GET /cmd/whoami/root/
+route	GET /src
+route	GET /src/
+route	GET /search/
+route	GET /search/:query
+route	GET /search/actix-web
+route	GET /search/google
+route	GET /doc/
+route	GET /doc/rust_faq.html
+route	GET /doc/rust1.26.html
+route	GET /info/:user/public
+route	GET /info/:user/project/:project
+route	GET /info/:user/project/rustlang
+route	GET /:cc
+route	GET /c1/:dd/e
+route	GET /c1/:dd/e1
+route	GET /:cc/cc
+route	GET /:cc/:dd/ee
+route	GET /:cc/:dd/:ee/ff
+route	GET /:cc/:dd/:ee/:ff/gg
+route	GET /:cc/:dd/:ee/:ff/:gg/hh
+route	GET /get/test/abc/
+route	GET /get/:param/abc/
+route	GET /something/:paramname/thirdthing
+route	GET /something/secondthing/test
+route	GET /get/abc
+route	GET /get/:param
+route	GET /get/abc/123abc
+route	GET /get/abc/:param
+route	GET /get/abc/123abc/xxx8
+route	GET /get/abc/123abc/:param
+route	GET /get/abc/123abc/xxx8/1234
+route	GET /get/abc/123abc/xxx8/:param
+route	GET /get/abc/123abc/xxx8/1234/ffas
+route	GET /get/abc/123abc/xxx8/1234/:param
+route	GET /get/abc/123abc/xxx8/1234/kkdd/12c
+route	GET /get/abc/123abc/xxx8/1234/kkdd/:param
+route	GET /get/abc/:param/test
+route	GET /get/abc/123abd/:param
+route	GET /get/abc/123abddd/:param
+route	GET /get/abc/123/:param
+route	GET /get/abc/123abg/:param
+route	GET /get/abc/123abf/:param
+route	GET /get/abc/123abfff/:param
+ask	GET /	GET /	{}
+ask	GET /cmd/test	404	-
+ask	GET /cmd/test/	GET /cmd/:tool/	{"tool":"test"}
+ask	GET /cmd/test/3	GET /cmd/:tool2/:sub	{"tool2":"test","sub":"3"}
+ask	GET /cmd/who	404	-
+ask	GET /cmd/who/	GET /cmd/:tool/	{"tool":"who"}
+ask	GET /cmd/whoami	GET /cmd/whoami	{}
+ask	GET /cmd/whoami/	GET /cmd/:tool/	{"tool":"whoami"}
+ask	GET /cmd/whoami/r	GET /cmd/:tool2/:sub	{"tool2":"whoami","sub":"r"}
+ask	GET /cmd/whoami/r/	404	-
+ask	GET /cmd/whoami/root	GET /cmd/whoami/root	{}
+ask	GET /cmd/whoami/root/	GET /cmd/whoami/root/	{}
+ask	GET /src	GET /src	{}
+ask	GET /src/	GET /src/	{}
+ask	GET /search/	GET /search/	{}
+ask	GET /search/actix	GET /search/:query	{"query":"actix"}
+ask	GET /search/actix-web	GET /search/actix-web	{}
+ask	GET /info/gordon/public	GET /info/:user/public	{"user":"gordon"}
+ask	GET /info/gordon/project/rust	GET /info/:user/project/:project	{"user":"gordon","project":"rust"}
+ask	GET /info/gordon/project/rustlang	GET /info/:user/project/rustlang	{"user":"gordon"}
+ask	GET /aa/	404	-
+ask	GET /a	GET /:cc	{"cc":"a"}
+ask	GET /all	GET /:cc	{"cc":"all"}
+ask	GET /d	GET /:cc	{"cc":"d"}
+ask	GET /ad	GET /:cc	{"cc":"ad"}
+ask	GET /dd	GET /:cc	{"cc":"dd"}
+ask	GET /dddaa	GET /:cc	{"cc":"dddaa"}
+ask	GET /aa	GET /:cc	{"cc":"aa"}
+ask	GET /aaa	GET /:cc	{"cc":"aaa"}
+ask	GET /aaa/cc	GET /:cc/cc	{"cc":"aaa"}
+ask	GET /ab	GET /:cc	{"cc":"ab"}
+ask	GET /abb	GET /:cc	{"cc":"abb"}
+ask	GET /abb/cc	GET /:cc/cc	{"cc":"abb"}
+ask	GET /allxxxx	GET /:cc	{"cc":"allxxxx"}
+ask	GET /alldd	GET /:cc	{"cc":"alldd"}
+ask	GET /all/cc	GET /:cc/cc	{"cc":"all"}
+ask	GET /a/cc	GET /:cc/cc	{"cc":"a"}
+ask	GET /c1/d/e	GET /c1/:dd/e	{"dd":"d"}
+ask	GET /c1/d/e1	GET /c1/:dd/e1	{"dd":"d"}
+ask	GET /c1/d/ee	GET /:cc/:dd/ee	{"cc":"c1","dd":"d"}
+ask	GET /cc/cc	GET /:cc/cc	{"cc":"cc"}
+ask	GET /ccc/cc	GET /:cc/cc	{"cc":"ccc"}
+ask	GET /deedwjfs/cc	GET /:cc/cc	{"cc":"deedwjfs"}
+ask	GET /acllcc/cc	GET /:cc/cc	{"cc":"acllcc"}
+ask	GET /get/test/abc/	GET /get/test/abc/	{}
+ask	GET /get/te/abc/	GET /get/:param/abc/	{"param":"te"}
+ask	GET /get/testaa/abc/	GET /get/:param/abc/	{"param":"testaa"}
+ask	GET /get/xx/abc/	GET /get/:param/abc/	{"param":"xx"}
+ask	GET /get/tt/abc/	GET /get/:param/abc/	{"param":"tt"}
+ask	GET /get/a/abc/	GET /get/:param/abc/	{"param":"a"}
+ask	GET /get/t/abc/	GET /get/:param/abc/	{"param":"t"}
+ask	GET /get/aa/abc/	GET /get/:param/abc/	{"param":"aa"}
+ask	GET /get/abas/abc/	GET /get/:param/abc/	{"param":"abas"}
+ask	GET /something/secondthing/test	GET /something/secondthing/test	{}
+ask	GET /something/abcdad/thirdthing	GET /something/:paramname/thirdthing	{"paramname":"abcdad"}
+ask	GET /something/secondthingaaaa/thirdthing	GET /something/:paramname/thirdthing	{"paramname":"secondthingaaaa"}
+ask	GET /something/se/thirdthing	GET /something/:paramname/thirdthing	{"paramname":"se"}
+ask	GET /something/s/thirdthing	GET /something/:paramname/thirdthing	{"paramname":"s"}
+ask	GET /c/d/ee	GET /:cc/:dd/ee	{"cc":"c","dd":"d"}
+ask	GET /c/d/e/ff	GET /:cc/:dd/:ee/ff	{"cc":"c","dd":"d","ee":"e"}
+ask	GET /c/d/e/f/gg	GET /:cc/:dd/:ee/:ff/gg	{"cc":"c","dd":"d","ee":"e","ff":"f"}
+ask	GET /c/d/e/f/g/hh	GET /:cc/:dd/:ee/:ff/:gg/hh	{"cc":"c","dd":"d","ee":"e","ff":"f","gg":"g"}
+ask	GET /cc/dd/ee/ff/gg/hh	GET /:cc/:dd/:ee/:ff/:gg/hh	{"cc":"cc","dd":"dd","ee":"ee","ff":"ff","gg":"gg"}
+ask	GET /get/abc	GET /get/abc	{}
+ask	GET /get/a	GET /get/:param	{"param":"a"}
+ask	GET /get/abz	GET /get/:param	{"param":"abz"}
+ask	GET /get/12a	GET /get/:param	{"param":"12a"}
+ask	GET /get/abcd	GET /get/:param	{"param":"abcd"}
+ask	GET /get/abc/123abc	GET /get/abc/123abc	{}
+ask	GET /get/abc/12	GET /get/abc/:param	{"param":"12"}
+ask	GET /get/abc/123ab	GET /get/abc/:param	{"param":"123ab"}
+ask	GET /get/abc/xyz	GET /get/abc/:param	{"param":"xyz"}
+ask	GET /get/abc/123abcddxx	GET /get/abc/:param	{"param":"123abcddxx"}
+ask	GET /get/abc/123abc/xxx8	GET /get/abc/123abc/xxx8	{}
+ask	GET /get/abc/123abc/x	GET /get/abc/123abc/:param	{"param":"x"}
+ask	GET /get/abc/123abc/xxx	GET /get/abc/123abc/:param	{"param":"xxx"}
+ask	GET /get/abc/123abc/abc	GET /get/abc/123abc/:param	{"param":"abc"}
+ask	GET /get/abc/123abc/xxx8xxas	GET /get/abc/123abc/:param	{"param":"xxx8xxas"}
+ask	GET /get/abc/123abc/xxx8/1234	GET /get/abc/123abc/xxx8/1234	{}
+ask	GET /get/abc/123abc/xxx8/1	GET /get/abc/123abc/xxx8/:param	{"param":"1"}
+ask	GET /get/abc/123abc/xxx8/123	GET /get/abc/123abc/xxx8/:param	{"param":"123"}
+ask	GET /get/abc/123abc/xxx8/78k	GET /get/abc/123abc/xxx8/:param	{"param":"78k"}
+ask	GET /get/abc/123abc/xxx8/1234xxxd	GET /get/abc/123abc/xxx8/:param	{"param":"1234xxxd"}
+ask	GET /get/abc/123abc/xxx8/1234/ffas	GET /get/abc/123abc/xxx8/1234/ffas	{}
+ask	GET /get/abc/123abc/xxx8/1234/f	GET /get/abc/123abc/xxx8/1234/:param	{"param":"f"}
+ask	GET /get/abc/123abc/xxx8/1234/ffa	GET /get/abc/123abc/xxx8/1234/:param	{"param":"ffa"}
+ask	GET /get/abc/123abc/xxx8/1234/kka	GET /get/abc/123abc/xxx8/1234/:param	{"param":"kka"}
+ask	GET /get/abc/123abc/xxx8/1234/ffas321	GET /get/abc/123abc/xxx8/1234/:param	{"param":"ffas321"}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/12c	GET /get/abc/123abc/xxx8/1234/kkdd/12c	{}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/1	GET /get/abc/123abc/xxx8/1234/kkdd/:param	{"param":"1"}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/12	GET /get/abc/123abc/xxx8/1234/kkdd/:param	{"param":"12"}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/12b	GET /get/abc/123abc/xxx8/1234/kkdd/:param	{"param":"12b"}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/34	GET /get/abc/123abc/xxx8/1234/kkdd/:param	{"param":"34"}
+ask	GET /get/abc/123abc/xxx8/1234/kkdd/12c2e3	GET /get/abc/123abc/xxx8/1234/kkdd/:param	{"param":"12c2e3"}
+ask	GET /get/abc/12/test	GET /get/abc/:param/test	{"param":"12"}
+ask	GET /get/abc/123abdd/test	GET /get/abc/:param/test	{"param":"123abdd"}
+ask	GET /get/abc/123abdddf/test	GET /get/abc/:param/test	{"param":"123abdddf"}
+ask	GET /get/abc/123ab/test	GET /get/abc/:param/test	{"param":"123ab"}
+ask	GET /get/abc/123abgg/test	GET /get/abc/:param/test	{"param":"123abgg"}
+ask	GET /get/abc/123abff/test	GET /get/abc/:param/test	{"param":"123abff"}
+ask	GET /get/abc/123abffff/test	GET /get/abc/:param/test	{"param":"123abffff"}
+ask	GET /get/abc/123abd/test	GET /get/abc/123abd/:param	{"param":"test"}
+ask	GET /get/abc/123abddd/test	GET /get/abc/123abddd/:param	{"param":"test"}
+ask	GET /get/abc/123/test22	GET /get/abc/123/:param	{"param":"test22"}
+ask	GET /get/abc/123abg/test	GET /get/abc/123abg/:param	{"param":"test"}
+ask	GET /get/abc/123abf/testss	GET /get/abc/123abf/:param	{"param":"testss"}
+ask	GET /get/abc/123abfff/te	GET /get/abc/123abfff/:param	{"param":"te"}
+
+app	tests/insert.rs:34 wildcard_conflict
+add	GET /cmd/:tool/:sub	opens
+add	GET /cmd/vet	opens
+add	GET /foo/bar	opens
+add	GET /foo/:name	opens
+add	GET /foo/:names	refused
+add	GET /cmd/:xxx/names	opens
+add	GET /cmd/:tool/:xxx/foo	opens
+add	GET /src/:file	opens	-	matchit: it refuses this one
+add	GET /src/static.json	opens
+add	GET /src/$filepathx	opens
+add	GET /src/	opens
+add	GET /src/foo/bar	opens
+add	GET /src1/	opens
+add	GET /src2/	opens
+add	GET /src2	opens
+add	GET /src3	opens
+add	GET /search/:query	opens
+add	GET /search/valid	opens
+add	GET /user_x	opens
+add	GET /id/:id	opens
+add	GET /x/:id	opens
+add	GET /x/:id/	opens
+add	GET /y/:id	opens
+add	GET /y/:id/	opens
+add	GET /z/:id	opens
+add	GET /bar/:id	opens
+
+app	tests/insert.rs:287 child_conflict
+add	GET /cmd/vet	opens
+add	GET /cmd/:tool	opens
+add	GET /cmd/:tool/:sub	opens
+add	GET /cmd/:tool/misc	opens
+add	GET /cmd/:tool/:bad	refused
+add	GET /src/AUTHORS	opens
+add	GET /user_x	opens
+add	GET /id/:id	opens
+add	GET /:id	opens
+
+app	tests/insert.rs:307 duplicates
+add	GET /	opens
+add	GET /	refused
+add	GET /doc/	opens
+add	GET /doc/	refused
+add	GET /search/:query	opens
+add	GET /search/:query	refused
+
+app	tests/insert.rs:345 normalized_conflict
+add	GET /x/:foo/bar	opens
+add	GET /x/:bar/bar	refused
+add	GET /:y/bar/baz	opens
+add	GET /:y/baz/baz	opens
+add	GET /:z/bar/bat	opens
+add	GET /:z/bar/baz	refused
+
+app	tests/insert.rs:358 more_conflicts
+add	GET /who/foo/hello	opens
+add	GET /whose/:users/:name	opens
+add	GET /who/are/foo	opens
+add	GET /who/are/foo/bar	opens
+add	GET /whose/:users/:user	refused
+
+app	tests/insert.rs:376 catchall_static_overlap
+add	GET /foo	opens
+add	GET /bar	opens
+add	GET /baz	opens
+add	GET /baz/:split	opens
+add	GET /	opens
+add	GET /:xxx	opens	-	matchit: it refuses this one
+
+app	tests/insert.rs:410 duplicate_conflict
+add	GET /hey	opens
+add	GET /hey/users	opens
+add	GET /hey/user	opens
+add	GET /hey/user	refused

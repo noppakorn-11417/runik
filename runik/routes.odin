@@ -562,7 +562,8 @@ collide :: proc(a, b: Route) -> bool {
 			return false
 		}
 	}
-	return true
+	// The loop does not come to an empty part at the end, as in / and /notes/. Then the other has to end there too.
+	return rights == ""
 }
 
 // Kept says where a database has a value.

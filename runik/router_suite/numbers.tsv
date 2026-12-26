@@ -1,0 +1,149 @@
+# Parameters that are numbers, as SPEC.md has them: a part of the URL is read as strictly as a number of JSON, and has to
+# fit its type. What is no number is refused with a 400, and does not make the router look for another route.
+
+app	one number, and a fixed part next to it
+route	GET /notes/:id	i64
+route	GET /notes/new
+route	GET /notes/7
+route	DELETE /notes/:id	i64
+ask	GET /notes/0	GET /notes/:id	{"id":0}
+ask	GET /notes/1	GET /notes/:id	{"id":1}
+ask	GET /notes/9	GET /notes/:id	{"id":9}
+ask	GET /notes/10	GET /notes/:id	{"id":10}
+ask	GET /notes/7	GET /notes/7	{}
+ask	GET /notes/77	GET /notes/:id	{"id":77}
+ask	GET /notes/new	GET /notes/new	{}
+ask	GET /notes/-1	GET /notes/:id	{"id":-1}
+ask	GET /notes/-0	GET /notes/:id	{"id":0}
+ask	GET /notes/1234567890	GET /notes/:id	{"id":1234567890}
+ask	GET /notes/99999999999999999	GET /notes/:id	{"id":99999999999999999}
+ask	GET /notes/100000000000000000	GET /notes/:id	{"id":100000000000000000}
+ask	GET /notes/999999999999999999	GET /notes/:id	{"id":999999999999999999}
+ask	GET /notes/1000000000000000000	GET /notes/:id	{"id":1000000000000000000}
+ask	GET /notes/9223372036854775806	GET /notes/:id	{"id":9223372036854775806}
+ask	GET /notes/9223372036854775807	GET /notes/:id	{"id":9223372036854775807}
+ask	GET /notes/9223372036854775808	400	-
+ask	GET /notes/9999999999999999999	400	-
+ask	GET /notes/18446744073709551615	400	-
+ask	GET /notes/18446744073709551616	400	-
+ask	GET /notes/18446744073709551617	400	-
+ask	GET /notes/36893488147419103233	400	-
+ask	GET /notes/10000000000000000000000000000000000000001	400	-
+ask	GET /notes/-9223372036854775807	GET /notes/:id	{"id":-9223372036854775807}
+ask	GET /notes/-9223372036854775808	GET /notes/:id	{"id":-9223372036854775808}
+ask	GET /notes/-9223372036854775809	400	-
+ask	GET /notes/-18446744073709551615	400	-
+ask	GET /notes/00	400	-
+ask	GET /notes/01	400	-
+ask	GET /notes/007	400	-
+ask	GET /notes/0000000000000000000000001	400	-
+ask	GET /notes/-01	400	-
+ask	GET /notes/+1	400	-
+ask	GET /notes/--1	400	-
+ask	GET /notes/-	400	-
+ask	GET /notes/1-	400	-
+ask	GET /notes/1.0	400	-
+ask	GET /notes/1.	400	-
+ask	GET /notes/.1	400	-
+ask	GET /notes/1e3	400	-
+ask	GET /notes/1E3	400	-
+ask	GET /notes/0x10	400	-
+ask	GET /notes/0b1	400	-
+ask	GET /notes/1_000	400	-
+ask	GET /notes/1,000	400	-
+ask	GET /notes/NaN	400	-
+ask	GET /notes/true	400	-
+ask	GET /notes/null	400	-
+ask	GET /notes/12a	400	-
+ask	GET /notes/a12	400	-
+ask	GET /notes/1:	400	-
+ask	GET /notes/1;v=2	400	-
+ask	GET /notes/%31	GET /notes/:id	{"id":1}
+ask	GET /notes/%37	GET /notes/:id	{"id":7}
+ask	GET /notes/1%32	GET /notes/:id	{"id":12}
+ask	GET /notes/%2D5	GET /notes/:id	{"id":-5}
+ask	GET /notes/%201	400	-
+ask	GET /notes/1%20	400	-
+ask	GET /notes/1%0A	400	-
+ask	GET /notes/1%00	400	-
+ask	GET /notes/1%2F2	400	-
+ask	GET /notes/%D9%A1	400	-
+ask	GET /notes/%EF%BC%91	400	-
+ask	GET /notes/%	400	-
+ask	GET /notes/1%	400	-
+ask	GET /notes/1%3	400	-
+ask	GET /notes/1%3x	400	-
+ask	GET /notes/	404	-
+ask	GET /notes	404	-
+ask	GET /notes/1/	404	-
+ask	GET /notes/1?	GET /notes/:id	{"id":1}
+ask	GET /notes/1?&	GET /notes/:id	{"id":1}
+ask	GET /notes/1?x=2	400	-
+ask	GET /notes/1?/2	400	-
+ask	GET /notes/1?id=1	400	-
+ask	DELETE /notes/7	DELETE /notes/:id	{"id":7}
+ask	DELETE /notes/new	400	-
+ask	PUT /notes/7	405	GET, HEAD, OPTIONS
+ask	PUT /notes/8	405	GET, HEAD, DELETE, OPTIONS
+ask	PUT /notes/x	405	GET, HEAD, DELETE, OPTIONS
+
+app	two numbers, and a number next to a text
+route	GET /orders/:id/lines/:line	i64 i64
+route	GET /orders/:id/tags/:tag	i64 text
+route	GET /people/:name/:year	text i64
+route	GET /people/:name/all
+route	GET /orders/:id/:what/:which
+ask	GET /orders/12/lines/34	GET /orders/:id/lines/:line	{"id":12,"line":34}
+ask	GET /orders/-12/lines/-34	GET /orders/:id/lines/:line	{"id":-12,"line":-34}
+ask	GET /orders/9223372036854775807/lines/-9223372036854775808	GET /orders/:id/lines/:line	{"id":9223372036854775807,"line":-9223372036854775808}
+ask	GET /orders/9223372036854775807/lines/9223372036854775808	400	-
+ask	GET /orders/9223372036854775808/lines/1	400	-
+ask	GET /orders/12/lines/x	400	-
+ask	GET /orders/x/lines/34	400	-
+ask	GET /orders/%31/lines/%32	GET /orders/:id/lines/:line	{"id":1,"line":2}
+ask	GET /orders/1/lines/%32	GET /orders/:id/lines/:line	{"id":1,"line":2}
+ask	GET /orders/%31/lines/2	GET /orders/:id/lines/:line	{"id":1,"line":2}
+ask	GET /orders/12/lines/	404	-
+ask	GET /orders//lines/34	404	-
+ask	GET /orders/12/tags/34	GET /orders/:id/tags/:tag	{"id":12,"tag":"34"}
+ask	GET /orders/12/tags/007	GET /orders/:id/tags/:tag	{"id":12,"tag":"007"}
+ask	GET /orders/12/tags/a%2Fb	GET /orders/:id/tags/:tag	{"id":12,"tag":"a/b"}
+ask	GET /orders/x/tags/a	400	-
+ask	GET /orders/x/line/34	GET /orders/:id/:what/:which	{"id":"x","what":"line","which":"34"}
+ask	GET /orders/12/line/34	GET /orders/:id/:what/:which	{"id":"12","what":"line","which":"34"}
+ask	GET /orders/01/liness/34	GET /orders/:id/:what/:which	{"id":"01","what":"liness","which":"34"}
+ask	GET /people/2026/2027	GET /people/:name/:year	{"name":"2026","year":2027}
+ask	GET /people/ann/all	GET /people/:name/all	{"name":"ann"}
+ask	GET /people/ann/al	400	-
+ask	GET /people/ann/01	400	-
+
+app	a number in one route, and a text at the same place in another
+route	GET /:id	i64
+route	GET /:name/info
+route	GET /:id/:part/raw	i64 text
+route	POST /:key
+ask	GET /5	GET /:id	{"id":5}
+ask	GET /five	400	-
+ask	GET /5/info	GET /:name/info	{"name":"5"}
+ask	GET /05/info	GET /:name/info	{"name":"05"}
+ask	GET /five/info	GET /:name/info	{"name":"five"}
+ask	GET /5/info/raw	GET /:id/:part/raw	{"id":5,"part":"info"}
+ask	GET /five/info/raw	400	-
+ask	POST /05	POST /:key	{"key":"05"}
+ask	POST /5	POST /:key	{"key":"5"}
+
+app	other types
+route	GET /small/:n	i32
+route	GET /flags/:on	bool
+ask	GET /small/2147483647	GET /small/:n	{"n":2147483647}
+ask	GET /small/2147483648	400	-
+ask	GET /small/-2147483648	GET /small/:n	{"n":-2147483648}
+ask	GET /small/-2147483649	400	-
+ask	GET /small/4294967297	400	-
+ask	GET /small/9223372036854775808	400	-
+ask	GET /small/01	400	-
+ask	GET /flags/true	GET /flags/:on	{"on":true}
+ask	GET /flags/false	GET /flags/:on	{"on":false}
+ask	GET /flags/True	400	-
+ask	GET /flags/1	400	-
+ask	GET /flags/%74rue	GET /flags/:on	{"on":true}

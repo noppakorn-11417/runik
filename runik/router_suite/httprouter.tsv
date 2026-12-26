@@ -1,0 +1,318 @@
+# From the tests of httprouter (Go). LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	tree_test.go:108 TestTreeAddAndGet
+route	GET /hi
+route	GET /contact
+route	GET /co
+route	GET /c
+route	GET /a
+route	GET /ab
+route	GET /doc/
+route	GET /doc/go_faq.html
+route	GET /doc/go1.html
+ask	GET /a	GET /a	{}
+ask	GET /	404	-
+ask	GET /hi	GET /hi	{}
+ask	GET /contact	GET /contact	{}
+ask	GET /co	GET /co	{}
+ask	GET /con	404	-
+ask	GET /cona	404	-
+ask	GET /no	404	-
+ask	GET /ab	GET /ab	{}
+
+app	tree_test.go:147 TestTreeWildcard
+route	GET /
+route	GET /cmd/:tool/:sub
+route	GET /cmd/:tool/
+route	GET /search/
+route	GET /search/:query
+route	GET /doc/
+route	GET /doc/go_faq.html
+route	GET /doc/go1.html
+route	GET /info/:user/public
+route	GET /info/:user/project/:project
+ask	GET /	GET /	{}
+ask	GET /cmd/test/	GET /cmd/:tool/	{"tool":"test"}
+ask	GET /cmd/test	404	-
+ask	GET /cmd/test/3	GET /cmd/:tool/:sub	{"tool":"test","sub":"3"}
+ask	GET /search/	GET /search/	{}
+ask	GET /info/gordon/public	GET /info/:user/public	{"user":"gordon"}
+ask	GET /info/gordon/project/go	GET /info/:user/project/:project	{"user":"gordon","project":"go"}
+
+app	tree_test.go:264 TestTreeDupliatePath
+route	GET /
+route	GET /doc/
+route	GET /search/:query
+ask	GET /	GET /	{}
+ask	GET /doc/	GET /doc/	{}
+
+app	tree_test.go:370 TestTreeTrailingSlashRedirect
+route	GET /hi
+route	GET /b/
+route	GET /search/:query
+route	GET /cmd/:tool/
+route	GET /x
+route	GET /x/y
+route	GET /y/
+route	GET /y/z
+route	GET /0/:id
+route	GET /0/:id/1
+route	GET /1/:id/
+route	GET /1/:id/2
+route	GET /aa
+route	GET /a/
+route	GET /admin
+route	GET /admin/:category
+route	GET /admin/:category/:page
+route	GET /doc
+route	GET /doc/go_faq.html
+route	GET /doc/go1.html
+route	GET /no/a
+route	GET /no/b
+route	GET /api/hello/:name
+ask	GET /hi/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /b	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /search/gopher/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /cmd/vet	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /src	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /x/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /y	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /0/go/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /1/go	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /a	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /admin/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /admin/config/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /admin/config/permissions/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /doc/	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /vendor/x	404	-	httprouter: it redirects, to the path with or without the slash at the end
+ask	GET /	404	-
+ask	GET /no	404	-
+ask	GET /no/	404	-
+ask	GET /_	404	-
+ask	GET /_/	404	-
+ask	GET /api/world/abc	404	-
+
+app	tree_test.go:477 TestTreeFindCaseInsensitivePath
+route	GET /hi
+route	GET /b/
+route	GET /ABC/
+route	GET /search/:query
+route	GET /cmd/:tool/
+route	GET /x
+route	GET /x/y
+route	GET /y/
+route	GET /y/z
+route	GET /0/:id
+route	GET /0/:id/1
+route	GET /1/:id/
+route	GET /1/:id/2
+route	GET /aa
+route	GET /a/
+route	GET /doc
+route	GET /doc/go_faq.html
+route	GET /doc/go1.html
+route	GET /doc/go/away
+route	GET /no/a
+route	GET /no/b
+route	GET /loooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong
+ask	GET /hi	GET /hi	{}
+ask	GET /b/	GET /b/	{}
+ask	GET /ABC/	GET /ABC/	{}
+ask	GET /search/:query	GET /search/:query	{"query":":query"}
+ask	GET /cmd/:tool/	GET /cmd/:tool/	{"tool":":tool"}
+ask	GET /x	GET /x	{}
+ask	GET /x/y	GET /x/y	{}
+ask	GET /y/	GET /y/	{}
+ask	GET /y/z	GET /y/z	{}
+ask	GET /0/:id	GET /0/:id	{"id":":id"}
+ask	GET /0/:id/1	GET /0/:id/1	{"id":":id"}
+ask	GET /1/:id/	GET /1/:id/	{"id":":id"}
+ask	GET /1/:id/2	GET /1/:id/2	{"id":":id"}
+ask	GET /aa	GET /aa	{}
+ask	GET /a/	GET /a/	{}
+ask	GET /doc	GET /doc	{}
+ask	GET /doc/go_faq.html	GET /doc/go_faq.html	{}
+ask	GET /doc/go1.html	GET /doc/go1.html	{}
+ask	GET /doc/go/away	GET /doc/go/away	{}
+ask	GET /no/a	GET /no/a	{}
+ask	GET /no/b	GET /no/b	{}
+ask	GET /loooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong	GET /loooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong	{}
+ask	GET /HI	404	-	httprouter: it redirects to /hi
+ask	GET /HI/	404	-	httprouter: it redirects to /hi
+ask	GET /B	404	-	httprouter: it redirects to /b/
+ask	GET /B/	404	-	httprouter: it redirects to /b/
+ask	GET /abc	404	-	httprouter: it redirects to /ABC/
+ask	GET /abc/	404	-	httprouter: it redirects to /ABC/
+ask	GET /aBc	404	-	httprouter: it redirects to /ABC/
+ask	GET /aBc/	404	-	httprouter: it redirects to /ABC/
+ask	GET /abC	404	-	httprouter: it redirects to /ABC/
+ask	GET /abC/	404	-	httprouter: it redirects to /ABC/
+ask	GET /SEARCH/QUERY	404	-	httprouter: it redirects to /search/QUERY
+ask	GET /SEARCH/QUERY/	404	-	httprouter: it redirects to /search/QUERY
+ask	GET /CMD/TOOL/	404	-	httprouter: it redirects to /cmd/TOOL/
+ask	GET /CMD/TOOL	404	-	httprouter: it redirects to /cmd/TOOL/
+ask	GET /SRC/FILE/PATH	404	-	httprouter: it redirects to /src/FILE/PATH
+ask	GET /x/Y	404	-	httprouter: it redirects to /x/y
+ask	GET /x/Y/	404	-	httprouter: it redirects to /x/y
+ask	GET /X/y	404	-	httprouter: it redirects to /x/y
+ask	GET /X/y/	404	-	httprouter: it redirects to /x/y
+ask	GET /X/Y	404	-	httprouter: it redirects to /x/y
+ask	GET /X/Y/	404	-	httprouter: it redirects to /x/y
+ask	GET /Y/	404	-	httprouter: it redirects to /y/
+ask	GET /Y	404	-	httprouter: it redirects to /y/
+ask	GET /Y/z	404	-	httprouter: it redirects to /y/z
+ask	GET /Y/z/	404	-	httprouter: it redirects to /y/z
+ask	GET /Y/Z	404	-	httprouter: it redirects to /y/z
+ask	GET /Y/Z/	404	-	httprouter: it redirects to /y/z
+ask	GET /y/Z	404	-	httprouter: it redirects to /y/z
+ask	GET /y/Z/	404	-	httprouter: it redirects to /y/z
+ask	GET /Aa	404	-	httprouter: it redirects to /aa
+ask	GET /Aa/	404	-	httprouter: it redirects to /aa
+ask	GET /AA	404	-	httprouter: it redirects to /aa
+ask	GET /AA/	404	-	httprouter: it redirects to /aa
+ask	GET /aA	404	-	httprouter: it redirects to /aa
+ask	GET /aA/	404	-	httprouter: it redirects to /aa
+ask	GET /A/	404	-	httprouter: it redirects to /a/
+ask	GET /A	404	-	httprouter: it redirects to /a/
+ask	GET /DOC	404	-	httprouter: it redirects to /doc
+ask	GET /DOC/	404	-	httprouter: it redirects to /doc
+ask	GET /NO	404	-
+ask	GET /DOC/GO	404	-
+ask	GET /lOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOng/	404	-	httprouter: it redirects to /loooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooong
+
+app	router_test.go:48 TestRouter
+route	GET /user/:name
+ask	GET /user/gopher	GET /user/:name	{"name":"gopher"}
+
+app	router_test.go:78 TestRouterAPI
+route	GET /GET
+route	OPTIONS /GET
+route	POST /POST
+route	PUT /PUT
+route	PATCH /PATCH
+route	DELETE /DELETE
+route	GET /Handler
+route	GET /HandlerFunc
+ask	GET /GET	GET /GET	{}
+ask	OPTIONS /GET	OPTIONS /GET	{}
+ask	POST /POST	POST /POST	{}
+ask	PUT /PUT	PUT /PUT	{}
+ask	PATCH /PATCH	PATCH /PATCH	{}
+ask	DELETE /DELETE	DELETE /DELETE	{}
+ask	GET /Handler	GET /Handler	{}
+ask	GET /HandlerFunc	GET /HandlerFunc	{}
+
+app	router_test.go:263 TestRouterOPTIONS
+route	POST /path
+ask	OPTIONS /path	200	POST, OPTIONS
+ask	OPTIONS /doesnotexist	404	-
+
+app	router_test.go:289 TestRouterOPTIONS
+route	POST /path
+route	GET /path
+ask	OPTIONS /path	200	POST, GET, HEAD, OPTIONS	httprouter: Allow: GET, OPTIONS, POST
+
+app	router_test.go:318 TestRouterOPTIONS
+route	POST /path
+route	GET /path
+route	OPTIONS /path
+ask	OPTIONS /path	OPTIONS /path	{}
+
+app	router_test.go:354 TestRouterNotAllowed
+route	POST /path
+ask	GET /path	405	POST, OPTIONS
+
+app	router_test.go:372 TestRouterNotAllowed
+route	POST /path
+route	DELETE /path
+route	OPTIONS /path
+ask	GET /path	405	POST, DELETE, OPTIONS
+
+app	router_test.go:417 TestRouterNotFound
+route	GET /path
+route	GET /dir/
+route	GET /
+ask	GET /path/	404	-	httprouter: it redirects to /path
+ask	GET /dir	404	-	httprouter: it redirects to /dir/
+ask	GET /PATH	404	-	httprouter: it redirects to /path
+ask	GET /DIR/	404	-	httprouter: it redirects to /dir/
+ask	GET /PATH/	404	-	httprouter: it redirects to /path
+ask	GET /DIR	404	-	httprouter: it redirects to /dir/
+ask	GET /../path	404	-	httprouter: it redirects to /path
+ask	GET /nope	404	-
+
+app	path_test.go:17 cleanTests
+route	GET /
+route	GET /a/
+route	GET /a/b/c
+route	GET /a/b/c/
+route	GET /abc
+route	GET /abc/
+route	GET /abc/def
+route	GET /abc/def/
+route	GET /abc/def/ghi
+route	GET /abc/def/jkl
+route	GET /abc/jkl
+route	GET /def
+route	GET /mno
+ask	GET /	GET /	{}
+ask	GET /abc	GET /abc	{}
+ask	GET /a/b/c	GET /a/b/c	{}
+ask	GET /abc/	GET /abc/	{}
+ask	GET /a/b/c/	GET /a/b/c/	{}
+ask	GET //	404	-	httprouter: it redirects to /
+ask	GET /abc//	404	-	httprouter: it redirects to /abc/
+ask	GET /abc/def//	404	-	httprouter: it redirects to /abc/def/
+ask	GET /a/b/c//	404	-	httprouter: it redirects to /a/b/c/
+ask	GET /abc//def//ghi	404	-	httprouter: it redirects to /abc/def/ghi
+ask	GET //abc	404	-	httprouter: it redirects to /abc
+ask	GET ///abc	404	-	httprouter: it redirects to /abc
+ask	GET //abc//	404	-	httprouter: it redirects to /abc/
+ask	GET /abc/./def	404	-	httprouter: it redirects to /abc/def
+ask	GET /./abc/def	404	-	httprouter: it redirects to /abc/def
+ask	GET /abc/.	404	-	httprouter: it redirects to /abc/
+ask	GET /abc/def/ghi/../jkl	404	-	httprouter: it redirects to /abc/def/jkl
+ask	GET /abc/def/../ghi/../jkl	404	-	httprouter: it redirects to /abc/jkl
+ask	GET /abc/def/..	404	-	httprouter: it redirects to /abc
+ask	GET /abc/def/../..	404	-	httprouter: it redirects to /
+ask	GET /abc/def/../../..	404	-	httprouter: it redirects to /
+ask	GET /abc/def/../../../ghi/jkl/../../../mno	404	-	httprouter: it redirects to /mno
+
+app	tree_test.go:225 TestTreeWildcardConflict
+add	GET /cmd/:tool/:sub	opens
+add	GET /cmd/vet	opens	-	httprouter: it refuses this one
+add	GET /src/	opens	-	httprouter: it refuses this one
+add	GET /src1/	opens
+add	GET /search/:query	opens
+add	GET /search/invalid	opens	-	httprouter: it refuses this one
+add	GET /user_x	opens	-	httprouter: it refuses this one
+add	GET /id/:id	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:246 TestTreeChildConflict
+add	GET /cmd/vet	opens
+add	GET /cmd/:tool/:sub	opens	-	httprouter: it refuses this one
+add	GET /src/AUTHORS	opens
+add	GET /user_x	opens
+add	GET /id/:id	opens
+add	GET /:id	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:303 TestEmptyWildcardName
+add	GET /user:	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:303 TestEmptyWildcardName
+add	GET /user:/	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:303 TestEmptyWildcardName
+add	GET /cmd/:/	refused
+
+app	tree_test.go:303 TestEmptyWildcardName
+add	GET /src/*	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:348 TestTreeDoubleWildcard
+add	GET /:foo:bar	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:348 TestTreeDoubleWildcard
+add	GET /:foo:bar/	opens	-	httprouter: it refuses this one
+
+app	tree_test.go:348 TestTreeDoubleWildcard
+add	GET /:foo*bar	opens	-	httprouter: it refuses this one

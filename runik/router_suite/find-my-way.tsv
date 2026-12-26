@@ -1,0 +1,799 @@
+# From the tests of find-my-way (JavaScript). LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	test/case-insensitive.test.js:20 case insensitive static routes of level 1
+route	GET /woo
+ask	GET /WOO	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:37 case insensitive static routes of level 2
+route	GET /foo/woo
+ask	GET /FoO/WOO	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:54 case insensitive static routes of level 3
+route	GET /foo/bar/woo
+ask	GET /Foo/bAR/WoO	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:71 parametric case insensitive
+route	GET /foo/:param
+ask	GET /Foo/bAR	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:105 parametric case insensitive with capital letter
+route	GET /foo/:Param
+ask	GET /Foo/bAR	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:122 case insensitive with capital letter in static path with param
+route	GET /Foo/bar/:param
+ask	GET /foo/bar/baZ	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:147 case insensitive with multiple paths containing capital letter in static path with param
+route	GET /Foo/bar/:param
+route	GET /Foo/baz/:param
+ask	GET /foo/bar/baZ	404	-
+ask	GET /foo/baz/baR	404	-
+
+app	test/case-insensitive.test.js:184 case insensitive with multiple mixed-case params
+route	GET /foo/:param1/:param2
+ask	GET /FOO/My/bAR	404	-	find-my-way: with caseSensitive: false it takes this for the same path in small letters
+
+app	test/case-insensitive.test.js:227 parametric case insensitive with multiple routes
+route	POST /foo/:param/Static/:userId/Save
+route	POST /foo/:param/Static/:userId/Update
+route	POST /foo/:param/Static/:userId/CANCEL
+ask	POST /foo/bAR/static/one/SAVE	404	-
+ask	POST /fOO/Bar/Static/two/update	404	-
+ask	POST /Foo/bAR/STATIC/THREE/cAnCeL	404	-
+
+app	test/compile.test.js:145 compiled lookup is rebuilt when routes change
+route	GET /a
+ask	GET /b	404	-
+
+app	test/compile.test.js:152 compiled lookup is rebuilt when routes change
+route	GET /a
+route	GET /b
+route	POST /b
+ask	PUT /b	405	GET, HEAD, POST, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+
+app	test/compile.test.js:155 compiled lookup is rebuilt when routes change
+route	GET /b
+route	POST /b
+ask	GET /a	404	-
+
+app	test/compile.test.js:159 compiled lookup is rebuilt when routes change
+ask	GET /b	404	-
+ask	POST /b	404	-
+
+app	test/compile.test.js:194 lookup uses the compiled matcher
+route	GET /users/:id
+ask	GET /users/42?q=x=1	GET /users/:id	{"id":"42"}
+ask	GET /nope	404	-
+
+app	test/constraint.custom.test.js:243 Custom constraint strategies can set mustMatchWhenDerived flag to false which allows matches to unconstrained routes when a constraint is derived
+route	GET /
+ask	GET /	GET /	{}
+
+app	test/constraint.custom.test.js:270 unconstrained leaves use their own handlers and pick up new must-match strategies
+route	GET /a
+route	GET /b
+ask	GET /a	GET /a	{}
+ask	GET /b	GET /b	{}
+
+app	test/custom-querystring-parser.test.js:18 Custom querystring parser
+route	GET /
+ask	GET /?q=foo=bar%26baz=faz	GET /	{}
+ask	GET /?q=foo	GET /	{}
+
+app	test/find.test.js:20 params are fresh for each match and preserve the order and boundaries of names
+route	GET /a/:x/:y
+route	GET /b/:x/:y
+route	GET /c/:y/:x
+route	GET /static
+ask	GET /static	GET /static	{}
+
+app	test/find.test.js:30 find calls can pass no constraints
+route	GET /a
+route	GET /a/b
+ask	GET /a	GET /a	{}
+ask	GET /a/b	GET /a/b	{}
+
+app	test/issue-101.test.js:18 Falling back for node's parametric brother
+route	GET /:namespace/:type/:id
+route	GET /:namespace/jobs/:name/run
+ask	GET /test_namespace/test_type/test_id	GET /:namespace/:type/:id	{"namespace":"test_namespace","type":"test_type","id":"test_id"}
+ask	GET /test_namespace/jobss/test_id	GET /:namespace/:type/:id	{"namespace":"test_namespace","type":"jobss","id":"test_id"}
+ask	GET /test_namespace/jobs/test_id	GET /:namespace/:type/:id	{"namespace":"test_namespace","type":"jobs","id":"test_id"}
+
+app	test/issue-104.test.js:30 Nested static parametric route, url with parameter common prefix > 1
+route	GET /a/bbbb
+route	GET /a/bbaa
+route	GET /a/babb
+route	DELETE /a/:id
+ask	DELETE /a/bbar	DELETE /a/:id	{"id":"bbar"}
+
+app	test/issue-104.test.js:57 Parametric route, url with parameter common prefix > 1
+route	GET /aaa
+route	GET /aabb
+route	GET /abc
+route	GET /:id
+ask	GET /aab	GET /:id	{"id":"aab"}
+
+app	test/issue-104.test.js:84 Parametric route, url with multi parameter common prefix > 1
+route	GET /:id/aaa/:id2
+route	GET /:id/aabb/:id2
+route	GET /:id/abc/:id2
+route	GET /:a/:b
+ask	GET /hello/aab	GET /:a/:b	{"a":"hello","b":"aab"}
+
+app	test/issue-104.test.js:135 Mixed routes, url with parameter common prefix > 1
+route	GET /test
+route	GET /testify
+route	GET /test/hello
+route	GET /test/hello/test
+route	GET /te/:a
+route	GET /test/hello/:b
+route	GET /:c
+route	GET /text/hello
+route	GET /text/:d
+route	GET /text/:e/test
+ask	GET /test	GET /test	{}
+ask	GET /testify	GET /testify	{}
+ask	GET /test/hello	GET /test/hello	{}
+ask	GET /test/hello/test	GET /test/hello/test	{}
+ask	GET /te/hello	GET /te/:a	{"a":"hello"}
+ask	GET /te/	404	-	find-my-way: a value may be empty
+ask	GET /testy	GET /:c	{"c":"testy"}
+ask	GET /besty	GET /:c	{"c":"besty"}
+ask	GET /text/hellos/test	GET /text/:e/test	{"e":"hellos"}
+ask	GET /te/hello/	404	-
+ask	GET /te/hellos/testy	404	-
+
+app	test/issue-104.test.js:168 Parent parametric brother should not rewrite child node parametric brother
+route	GET /text/hello
+route	GET /text/:e/test
+route	GET /:c
+ask	GET /text/hellos/test	GET /text/:e/test	{"e":"hellos"}
+
+app	test/issue-104.test.js:202 Mixed parametric routes, with last defined route being static
+route	GET /test
+route	GET /test/:a
+route	GET /test/hello/:b
+route	GET /test/hello/:c/test
+route	GET /test/hello/:c/:k
+route	GET /test/world
+ask	GET /test/hello	GET /test/:a	{"a":"hello"}
+ask	GET /test/hello/world/test	GET /test/hello/:c/test	{"c":"world"}
+ask	GET /test/hello/world/te	GET /test/hello/:c/:k	{"c":"world","k":"te"}
+ask	GET /test/hello/world/testy	GET /test/hello/:c/:k	{"c":"world","k":"testy"}
+
+app	test/issue-110.test.js:30 Nested static parametric route, url with parameter common prefix > 1
+route	GET /api/foo/b2
+route	GET /api/foo/bar/qux
+route	GET /api/foo/:id/bar
+route	GET /foo
+ask	GET /api/foo/b-123/bar	GET /api/foo/:id/bar	{"id":"b-123"}
+
+app	test/issue-145.test.js:16 issue-145
+route	GET /a/b
+route	GET /a/:pam/c
+ask	GET /a/b	GET /a/b	{}
+ask	GET /a/b/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET /a/b/c	GET /a/:pam/c	{"pam":"b"}
+ask	GET /a/b/c/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET /a/foo/c	GET /a/:pam/c	{"pam":"foo"}
+ask	GET /a/foo/c/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+
+app	test/issue-149.test.js:18 Falling back for node's parametric brother
+route	GET /foo/:id
+route	GET /foo/:color/:id
+route	GET /foo/red
+ask	GET /foo/red/123	GET /foo/:color/:id	{"color":"red","id":"123"}
+ask	GET /foo/blue/123	GET /foo/:color/:id	{"color":"blue","id":"123"}
+ask	GET /foo/red	GET /foo/red	{}
+
+app	test/issue-161.test.js:19 Falling back for node's parametric brother without ignoreTrailingSlash
+route	GET /static/param1
+route	GET /static/param2
+route	GET /static/:paramA/next
+ask	GET /static/param1	GET /static/param1	{}
+ask	GET /static/param2	GET /static/param2	{}
+ask	GET /static/paramOther/next	GET /static/:paramA/next	{"paramA":"paramOther"}
+ask	GET /static/param1/next	GET /static/:paramA/next	{"paramA":"param1"}
+
+app	test/issue-161.test.js:61 Falling back for node's parametric brother without ignoreTrailingSlash
+route	GET /static/param1
+route	GET /static/param2
+route	GET /static/:paramA/next
+route	GET /static/param1/next/param3
+route	GET /static/param1/next/param4
+route	GET /static/:paramA/next/:paramB/other
+ask	GET /static/param1/next/param3	GET /static/param1/next/param3	{}
+ask	GET /static/param1/next/param4	GET /static/param1/next/param4	{}
+ask	GET /static/paramOther/next/paramOther2/other	GET /static/:paramA/next/:paramB/other	{"paramA":"paramOther","paramB":"paramOther2"}
+ask	GET /static/param1/next/param3/other	GET /static/:paramA/next/:paramB/other	{"paramA":"param1","paramB":"param3"}
+
+app	test/issue-17.test.js:18 Parametric route, request.url contains dash
+route	GET /a/:param/b
+ask	GET /a/foo-bar/b	GET /a/:param/b	{"param":"foo-bar"}
+
+app	test/issue-17.test.js:52 Regex param exceeds max parameter length
+ask	GET /a/fool	404	-
+ask	GET /a/$mebar	404	-
+ask	GET /a/foolol	404	-
+ask	GET /a/foobaz	404	-
+ask	GET /a/foolbar	404	-
+ask	GET /a/foo	404	-
+ask	GET /b/foo	404	-
+ask	GET /name:test	404	-
+
+app	test/issue-175.test.js:63 double colon is replaced with single colon, default route, same parent node name
+route	GET /name
+ask	GET /name:wrongCustomVerb	404	-
+
+app	test/issue-190.test.js:21 issue-190
+route	GET /api/users/award_winners
+route	GET /api/users/admins
+route	GET /api/users/:id
+route	GET /api/:resourceType/foo
+ask	GET /api/users/admins	GET /api/users/admins	{}
+ask	GET /api/users/award_winners	GET /api/users/award_winners	{}
+ask	GET /api/users/a766c023-34ec-40d2-923c-e8259a28d2c5	GET /api/users/:id	{"id":"a766c023-34ec-40d2-923c-e8259a28d2c5"}
+ask	GET /api/users/b766c023-34ec-40d2-923c-e8259a28d2c5	GET /api/users/:id	{"id":"b766c023-34ec-40d2-923c-e8259a28d2c5"}
+
+app	test/issue-20.test.js:18 Standard case
+route	GET /a/:param
+ask	GET /a/perfectly-fine-route	GET /a/:param	{"param":"perfectly-fine-route"}
+ask	GET /a	404	-
+ask	GET /a-non-existing-route	404	-
+ask	GET /a//	404	-
+ask	GET /a/	404	-	find-my-way: a value may be empty
+
+app	test/issue-206.test.js:19 Decode the URL before the routing
+route	GET /static/:pathParam
+route	GET /[...]/a%20.html
+route	GET /[...]/a%2520.html
+ask	GET /[...]/a%2520.html	GET /[...]/a%2520.html	{}	find-my-way: it decodes the path before it looks for a route
+ask	GET /%5B...%5D/a%252520.html	404	-	find-my-way: it decodes the path before it looks for a route
+ask	GET /static/%25E0%A4%A	400	-	find-my-way: it answers a path with a wrong % as if there were no such route
+
+app	test/issue-221.test.js:34 Should return correct param after switching from parametric route
+route	GET /prefix-111
+route	GET /:id
+ask	GET /prefix-1111-hello	GET /:id	{"id":"prefix-1111-hello"}
+
+app	test/issue-221.test.js:45 Should return correct params after switching from parametric route
+route	GET /test/:param1/test/:param2/prefix-111
+route	GET /test/:param1/test/:param2/:id
+ask	GET /test/value1/test/value2/prefix-1111-hello	GET /test/:param1/test/:param2/:id	{"param1":"value1","param2":"value2","id":"prefix-1111-hello"}
+
+app	test/issue-234.test.js:48 Decode url components
+route	GET /:param1/:param2
+ask	GET /foo%23bar/foo%23bar	GET /:param1/:param2	{"param1":"foo#bar","param2":"foo#bar"}
+ask	GET /%F0%9F%8D%8C/%F0%9F%8D%8C	GET /:param1/:param2	{"param1":"🍌","param2":"🍌"}
+ask	GET /%F0%9F%8D%8C/foo%23bar	GET /:param1/:param2	{"param1":"🍌","param2":"foo#bar"}
+
+app	test/issue-234.test.js:61 Decode url components
+route	GET /user/:id
+ask	GET /user/maintainer+tomas	GET /user/:id	{"id":"maintainer+tomas"}
+ask	GET /user/maintainer%2Btomas	GET /user/:id	{"id":"maintainer+tomas"}
+ask	GET /user/maintainer%20tomas	GET /user/:id	{"id":"maintainer tomas"}
+ask	GET /user/maintainer%252Btomas	GET /user/:id	{"id":"maintainer%2Btomas"}
+
+app	test/issue-234.test.js:74 Decode url components
+route	GET /:param1
+ask	GET /foo%23bar	GET /:param1	{"param1":"foo#bar"}
+ask	GET /foo%24bar	GET /:param1	{"param1":"foo$bar"}
+ask	GET /foo%26bar	GET /:param1	{"param1":"foo&bar"}
+ask	GET /foo%2bbar	GET /:param1	{"param1":"foo+bar"}
+ask	GET /foo%2Bbar	GET /:param1	{"param1":"foo+bar"}
+ask	GET /foo%2cbar	GET /:param1	{"param1":"foo,bar"}
+ask	GET /foo%2Cbar	GET /:param1	{"param1":"foo,bar"}
+ask	GET /foo%2fbar	GET /:param1	{"param1":"foo/bar"}
+ask	GET /foo%2Fbar	GET /:param1	{"param1":"foo/bar"}
+ask	GET /foo%3abar	GET /:param1	{"param1":"foo:bar"}
+ask	GET /foo%3Abar	GET /:param1	{"param1":"foo:bar"}
+ask	GET /foo%3bbar	GET /:param1	{"param1":"foo;bar"}
+ask	GET /foo%3Bbar	GET /:param1	{"param1":"foo;bar"}
+ask	GET /foo%3dbar	GET /:param1	{"param1":"foo=bar"}
+ask	GET /foo%3Dbar	GET /:param1	{"param1":"foo=bar"}
+ask	GET /foo%3fbar	GET /:param1	{"param1":"foo?bar"}
+ask	GET /foo%3Fbar	GET /:param1	{"param1":"foo?bar"}
+ask	GET /foo%40bar	GET /:param1	{"param1":"foo@bar"}
+
+app	test/issue-238.test.js:52 Multi-parametric nodes with different static ending 1
+route	GET /v1/foo/:code
+ask	GET /v1/foo/hello	GET /v1/foo/:code	{"code":"hello"}
+
+app	test/issue-238.test.js:111 Multi-parametric nodes with different static ending 4
+route	GET /v1/foo/:code/bar
+ask	GET /v1/foo/hello/bar	GET /v1/foo/:code/bar	{"code":"hello"}
+
+app	test/issue-240.test.js:16 issue-240: .find matching
+route	GET /a/b
+route	GET /a/:pam/c
+ask	GET /a//b	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a//b/c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a///b/c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a//b//c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a///b///c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a//foo/c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a///foo/c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a//foo//c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a///foo///c	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+
+app	test/issue-240.test.js:39 ignoreDuplicateSlashes does not alter the querystring
+route	GET /a/b
+ask	GET //a//b?q=u=//x	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /a//b?q=resource=https://example.com//api	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+
+app	test/issue-241.test.js:13 Double colon and parametric children
+route	GET /:article_name
+ask	GET /articles_param	GET /:article_name	{"article_name":"articles_param"}
+
+app	test/issue-28.test.js:62 Wildcard inside a node with a static route but different method
+route	GET /test/hello
+ask	GET /test/hello	GET /test/hello	{}
+
+app	test/issue-28.test.js:200 Wildcard and parametric edge cases
+route	OPTIONS /test1/foo
+route	OPTIONS /test2/foo
+route	GET /:test/foo
+ask	GET /example/foo	GET /:test/foo	{"test":"example"}
+
+app	test/issue-28.test.js:360 Nested wildcards with parametric and static - 2
+route	GET /foo3/:param
+route	GET /foo4/param
+ask	GET /foo3/bar1	GET /foo3/:param	{"param":"bar1"}
+ask	GET /foo4/param	GET /foo4/param	{}
+
+app	test/issue-28.test.js:428 Nested wildcards with parametric and static - 4
+route	GET /foo3/:param
+route	GET /foo1/param
+ask	GET /foo1/param	GET /foo1/param	{}
+
+app	test/issue-28.test.js:534 Nested wildcards with parametric and static - 7
+route	GET /foo3/:param
+route	GET /foo4/example/hello/test/long/route
+ask	GET /foo3/hello	GET /foo3/:param	{"param":"hello"}
+
+app	test/issue-285.test.js:13 Parametric regex match with similar routes
+route	GET /:param/static
+ask	GET /param/static	GET /:param/static	{"param":"param"}
+
+app	test/issue-330.test.js:74 does not find the route if maxParamLength is exceeded
+ask	GET /123	404	-
+
+app	test/issue-44.test.js:22 Parametric and static with shared prefix / 1
+route	GET /woo
+route	GET /:param
+ask	GET /winter	GET /:param	{"param":"winter"}
+ask	GET /woo	GET /woo	{}
+ask	GET /winter/coming	404	-
+
+app	test/issue-44.test.js:79 Parametric and static with shared prefix and different suffix
+route	GET /example/shared/nested/test
+route	GET /example/:param/nested/other
+ask	GET /example/shared/nested/other	GET /example/:param/nested/other	{"param":"shared"}
+
+app	test/issue-44.test.js:148 Parametric and static with shared prefix (nested with split)
+route	GET /woo
+route	GET /:param
+route	GET /wo
+ask	GET /winter	GET /:param	{"param":"winter"}
+
+app	test/issue-46.test.js:16 If the prefixLen is higher than the pathLen we should not save the wildcard child
+ask	GET /static	404	-
+
+app	test/issue-46.test.js:34 If the prefixLen is higher than the pathLen we should not save the wildcard child (mixed routes)
+route	GET /simple
+route	GET /simple/:bar
+route	GET /hello
+ask	GET /static	404	-
+ask	GET /stati	404	-
+ask	GET /staticc	404	-
+ask	GET /stati/hello	404	-
+ask	GET /staticc/hello	404	-
+
+app	test/issue-49.test.js:14 Defining static route after parametric - 1
+route	GET /static
+route	GET /:param
+ask	GET /static	GET /static	{}
+ask	GET /para	GET /:param	{"param":"para"}
+ask	GET /s	GET /:param	{"param":"s"}
+
+app	test/issue-49.test.js:26 Defining static route after parametric - 2
+route	GET /:param
+route	GET /static
+ask	GET /static	GET /static	{}
+ask	GET /para	GET /:param	{"param":"para"}
+ask	GET /s	GET /:param	{"param":"s"}
+
+app	test/issue-49.test.js:39 Defining static route after parametric - 3
+route	GET /:param
+route	GET /static
+route	GET /other
+ask	GET /static	GET /static	{}
+ask	GET /para	GET /:param	{"param":"para"}
+ask	GET /s	GET /:param	{"param":"s"}
+ask	GET /o	GET /:param	{"param":"o"}
+
+app	test/issue-49.test.js:53 Defining static route after parametric - 4
+route	GET /static
+route	GET /other
+route	GET /:param
+ask	GET /static	GET /static	{}
+ask	GET /para	GET /:param	{"param":"para"}
+ask	GET /s	GET /:param	{"param":"s"}
+ask	GET /o	GET /:param	{"param":"o"}
+
+app	test/issue-49.test.js:67 Defining static route after parametric - 5
+route	GET /static
+route	GET /:param
+route	GET /other
+ask	GET /static	GET /static	{}
+ask	GET /para	GET /:param	{"param":"para"}
+ask	GET /s	GET /:param	{"param":"s"}
+ask	GET /o	GET /:param	{"param":"o"}
+
+app	test/issue-59.test.js:14 single-character prefix
+route	GET /b/
+route	GET /b/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:24 multi-character prefix
+route	GET /bu/
+route	GET /bu/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:34 static / 1
+route	GET /bb/
+route	GET /bb/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:44 static / 2
+route	GET /bb/ff/
+route	GET /bb/ff/bulk
+ask	GET /bulk	404	-
+ask	GET /ff/bulk	404	-
+
+app	test/issue-59.test.js:57 static / 3
+route	GET /bb/ff/
+route	GET /bb/ff/bulk
+route	GET /bb/ff/gg/bulk
+route	GET /bb/ff/bulk/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:67 with parameter / 1
+route	GET /:foo/
+route	GET /:foo/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:77 with parameter / 2
+route	GET /bb/
+route	GET /bb/:foo
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:87 with parameter / 3
+route	GET /bb/ff/
+route	GET /bb/ff/:foo
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:97 with parameter / 4
+route	GET /bb/:foo/
+route	GET /bb/:foo/bulk
+ask	GET /bulk	404	-
+
+app	test/issue-59.test.js:107 with parameter / 5
+route	GET /bb/:foo/aa/
+route	GET /bb/:foo/aa/bulk
+ask	GET /bulk	404	-
+ask	GET /bb/foo/bulk	404	-
+
+app	test/issue-59.test.js:118 with parameter / 6
+route	GET /static/:parametric1/static/:parametric2
+route	GET /static/:parametric1/static/:parametric2/bulk
+ask	GET /bulk	404	-
+ask	GET /static/foo/bulk	404	-
+ask	GET /static/foo/static/bulk	GET /static/:parametric1/static/:parametric2	{"parametric1":"foo","parametric2":"bulk"}
+
+app	test/issue-59.test.js:130 wildcard / 1
+route	GET /bb/
+ask	GET /bulk	404	-
+
+app	test/issue-67.test.js:15 static routes
+route	GET /b/
+route	GET /b/bulk
+route	GET /b/ulk
+ask	GET /bulk	404	-
+
+app	test/issue-67.test.js:29 parametric routes
+route	GET /foo/:fooParam
+route	GET /foo/bar/:barParam
+route	GET /foo/search
+route	GET /foo/submit
+ask	GET /foo/awesome-parameter	GET /foo/:fooParam	{"fooParam":"awesome-parameter"}
+ask	GET /foo/b-first-character	GET /foo/:fooParam	{"fooParam":"b-first-character"}
+ask	GET /foo/s-first-character	GET /foo/:fooParam	{"fooParam":"s-first-character"}
+ask	GET /foo/se-prefix	GET /foo/:fooParam	{"fooParam":"se-prefix"}
+ask	GET /foo/sx-prefix	GET /foo/:fooParam	{"fooParam":"sx-prefix"}
+
+app	test/issue-67.test.js:49 parametric with common prefix
+route	GET /test
+route	GET /:test
+route	GET /text/hello
+ask	GET /text	GET /:test	{"test":"text"}
+
+app	test/issue-6700.test.js:18 regex param route should not match an empty trailing segment
+ask	GET /users/	404	-
+
+app	test/lookup.test.js:16 lookup calls route handler with no context
+route	GET /example
+ask	GET /example	GET /example	{}
+
+app	test/lookup.test.js:43 lookup calls default route handler with no context
+ask	GET /example	404	-
+
+app	test/many-params.test.js:16 route with more than four parameters
+route	GET /:a/:b/:c/:d/:e/:f
+ask	GET /1/2/3/4/5/6	GET /:a/:b/:c/:d/:e/:f	{"a":"1","b":"2","c":"3","d":"4","e":"5","f":"6"}
+
+app	test/matching-order.test.js:14 Matching order
+route	GET /foo/:param/static
+ask	GET /foo/value/static	GET /foo/:param/static	{"param":"value"}
+
+app	test/max-param-length.test.js:18 maxParamLength should set the maximum length for a parametric route
+route	GET /test/:param
+ask	GET /test/123456789abcd	GET /test/:param	{"param":"123456789abcd"}	find-my-way: with maxParamLength: 10 it takes no longer value
+
+app	test/max-param-length.test.js:27 maxParamLength should set the maximum length for a parametric (regex) route
+ask	GET /test/123456789abcd	404	-
+
+app	test/methods.test.js:54 register a route
+route	GET /test
+ask	GET /test	GET /test	{}
+
+app	test/methods.test.js:65 register a route with multiple methods
+route	GET /test
+route	POST /test
+ask	GET /test	GET /test	{}
+ask	POST /test	POST /test	{}
+
+app	test/methods.test.js:205 deregister a route without children
+route	GET /a
+ask	GET /a	GET /a	{}
+
+app	test/methods.test.js:218 deregister a route with children
+route	GET /a/b
+ask	GET /a/b	GET /a/b	{}
+
+app	test/methods.test.js:229 deregister a route by method
+route	POST /a
+ask	POST /a	POST /a	{}
+
+app	test/methods.test.js:285 default route
+ask	GET /test	404	-
+
+app	test/methods.test.js:296 parametric route
+route	GET /test/:id
+ask	GET /test/hello	GET /test/:id	{"id":"hello"}
+
+app	test/methods.test.js:311 multiple parametric route
+route	GET /test/:id
+route	GET /other-test/:id
+ask	GET /test/hello	GET /test/:id	{"id":"hello"}
+ask	GET /other-test/world	GET /other-test/:id	{"id":"world"}
+
+app	test/methods.test.js:327 multiple parametric route with the same prefix
+route	GET /test/:id
+route	GET /test/:id/world
+ask	GET /test/hello	GET /test/:id	{"id":"hello"}
+ask	GET /test/world/world	GET /test/:id/world	{"id":"world"}
+
+app	test/methods.test.js:340 nested parametric route
+route	GET /test/:hello/test/:world
+ask	GET /test/hello/test/world	GET /test/:hello/test/:world	{"hello":"hello","world":"world"}
+
+app	test/methods.test.js:356 nested parametric route with same prefix
+route	GET /test
+route	GET /test/:hello/test/:world
+ask	GET /test	GET /test	{}
+ask	GET /test/hello/test/world	GET /test/:hello/test/:world	{"hello":"hello","world":"world"}
+
+app	test/methods.test.js:368 long route
+route	GET /abc/def/ghi/lmn/opq/rst/uvz
+ask	GET /abc/def/ghi/lmn/opq/rst/uvz	GET /abc/def/ghi/lmn/opq/rst/uvz	{}
+
+app	test/methods.test.js:381 long parametric route
+route	GET /abc/:def/ghi/:lmn/opq/:rst/uvz
+ask	GET /abc/def/ghi/lmn/opq/rst/uvz	GET /abc/:def/ghi/:lmn/opq/:rst/uvz	{"def":"def","lmn":"lmn","rst":"rst"}
+
+app	test/methods.test.js:417 long parametric route with common prefix
+route	GET /
+route	GET /abc
+route	GET /abc/:def
+route	GET /abc/:def/ghi/:lmn
+route	GET /abc/:def/ghi/:lmn/opq/:rst
+route	GET /abc/:def/ghi/:lmn/opq/:rst/uvz
+ask	GET /abc/def	GET /abc/:def	{"def":"def"}
+ask	GET /abc/def/ghi/lmn	GET /abc/:def/ghi/:lmn	{"def":"def","lmn":"lmn"}
+ask	GET /abc/def/ghi/lmn/opq/rst	GET /abc/:def/ghi/:lmn/opq/:rst	{"def":"def","lmn":"lmn","rst":"rst"}
+ask	GET /abc/def/ghi/lmn/opq/rst/uvz	GET /abc/:def/ghi/:lmn/opq/:rst/uvz	{"def":"def","lmn":"lmn","rst":"rst"}
+
+app	test/methods.test.js:443 common prefix
+route	GET /f
+route	GET /ff
+route	GET /ffa
+route	GET /ffb
+ask	GET /f	GET /f	{}
+ask	GET /ff	GET /ff	{}
+ask	GET /ffa	GET /ffa	{}
+ask	GET /ffb	GET /ffb	{}
+
+app	test/methods.test.js:521 should decode the uri - parametric
+route	GET /test/:id
+ask	GET /test/he%2Fllo	GET /test/:id	{"id":"he/llo"}
+ask	GET /test/hel%"Flo	400	-	find-my-way: it answers a path with a wrong % as if there were no such route
+
+app	test/methods.test.js:560 safe decodeURIComponent - nested route
+route	GET /test/hello/world/:id/blah
+ask	GET /test/hello/world/hel%"Flo/blah	400	-	find-my-way: it answers a path with a wrong % as if there were no such route
+
+app	test/methods.test.js:573 safe decodeURIComponent - wildcard
+ask	GET /test/hel%"Flo	404	-
+
+app	test/methods.test.js:590 static routes should be inserted before parametric / 1
+route	GET /test/hello
+route	GET /test/:id
+ask	GET /test/hello	GET /test/hello	{}
+
+app	test/methods.test.js:605 static routes should be inserted before parametric / 2
+route	GET /test/:id
+route	GET /test/hello
+ask	GET /test/hello	GET /test/hello	{}
+
+app	test/methods.test.js:628 static routes should be inserted before parametric / 3
+route	GET /:id
+route	GET /test
+route	GET /test/:id
+route	GET /test/hello
+ask	GET /test	GET /test	{}
+ask	GET /test/hello	GET /test/hello	{}
+ask	GET /test/id	GET /test/:id	{"id":"id"}
+ask	GET /id	GET /:id	{"id":"id"}
+
+app	test/methods.test.js:673 Static parametric with shared part of the path
+route	GET /example/shared/nested/test
+route	GET /example/:param/nested/oops
+ask	GET /example/shared/nested/oopss	404	-
+ask	GET /example/other/nested/oops	GET /example/:param/nested/oops	{"param":"other"}
+
+app	test/methods.test.js:689 parametric route with different method
+route	GET /test/:id
+route	POST /test/:other
+ask	GET /test/hello	GET /test/:id	{"id":"hello"}
+ask	POST /test/world	POST /test/:other	{"other":"world"}
+
+app	test/methods.test.js:712 params does not keep the object reference
+route	GET /test/:id
+ask	GET /test/world	GET /test/:id	{"id":"world"}
+
+app	test/methods.test.js:728 Unsupported method (static)
+route	GET /
+ask	TROLL /	405	GET, HEAD, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+
+app	test/methods.test.js:743 Unsupported method (wildcard)
+ask	TROLL /hello/world	404	-
+
+app	test/methods.test.js:776 Unsupported method (constructor lookup)
+route	GET /
+ask	constructor /	405	GET, HEAD, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+
+app	test/on-bad-url.test.js:21 If onBadUrl is defined, then a bad url should be handled differently (find)
+route	GET /hello/:id
+ask	GET /hello/%world	400	-
+
+app	test/optional-params.test.js:229 off should remove root optional param route
+ask	GET /	404	-
+
+app	test/params-collisions.test.js:17 should setup parametric and regexp node
+route	GET /foo/:bar
+ask	GET /foo/value	GET /foo/:bar	{"bar":"value"}
+
+app	test/path-params-match.test.js:21 path params match
+route	GET /ab1
+route	GET /ab2
+route	GET /ac
+route	GET /:pam
+ask	GET /ab1	GET /ab1	{}
+ask	GET /ab1/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET //ab1	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET //ab1//	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /ab2	GET /ab2	{}
+ask	GET /ab2/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET //ab2	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET //ab2//	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /ac	GET /ac	{}
+ask	GET /ac/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET //ac	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET //ac//	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /foo	GET /:pam	{"pam":"foo"}
+ask	GET /foo/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET //foo	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET //foo//	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+ask	GET /abcdef	GET /:pam	{"pam":"abcdef"}
+ask	GET /abcdef/	404	-	find-my-way: with ignoreTrailingSlash it leaves the last slash out
+ask	GET //abcdef	404	-	find-my-way: with ignoreDuplicateSlashes it takes // for /
+
+app	test/querystring.test.js:15 should sanitize the url - query
+route	GET /test
+ask	GET /test?q=hello=world	GET /test	{}
+ask	GET /test;jsessionid=123456	404	-	find-my-way: with useSemicolonDelimiter the path ends at the semicolon
+
+app	test/querystring.test.js:53 handles path and query separated by ? using ; in the path
+route	GET /test;jsessionid=123456
+ask	GET /test;jsessionid=123456?q=foo=bar	GET /test;jsessionid=123456	{}
+
+app	test/regex.test.js:33 route without matching regex
+ask	GET /test/test	404	-
+ask	GET /test/12/hello/test	404	-
+ask	GET /test/aa.png	404	-
+
+app	test/repro-issue-414.test.js:11 should return null when maxParamLength is exceeded (current behavior)
+route	GET /test/:param
+ask	GET /test/123456	GET /test/:param	{"param":"123456"}	find-my-way: with maxParamLength: 5 it takes no longer value
+
+app	test/repro-issue-414.test.js:21 should still match other routes if one parametric route exceeds maxParamLength (static)
+route	GET /test/:param
+route	GET /test/special
+ask	GET /test/special	GET /test/special	{}
+
+app	test/repro-issue-414.test.js:31 should fail to match any route if the only candidate exceeds maxParamLength
+route	GET /test/:param
+ask	GET /test/123456789	GET /test/:param	{"param":"123456789"}	find-my-way: with maxParamLength: 5 it takes no longer value
+
+app	test/shorthands.test.js:33 should support `.all` shorthand
+route	GET /test
+route	POST /test
+route	PUT /test
+route	PATCH /test
+route	DELETE /test
+route	OPTIONS /test
+ask	GET /test	GET /test	{}
+ask	DELETE /test	DELETE /test	{}
+ask	PATCH /test	PATCH /test	{}
+ask	POST /test	POST /test	{}
+ask	PUT /test	PUT /test	{}
+ask	QUERY /test	405	GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+ask	OPTIONS /test	OPTIONS /test	{}
+ask	TRACE /test	405	GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+ask	CONNECT /test	405	GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+ask	COPY /test	405	GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+ask	SUBSCRIBE /test	405	GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS	find-my-way: it has no 405, and answers as if there were no such path
+
+app	test/url-sanitizer.test.js:60 encoded percents survive path matching and decode once in params, not the raw query
+route	GET /100%/:value
+ask	GET /100%25/a%252Fb%2Fc?q=x=%25	404	-
+ask	GET /100%25/%C3%A9%20%25%2520;x=%25%20	404	-
+
+app	test/constraint.host.test.js:120 A route throws when constraint limit exceeded
+add	GET /	opens	-	find-my-way: it refuses this one
+
+app	test/find-route.test.js:352 findRoute and duplicate detection follow off() and reset()
+add	GET /example/:id	opens
+add	GET /example/:id	refused
+
+app	test/for-in-loop.test.js:35 handles Object.prototype extensions gracefully
+add	GET /test-invalid	opens	-	find-my-way: it refuses this one
+
+app	test/issue-154.test.js:13 Should throw when not sending a string
+add	GET /t1	opens	-	find-my-way: it refuses this one
+
+app	test/issue-154.test.js:16 Should throw when not sending a string
+add	GET /t2	opens	-	find-my-way: it refuses this one
+
+app	test/issue-330.test.js:199 Major version must be a numeric value
+add	GET /test	opens	-	find-my-way: it refuses this one
+
+app	test/methods.test.js:22 on throws for invalid method
+add	INVALID /a/b	opens	-	find-my-way: it refuses this one
+
+app	test/params-collisions.test.js:42 should throw when set upping two parametric nodes
+add	GET /foo/:bar	opens
+add	GET /foo/:baz	refused

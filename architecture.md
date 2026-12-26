@@ -41,6 +41,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | Turns, input and answers, the sandbox, stories, the log | the other files of [runik/](runik) |
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
+| What the router has to answer, as tests | [runik/router_suite/](runik/router_suite) |
 | HTTP/1.1 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
 | WebSockets: who is connected and what waits for them, and their frames | [runik/live/](runik/live), [runik/ws/](runik/ws) |
 | Event loops, timers and sockets | `core:nbio` of Odin |
@@ -252,6 +253,7 @@ The files are in `runik/` when nothing else is said.
 | SQLite: what a query may do, and what it does | `sqlite/rights.odin` |
 | How a field goes into a column and comes back | `postgres/values.odin`, `sqlite/values.odin` |
 | What every adapter has to do | `suite/suite.odin` |
+| What the router has to answer | `router_suite/router_suite.odin` and the `.tsv` files next to it |
 | Tests of the core and of the sandbox | `runik_test.odin`, `page_test.odin`, `sandbox_test/` |
 | From `contract.tsp` to Odin and OpenAPI | `runik-tsp/src/` |
 | The steps of `./check` | `tools/check/`, `tools/lint/`, `tools/queries/` |

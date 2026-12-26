@@ -1,0 +1,807 @@
+# From the routes of real services, from go-http-routing-benchmark. LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	github_test.go:13 githubAPI
+route	GET /authorizations
+route	GET /authorizations/:id
+route	POST /authorizations
+route	DELETE /authorizations/:id
+route	GET /applications/:client_id/tokens/:access_token
+route	DELETE /applications/:client_id/tokens
+route	DELETE /applications/:client_id/tokens/:access_token
+route	GET /events
+route	GET /repos/:owner/:repo/events
+route	GET /networks/:owner/:repo/events
+route	GET /orgs/:org/events
+route	GET /users/:user/received_events
+route	GET /users/:user/received_events/public
+route	GET /users/:user/events
+route	GET /users/:user/events/public
+route	GET /users/:user/events/orgs/:org
+route	GET /feeds
+route	GET /notifications
+route	GET /repos/:owner/:repo/notifications
+route	PUT /notifications
+route	PUT /repos/:owner/:repo/notifications
+route	GET /notifications/threads/:id
+route	GET /notifications/threads/:id/subscription
+route	PUT /notifications/threads/:id/subscription
+route	DELETE /notifications/threads/:id/subscription
+route	GET /repos/:owner/:repo/stargazers
+route	GET /users/:user/starred
+route	GET /user/starred
+route	GET /user/starred/:owner/:repo
+route	PUT /user/starred/:owner/:repo
+route	DELETE /user/starred/:owner/:repo
+route	GET /repos/:owner/:repo/subscribers
+route	GET /users/:user/subscriptions
+route	GET /user/subscriptions
+route	GET /repos/:owner/:repo/subscription
+route	PUT /repos/:owner/:repo/subscription
+route	DELETE /repos/:owner/:repo/subscription
+route	GET /user/subscriptions/:owner/:repo
+route	PUT /user/subscriptions/:owner/:repo
+route	DELETE /user/subscriptions/:owner/:repo
+route	GET /users/:user/gists
+route	GET /gists
+route	GET /gists/:id
+route	POST /gists
+route	PUT /gists/:id/star
+route	DELETE /gists/:id/star
+route	GET /gists/:id/star
+route	POST /gists/:id/forks
+route	DELETE /gists/:id
+route	GET /repos/:owner/:repo/git/blobs/:sha
+route	POST /repos/:owner/:repo/git/blobs
+route	GET /repos/:owner/:repo/git/commits/:sha
+route	POST /repos/:owner/:repo/git/commits
+route	GET /repos/:owner/:repo/git/refs
+route	POST /repos/:owner/:repo/git/refs
+route	GET /repos/:owner/:repo/git/tags/:sha
+route	POST /repos/:owner/:repo/git/tags
+route	GET /repos/:owner/:repo/git/trees/:sha
+route	POST /repos/:owner/:repo/git/trees
+route	GET /issues
+route	GET /user/issues
+route	GET /orgs/:org/issues
+route	GET /repos/:owner/:repo/issues
+route	GET /repos/:owner/:repo/issues/:number
+route	POST /repos/:owner/:repo/issues
+route	GET /repos/:owner/:repo/assignees
+route	GET /repos/:owner/:repo/assignees/:assignee
+route	GET /repos/:owner/:repo/issues/:number/comments
+route	POST /repos/:owner/:repo/issues/:number/comments
+route	GET /repos/:owner/:repo/issues/:number/events
+route	GET /repos/:owner/:repo/labels
+route	GET /repos/:owner/:repo/labels/:name
+route	POST /repos/:owner/:repo/labels
+route	DELETE /repos/:owner/:repo/labels/:name
+route	GET /repos/:owner/:repo/issues/:number/labels
+route	POST /repos/:owner/:repo/issues/:number/labels
+route	DELETE /repos/:owner/:repo/issues/:number/labels/:name
+route	PUT /repos/:owner/:repo/issues/:number/labels
+route	DELETE /repos/:owner/:repo/issues/:number/labels
+route	GET /repos/:owner/:repo/milestones/:number/labels
+route	GET /repos/:owner/:repo/milestones
+route	GET /repos/:owner/:repo/milestones/:number
+route	POST /repos/:owner/:repo/milestones
+route	DELETE /repos/:owner/:repo/milestones/:number
+route	GET /emojis
+route	GET /gitignore/templates
+route	GET /gitignore/templates/:name
+route	POST /markdown
+route	POST /markdown/raw
+route	GET /meta
+route	GET /rate_limit
+route	GET /users/:user/orgs
+route	GET /user/orgs
+route	GET /orgs/:org
+route	GET /orgs/:org/members
+route	GET /orgs/:org/members/:user
+route	DELETE /orgs/:org/members/:user
+route	GET /orgs/:org/public_members
+route	GET /orgs/:org/public_members/:user
+route	PUT /orgs/:org/public_members/:user
+route	DELETE /orgs/:org/public_members/:user
+route	GET /orgs/:org/teams
+route	GET /teams/:id
+route	POST /orgs/:org/teams
+route	DELETE /teams/:id
+route	GET /teams/:id/members
+route	GET /teams/:id/members/:user
+route	PUT /teams/:id/members/:user
+route	DELETE /teams/:id/members/:user
+route	GET /teams/:id/repos
+route	GET /teams/:id/repos/:owner/:repo
+route	PUT /teams/:id/repos/:owner/:repo
+route	DELETE /teams/:id/repos/:owner/:repo
+route	GET /user/teams
+route	GET /repos/:owner/:repo/pulls
+route	GET /repos/:owner/:repo/pulls/:number
+route	POST /repos/:owner/:repo/pulls
+route	GET /repos/:owner/:repo/pulls/:number/commits
+route	GET /repos/:owner/:repo/pulls/:number/files
+route	GET /repos/:owner/:repo/pulls/:number/merge
+route	PUT /repos/:owner/:repo/pulls/:number/merge
+route	GET /repos/:owner/:repo/pulls/:number/comments
+route	PUT /repos/:owner/:repo/pulls/:number/comments
+route	GET /user/repos
+route	GET /users/:user/repos
+route	GET /orgs/:org/repos
+route	GET /repositories
+route	POST /user/repos
+route	POST /orgs/:org/repos
+route	GET /repos/:owner/:repo
+route	GET /repos/:owner/:repo/contributors
+route	GET /repos/:owner/:repo/languages
+route	GET /repos/:owner/:repo/teams
+route	GET /repos/:owner/:repo/tags
+route	GET /repos/:owner/:repo/branches
+route	GET /repos/:owner/:repo/branches/:branch
+route	DELETE /repos/:owner/:repo
+route	GET /repos/:owner/:repo/collaborators
+route	GET /repos/:owner/:repo/collaborators/:user
+route	PUT /repos/:owner/:repo/collaborators/:user
+route	DELETE /repos/:owner/:repo/collaborators/:user
+route	GET /repos/:owner/:repo/comments
+route	GET /repos/:owner/:repo/commits/:sha/comments
+route	POST /repos/:owner/:repo/commits/:sha/comments
+route	GET /repos/:owner/:repo/comments/:id
+route	DELETE /repos/:owner/:repo/comments/:id
+route	GET /repos/:owner/:repo/commits
+route	GET /repos/:owner/:repo/commits/:sha
+route	GET /repos/:owner/:repo/readme
+route	GET /repos/:owner/:repo/keys
+route	GET /repos/:owner/:repo/keys/:id
+route	POST /repos/:owner/:repo/keys
+route	DELETE /repos/:owner/:repo/keys/:id
+route	GET /repos/:owner/:repo/downloads
+route	GET /repos/:owner/:repo/downloads/:id
+route	DELETE /repos/:owner/:repo/downloads/:id
+route	GET /repos/:owner/:repo/forks
+route	POST /repos/:owner/:repo/forks
+route	GET /repos/:owner/:repo/hooks
+route	GET /repos/:owner/:repo/hooks/:id
+route	POST /repos/:owner/:repo/hooks
+route	POST /repos/:owner/:repo/hooks/:id/tests
+route	DELETE /repos/:owner/:repo/hooks/:id
+route	POST /repos/:owner/:repo/merges
+route	GET /repos/:owner/:repo/releases
+route	GET /repos/:owner/:repo/releases/:id
+route	POST /repos/:owner/:repo/releases
+route	DELETE /repos/:owner/:repo/releases/:id
+route	GET /repos/:owner/:repo/releases/:id/assets
+route	GET /repos/:owner/:repo/stats/contributors
+route	GET /repos/:owner/:repo/stats/commit_activity
+route	GET /repos/:owner/:repo/stats/code_frequency
+route	GET /repos/:owner/:repo/stats/participation
+route	GET /repos/:owner/:repo/stats/punch_card
+route	GET /repos/:owner/:repo/statuses/:ref
+route	POST /repos/:owner/:repo/statuses/:ref
+route	GET /search/repositories
+route	GET /search/code
+route	GET /search/issues
+route	GET /search/users
+route	GET /legacy/issues/search/:owner/:repository/:state/:keyword
+route	GET /legacy/repos/search/:keyword
+route	GET /legacy/user/search/:keyword
+route	GET /legacy/user/email/:email
+route	GET /users/:user
+route	GET /user
+route	GET /users
+route	GET /user/emails
+route	POST /user/emails
+route	DELETE /user/emails
+route	GET /users/:user/followers
+route	GET /user/followers
+route	GET /users/:user/following
+route	GET /user/following
+route	GET /user/following/:user
+route	GET /users/:user/following/:target_user
+route	PUT /user/following/:user
+route	DELETE /user/following/:user
+route	GET /users/:user/keys
+route	GET /user/keys
+route	GET /user/keys/:id
+route	POST /user/keys
+route	DELETE /user/keys/:id
+ask	GET /authorizations	GET /authorizations	{}
+ask	GET /authorizations/id	GET /authorizations/:id	{"id":"id"}
+ask	POST /authorizations	POST /authorizations	{}
+ask	DELETE /authorizations/id	DELETE /authorizations/:id	{"id":"id"}
+ask	GET /applications/client_id/tokens/access_token	GET /applications/:client_id/tokens/:access_token	{"client_id":"client_id","access_token":"access_token"}
+ask	DELETE /applications/client_id/tokens	DELETE /applications/:client_id/tokens	{"client_id":"client_id"}
+ask	DELETE /applications/client_id/tokens/access_token	DELETE /applications/:client_id/tokens/:access_token	{"client_id":"client_id","access_token":"access_token"}
+ask	GET /events	GET /events	{}
+ask	GET /repos/owner/repo/events	GET /repos/:owner/:repo/events	{"owner":"owner","repo":"repo"}
+ask	GET /networks/owner/repo/events	GET /networks/:owner/:repo/events	{"owner":"owner","repo":"repo"}
+ask	GET /orgs/org/events	GET /orgs/:org/events	{"org":"org"}
+ask	GET /users/user/received_events	GET /users/:user/received_events	{"user":"user"}
+ask	GET /users/user/received_events/public	GET /users/:user/received_events/public	{"user":"user"}
+ask	GET /users/user/events	GET /users/:user/events	{"user":"user"}
+ask	GET /users/user/events/public	GET /users/:user/events/public	{"user":"user"}
+ask	GET /users/user/events/orgs/org	GET /users/:user/events/orgs/:org	{"user":"user","org":"org"}
+ask	GET /feeds	GET /feeds	{}
+ask	GET /notifications	GET /notifications	{}
+ask	GET /repos/owner/repo/notifications	GET /repos/:owner/:repo/notifications	{"owner":"owner","repo":"repo"}
+ask	PUT /notifications	PUT /notifications	{}
+ask	PUT /repos/owner/repo/notifications	PUT /repos/:owner/:repo/notifications	{"owner":"owner","repo":"repo"}
+ask	GET /notifications/threads/id	GET /notifications/threads/:id	{"id":"id"}
+ask	GET /notifications/threads/id/subscription	GET /notifications/threads/:id/subscription	{"id":"id"}
+ask	PUT /notifications/threads/id/subscription	PUT /notifications/threads/:id/subscription	{"id":"id"}
+ask	DELETE /notifications/threads/id/subscription	DELETE /notifications/threads/:id/subscription	{"id":"id"}
+ask	GET /repos/owner/repo/stargazers	GET /repos/:owner/:repo/stargazers	{"owner":"owner","repo":"repo"}
+ask	GET /users/user/starred	GET /users/:user/starred	{"user":"user"}
+ask	GET /user/starred	GET /user/starred	{}
+ask	GET /user/starred/owner/repo	GET /user/starred/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	PUT /user/starred/owner/repo	PUT /user/starred/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	DELETE /user/starred/owner/repo	DELETE /user/starred/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/subscribers	GET /repos/:owner/:repo/subscribers	{"owner":"owner","repo":"repo"}
+ask	GET /users/user/subscriptions	GET /users/:user/subscriptions	{"user":"user"}
+ask	GET /user/subscriptions	GET /user/subscriptions	{}
+ask	GET /repos/owner/repo/subscription	GET /repos/:owner/:repo/subscription	{"owner":"owner","repo":"repo"}
+ask	PUT /repos/owner/repo/subscription	PUT /repos/:owner/:repo/subscription	{"owner":"owner","repo":"repo"}
+ask	DELETE /repos/owner/repo/subscription	DELETE /repos/:owner/:repo/subscription	{"owner":"owner","repo":"repo"}
+ask	GET /user/subscriptions/owner/repo	GET /user/subscriptions/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	PUT /user/subscriptions/owner/repo	PUT /user/subscriptions/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	DELETE /user/subscriptions/owner/repo	DELETE /user/subscriptions/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	GET /users/user/gists	GET /users/:user/gists	{"user":"user"}
+ask	GET /gists	GET /gists	{}
+ask	GET /gists/id	GET /gists/:id	{"id":"id"}
+ask	POST /gists	POST /gists	{}
+ask	PUT /gists/id/star	PUT /gists/:id/star	{"id":"id"}
+ask	DELETE /gists/id/star	DELETE /gists/:id/star	{"id":"id"}
+ask	GET /gists/id/star	GET /gists/:id/star	{"id":"id"}
+ask	POST /gists/id/forks	POST /gists/:id/forks	{"id":"id"}
+ask	DELETE /gists/id	DELETE /gists/:id	{"id":"id"}
+ask	GET /repos/owner/repo/git/blobs/sha	GET /repos/:owner/:repo/git/blobs/:sha	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	POST /repos/owner/repo/git/blobs	POST /repos/:owner/:repo/git/blobs	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/git/commits/sha	GET /repos/:owner/:repo/git/commits/:sha	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	POST /repos/owner/repo/git/commits	POST /repos/:owner/:repo/git/commits	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/git/refs	GET /repos/:owner/:repo/git/refs	{"owner":"owner","repo":"repo"}
+ask	POST /repos/owner/repo/git/refs	POST /repos/:owner/:repo/git/refs	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/git/tags/sha	GET /repos/:owner/:repo/git/tags/:sha	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	POST /repos/owner/repo/git/tags	POST /repos/:owner/:repo/git/tags	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/git/trees/sha	GET /repos/:owner/:repo/git/trees/:sha	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	POST /repos/owner/repo/git/trees	POST /repos/:owner/:repo/git/trees	{"owner":"owner","repo":"repo"}
+ask	GET /issues	GET /issues	{}
+ask	GET /user/issues	GET /user/issues	{}
+ask	GET /orgs/org/issues	GET /orgs/:org/issues	{"org":"org"}
+ask	GET /repos/owner/repo/issues	GET /repos/:owner/:repo/issues	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/issues/number	GET /repos/:owner/:repo/issues/:number	{"owner":"owner","repo":"repo","number":"number"}
+ask	POST /repos/owner/repo/issues	POST /repos/:owner/:repo/issues	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/assignees	GET /repos/:owner/:repo/assignees	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/assignees/assignee	GET /repos/:owner/:repo/assignees/:assignee	{"owner":"owner","repo":"repo","assignee":"assignee"}
+ask	GET /repos/owner/repo/issues/number/comments	GET /repos/:owner/:repo/issues/:number/comments	{"owner":"owner","repo":"repo","number":"number"}
+ask	POST /repos/owner/repo/issues/number/comments	POST /repos/:owner/:repo/issues/:number/comments	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/issues/number/events	GET /repos/:owner/:repo/issues/:number/events	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/labels	GET /repos/:owner/:repo/labels	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/labels/name	GET /repos/:owner/:repo/labels/:name	{"owner":"owner","repo":"repo","name":"name"}
+ask	POST /repos/owner/repo/labels	POST /repos/:owner/:repo/labels	{"owner":"owner","repo":"repo"}
+ask	DELETE /repos/owner/repo/labels/name	DELETE /repos/:owner/:repo/labels/:name	{"owner":"owner","repo":"repo","name":"name"}
+ask	GET /repos/owner/repo/issues/number/labels	GET /repos/:owner/:repo/issues/:number/labels	{"owner":"owner","repo":"repo","number":"number"}
+ask	POST /repos/owner/repo/issues/number/labels	POST /repos/:owner/:repo/issues/:number/labels	{"owner":"owner","repo":"repo","number":"number"}
+ask	DELETE /repos/owner/repo/issues/number/labels/name	DELETE /repos/:owner/:repo/issues/:number/labels/:name	{"owner":"owner","repo":"repo","number":"number","name":"name"}
+ask	PUT /repos/owner/repo/issues/number/labels	PUT /repos/:owner/:repo/issues/:number/labels	{"owner":"owner","repo":"repo","number":"number"}
+ask	DELETE /repos/owner/repo/issues/number/labels	DELETE /repos/:owner/:repo/issues/:number/labels	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/milestones/number/labels	GET /repos/:owner/:repo/milestones/:number/labels	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/milestones	GET /repos/:owner/:repo/milestones	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/milestones/number	GET /repos/:owner/:repo/milestones/:number	{"owner":"owner","repo":"repo","number":"number"}
+ask	POST /repos/owner/repo/milestones	POST /repos/:owner/:repo/milestones	{"owner":"owner","repo":"repo"}
+ask	DELETE /repos/owner/repo/milestones/number	DELETE /repos/:owner/:repo/milestones/:number	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /emojis	GET /emojis	{}
+ask	GET /gitignore/templates	GET /gitignore/templates	{}
+ask	GET /gitignore/templates/name	GET /gitignore/templates/:name	{"name":"name"}
+ask	POST /markdown	POST /markdown	{}
+ask	POST /markdown/raw	POST /markdown/raw	{}
+ask	GET /meta	GET /meta	{}
+ask	GET /rate_limit	GET /rate_limit	{}
+ask	GET /users/user/orgs	GET /users/:user/orgs	{"user":"user"}
+ask	GET /user/orgs	GET /user/orgs	{}
+ask	GET /orgs/org	GET /orgs/:org	{"org":"org"}
+ask	GET /orgs/org/members	GET /orgs/:org/members	{"org":"org"}
+ask	GET /orgs/org/members/user	GET /orgs/:org/members/:user	{"org":"org","user":"user"}
+ask	DELETE /orgs/org/members/user	DELETE /orgs/:org/members/:user	{"org":"org","user":"user"}
+ask	GET /orgs/org/public_members	GET /orgs/:org/public_members	{"org":"org"}
+ask	GET /orgs/org/public_members/user	GET /orgs/:org/public_members/:user	{"org":"org","user":"user"}
+ask	PUT /orgs/org/public_members/user	PUT /orgs/:org/public_members/:user	{"org":"org","user":"user"}
+ask	DELETE /orgs/org/public_members/user	DELETE /orgs/:org/public_members/:user	{"org":"org","user":"user"}
+ask	GET /orgs/org/teams	GET /orgs/:org/teams	{"org":"org"}
+ask	GET /teams/id	GET /teams/:id	{"id":"id"}
+ask	POST /orgs/org/teams	POST /orgs/:org/teams	{"org":"org"}
+ask	DELETE /teams/id	DELETE /teams/:id	{"id":"id"}
+ask	GET /teams/id/members	GET /teams/:id/members	{"id":"id"}
+ask	GET /teams/id/members/user	GET /teams/:id/members/:user	{"id":"id","user":"user"}
+ask	PUT /teams/id/members/user	PUT /teams/:id/members/:user	{"id":"id","user":"user"}
+ask	DELETE /teams/id/members/user	DELETE /teams/:id/members/:user	{"id":"id","user":"user"}
+ask	GET /teams/id/repos	GET /teams/:id/repos	{"id":"id"}
+ask	GET /teams/id/repos/owner/repo	GET /teams/:id/repos/:owner/:repo	{"id":"id","owner":"owner","repo":"repo"}
+ask	PUT /teams/id/repos/owner/repo	PUT /teams/:id/repos/:owner/:repo	{"id":"id","owner":"owner","repo":"repo"}
+ask	DELETE /teams/id/repos/owner/repo	DELETE /teams/:id/repos/:owner/:repo	{"id":"id","owner":"owner","repo":"repo"}
+ask	GET /user/teams	GET /user/teams	{}
+ask	GET /repos/owner/repo/pulls	GET /repos/:owner/:repo/pulls	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/pulls/number	GET /repos/:owner/:repo/pulls/:number	{"owner":"owner","repo":"repo","number":"number"}
+ask	POST /repos/owner/repo/pulls	POST /repos/:owner/:repo/pulls	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/pulls/number/commits	GET /repos/:owner/:repo/pulls/:number/commits	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/pulls/number/files	GET /repos/:owner/:repo/pulls/:number/files	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/pulls/number/merge	GET /repos/:owner/:repo/pulls/:number/merge	{"owner":"owner","repo":"repo","number":"number"}
+ask	PUT /repos/owner/repo/pulls/number/merge	PUT /repos/:owner/:repo/pulls/:number/merge	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /repos/owner/repo/pulls/number/comments	GET /repos/:owner/:repo/pulls/:number/comments	{"owner":"owner","repo":"repo","number":"number"}
+ask	PUT /repos/owner/repo/pulls/number/comments	PUT /repos/:owner/:repo/pulls/:number/comments	{"owner":"owner","repo":"repo","number":"number"}
+ask	GET /user/repos	GET /user/repos	{}
+ask	GET /users/user/repos	GET /users/:user/repos	{"user":"user"}
+ask	GET /orgs/org/repos	GET /orgs/:org/repos	{"org":"org"}
+ask	GET /repositories	GET /repositories	{}
+ask	POST /user/repos	POST /user/repos	{}
+ask	POST /orgs/org/repos	POST /orgs/:org/repos	{"org":"org"}
+ask	GET /repos/owner/repo	GET /repos/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/contributors	GET /repos/:owner/:repo/contributors	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/languages	GET /repos/:owner/:repo/languages	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/teams	GET /repos/:owner/:repo/teams	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/tags	GET /repos/:owner/:repo/tags	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/branches	GET /repos/:owner/:repo/branches	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/branches/branch	GET /repos/:owner/:repo/branches/:branch	{"owner":"owner","repo":"repo","branch":"branch"}
+ask	DELETE /repos/owner/repo	DELETE /repos/:owner/:repo	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/collaborators	GET /repos/:owner/:repo/collaborators	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/collaborators/user	GET /repos/:owner/:repo/collaborators/:user	{"owner":"owner","repo":"repo","user":"user"}
+ask	PUT /repos/owner/repo/collaborators/user	PUT /repos/:owner/:repo/collaborators/:user	{"owner":"owner","repo":"repo","user":"user"}
+ask	DELETE /repos/owner/repo/collaborators/user	DELETE /repos/:owner/:repo/collaborators/:user	{"owner":"owner","repo":"repo","user":"user"}
+ask	GET /repos/owner/repo/comments	GET /repos/:owner/:repo/comments	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/commits/sha/comments	GET /repos/:owner/:repo/commits/:sha/comments	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	POST /repos/owner/repo/commits/sha/comments	POST /repos/:owner/:repo/commits/:sha/comments	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	GET /repos/owner/repo/comments/id	GET /repos/:owner/:repo/comments/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	DELETE /repos/owner/repo/comments/id	DELETE /repos/:owner/:repo/comments/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	GET /repos/owner/repo/commits	GET /repos/:owner/:repo/commits	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/commits/sha	GET /repos/:owner/:repo/commits/:sha	{"owner":"owner","repo":"repo","sha":"sha"}
+ask	GET /repos/owner/repo/readme	GET /repos/:owner/:repo/readme	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/keys	GET /repos/:owner/:repo/keys	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/keys/id	GET /repos/:owner/:repo/keys/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	POST /repos/owner/repo/keys	POST /repos/:owner/:repo/keys	{"owner":"owner","repo":"repo"}
+ask	DELETE /repos/owner/repo/keys/id	DELETE /repos/:owner/:repo/keys/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	GET /repos/owner/repo/downloads	GET /repos/:owner/:repo/downloads	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/downloads/id	GET /repos/:owner/:repo/downloads/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	DELETE /repos/owner/repo/downloads/id	DELETE /repos/:owner/:repo/downloads/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	GET /repos/owner/repo/forks	GET /repos/:owner/:repo/forks	{"owner":"owner","repo":"repo"}
+ask	POST /repos/owner/repo/forks	POST /repos/:owner/:repo/forks	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/hooks	GET /repos/:owner/:repo/hooks	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/hooks/id	GET /repos/:owner/:repo/hooks/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	POST /repos/owner/repo/hooks	POST /repos/:owner/:repo/hooks	{"owner":"owner","repo":"repo"}
+ask	POST /repos/owner/repo/hooks/id/tests	POST /repos/:owner/:repo/hooks/:id/tests	{"owner":"owner","repo":"repo","id":"id"}
+ask	DELETE /repos/owner/repo/hooks/id	DELETE /repos/:owner/:repo/hooks/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	POST /repos/owner/repo/merges	POST /repos/:owner/:repo/merges	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/releases	GET /repos/:owner/:repo/releases	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/releases/id	GET /repos/:owner/:repo/releases/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	POST /repos/owner/repo/releases	POST /repos/:owner/:repo/releases	{"owner":"owner","repo":"repo"}
+ask	DELETE /repos/owner/repo/releases/id	DELETE /repos/:owner/:repo/releases/:id	{"owner":"owner","repo":"repo","id":"id"}
+ask	GET /repos/owner/repo/releases/id/assets	GET /repos/:owner/:repo/releases/:id/assets	{"owner":"owner","repo":"repo","id":"id"}
+ask	GET /repos/owner/repo/stats/contributors	GET /repos/:owner/:repo/stats/contributors	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/stats/commit_activity	GET /repos/:owner/:repo/stats/commit_activity	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/stats/code_frequency	GET /repos/:owner/:repo/stats/code_frequency	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/stats/participation	GET /repos/:owner/:repo/stats/participation	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/stats/punch_card	GET /repos/:owner/:repo/stats/punch_card	{"owner":"owner","repo":"repo"}
+ask	GET /repos/owner/repo/statuses/ref	GET /repos/:owner/:repo/statuses/:ref	{"owner":"owner","repo":"repo","ref":"ref"}
+ask	POST /repos/owner/repo/statuses/ref	POST /repos/:owner/:repo/statuses/:ref	{"owner":"owner","repo":"repo","ref":"ref"}
+ask	GET /search/repositories	GET /search/repositories	{}
+ask	GET /search/code	GET /search/code	{}
+ask	GET /search/issues	GET /search/issues	{}
+ask	GET /search/users	GET /search/users	{}
+ask	GET /legacy/issues/search/owner/repository/state/keyword	GET /legacy/issues/search/:owner/:repository/:state/:keyword	{"owner":"owner","repository":"repository","state":"state","keyword":"keyword"}
+ask	GET /legacy/repos/search/keyword	GET /legacy/repos/search/:keyword	{"keyword":"keyword"}
+ask	GET /legacy/user/search/keyword	GET /legacy/user/search/:keyword	{"keyword":"keyword"}
+ask	GET /legacy/user/email/email	GET /legacy/user/email/:email	{"email":"email"}
+ask	GET /users/user	GET /users/:user	{"user":"user"}
+ask	GET /user	GET /user	{}
+ask	GET /users	GET /users	{}
+ask	GET /user/emails	GET /user/emails	{}
+ask	POST /user/emails	POST /user/emails	{}
+ask	DELETE /user/emails	DELETE /user/emails	{}
+ask	GET /users/user/followers	GET /users/:user/followers	{"user":"user"}
+ask	GET /user/followers	GET /user/followers	{}
+ask	GET /users/user/following	GET /users/:user/following	{"user":"user"}
+ask	GET /user/following	GET /user/following	{}
+ask	GET /user/following/user	GET /user/following/:user	{"user":"user"}
+ask	GET /users/user/following/target_user	GET /users/:user/following/:target_user	{"user":"user","target_user":"target_user"}
+ask	PUT /user/following/user	PUT /user/following/:user	{"user":"user"}
+ask	DELETE /user/following/user	DELETE /user/following/:user	{"user":"user"}
+ask	GET /users/user/keys	GET /users/:user/keys	{"user":"user"}
+ask	GET /user/keys	GET /user/keys	{}
+ask	GET /user/keys/id	GET /user/keys/:id	{"id":"id"}
+ask	POST /user/keys	POST /user/keys	{}
+ask	DELETE /user/keys/id	DELETE /user/keys/:id	{"id":"id"}
+
+app	gplus_test.go:15 gplusAPI
+route	GET /people/:userId
+route	GET /people
+route	GET /activities/:activityId/people/:collection
+route	GET /people/:userId/people/:collection
+route	GET /people/:userId/openIdConnect
+route	GET /people/:userId/activities/:collection
+route	GET /activities/:activityId
+route	GET /activities
+route	GET /activities/:activityId/comments
+route	GET /comments/:commentId
+route	POST /people/:userId/moments/:collection
+route	GET /people/:userId/moments/:collection
+route	DELETE /moments/:id
+ask	GET /people/userId	GET /people/:userId	{"userId":"userId"}
+ask	GET /people	GET /people	{}
+ask	GET /activities/activityId/people/collection	GET /activities/:activityId/people/:collection	{"activityId":"activityId","collection":"collection"}
+ask	GET /people/userId/people/collection	GET /people/:userId/people/:collection	{"userId":"userId","collection":"collection"}
+ask	GET /people/userId/openIdConnect	GET /people/:userId/openIdConnect	{"userId":"userId"}
+ask	GET /people/userId/activities/collection	GET /people/:userId/activities/:collection	{"userId":"userId","collection":"collection"}
+ask	GET /activities/activityId	GET /activities/:activityId	{"activityId":"activityId"}
+ask	GET /activities	GET /activities	{}
+ask	GET /activities/activityId/comments	GET /activities/:activityId/comments	{"activityId":"activityId"}
+ask	GET /comments/commentId	GET /comments/:commentId	{"commentId":"commentId"}
+ask	POST /people/userId/moments/collection	POST /people/:userId/moments/:collection	{"userId":"userId","collection":"collection"}
+ask	GET /people/userId/moments/collection	GET /people/:userId/moments/:collection	{"userId":"userId","collection":"collection"}
+ask	DELETE /moments/id	DELETE /moments/:id	{"id":"id"}
+
+app	parse_test.go:14 parseAPI
+route	POST /1/classes/:className
+route	GET /1/classes/:className/:objectId
+route	PUT /1/classes/:className/:objectId
+route	GET /1/classes/:className
+route	DELETE /1/classes/:className/:objectId
+route	POST /1/users
+route	GET /1/login
+route	GET /1/users/:objectId
+route	PUT /1/users/:objectId
+route	GET /1/users
+route	DELETE /1/users/:objectId
+route	POST /1/requestPasswordReset
+route	POST /1/roles
+route	GET /1/roles/:objectId
+route	PUT /1/roles/:objectId
+route	GET /1/roles
+route	DELETE /1/roles/:objectId
+route	POST /1/files/:fileName
+route	POST /1/events/:eventName
+route	POST /1/push
+route	POST /1/installations
+route	GET /1/installations/:objectId
+route	PUT /1/installations/:objectId
+route	GET /1/installations
+route	DELETE /1/installations/:objectId
+route	POST /1/functions
+ask	POST /1/classes/className	POST /1/classes/:className	{"className":"className"}
+ask	GET /1/classes/className/objectId	GET /1/classes/:className/:objectId	{"className":"className","objectId":"objectId"}
+ask	PUT /1/classes/className/objectId	PUT /1/classes/:className/:objectId	{"className":"className","objectId":"objectId"}
+ask	GET /1/classes/className	GET /1/classes/:className	{"className":"className"}
+ask	DELETE /1/classes/className/objectId	DELETE /1/classes/:className/:objectId	{"className":"className","objectId":"objectId"}
+ask	POST /1/users	POST /1/users	{}
+ask	GET /1/login	GET /1/login	{}
+ask	GET /1/users/objectId	GET /1/users/:objectId	{"objectId":"objectId"}
+ask	PUT /1/users/objectId	PUT /1/users/:objectId	{"objectId":"objectId"}
+ask	GET /1/users	GET /1/users	{}
+ask	DELETE /1/users/objectId	DELETE /1/users/:objectId	{"objectId":"objectId"}
+ask	POST /1/requestPasswordReset	POST /1/requestPasswordReset	{}
+ask	POST /1/roles	POST /1/roles	{}
+ask	GET /1/roles/objectId	GET /1/roles/:objectId	{"objectId":"objectId"}
+ask	PUT /1/roles/objectId	PUT /1/roles/:objectId	{"objectId":"objectId"}
+ask	GET /1/roles	GET /1/roles	{}
+ask	DELETE /1/roles/objectId	DELETE /1/roles/:objectId	{"objectId":"objectId"}
+ask	POST /1/files/fileName	POST /1/files/:fileName	{"fileName":"fileName"}
+ask	POST /1/events/eventName	POST /1/events/:eventName	{"eventName":"eventName"}
+ask	POST /1/push	POST /1/push	{}
+ask	POST /1/installations	POST /1/installations	{}
+ask	GET /1/installations/objectId	GET /1/installations/:objectId	{"objectId":"objectId"}
+ask	PUT /1/installations/objectId	PUT /1/installations/:objectId	{"objectId":"objectId"}
+ask	GET /1/installations	GET /1/installations	{}
+ask	DELETE /1/installations/objectId	DELETE /1/installations/:objectId	{"objectId":"objectId"}
+ask	POST /1/functions	POST /1/functions	{}
+
+app	static_test.go:12 staticRoutes
+route	GET /
+route	GET /cmd.html
+route	GET /code.html
+route	GET /contrib.html
+route	GET /contribute.html
+route	GET /debugging_with_gdb.html
+route	GET /docs.html
+route	GET /effective_go.html
+route	GET /files.log
+route	GET /gccgo_contribute.html
+route	GET /gccgo_install.html
+route	GET /go-logo-black.png
+route	GET /go-logo-blue.png
+route	GET /go-logo-white.png
+route	GET /go1.1.html
+route	GET /go1.2.html
+route	GET /go1.html
+route	GET /go1compat.html
+route	GET /go_faq.html
+route	GET /go_mem.html
+route	GET /go_spec.html
+route	GET /help.html
+route	GET /ie.css
+route	GET /install-source.html
+route	GET /install.html
+route	GET /logo-153x55.png
+route	GET /Makefile
+route	GET /root.html
+route	GET /share.png
+route	GET /sieve.gif
+route	GET /tos.html
+route	GET /articles
+route	GET /articles/go_command.html
+route	GET /articles/index.html
+route	GET /articles/wiki
+route	GET /articles/wiki/edit.html
+route	GET /articles/wiki/final-noclosure.go
+route	GET /articles/wiki/final-noerror.go
+route	GET /articles/wiki/final-parsetemplate.go
+route	GET /articles/wiki/final-template.go
+route	GET /articles/wiki/final.go
+route	GET /articles/wiki/get.go
+route	GET /articles/wiki/http-sample.go
+route	GET /articles/wiki/index.html
+route	GET /articles/wiki/Makefile
+route	GET /articles/wiki/notemplate.go
+route	GET /articles/wiki/part1-noerror.go
+route	GET /articles/wiki/part1.go
+route	GET /articles/wiki/part2.go
+route	GET /articles/wiki/part3-errorhandling.go
+route	GET /articles/wiki/part3.go
+route	GET /articles/wiki/test.bash
+route	GET /articles/wiki/test_edit.good
+route	GET /articles/wiki/test_Test.txt.good
+route	GET /articles/wiki/test_view.good
+route	GET /articles/wiki/view.html
+route	GET /codewalk
+route	GET /codewalk/codewalk.css
+route	GET /codewalk/codewalk.js
+route	GET /codewalk/codewalk.xml
+route	GET /codewalk/functions.xml
+route	GET /codewalk/markov.go
+route	GET /codewalk/markov.xml
+route	GET /codewalk/pig.go
+route	GET /codewalk/popout.png
+route	GET /codewalk/run
+route	GET /codewalk/sharemem.xml
+route	GET /codewalk/urlpoll.go
+route	GET /devel
+route	GET /devel/release.html
+route	GET /devel/weekly.html
+route	GET /gopher
+route	GET /gopher/appenginegopher.jpg
+route	GET /gopher/appenginegophercolor.jpg
+route	GET /gopher/appenginelogo.gif
+route	GET /gopher/bumper.png
+route	GET /gopher/bumper192x108.png
+route	GET /gopher/bumper320x180.png
+route	GET /gopher/bumper480x270.png
+route	GET /gopher/bumper640x360.png
+route	GET /gopher/doc.png
+route	GET /gopher/frontpage.png
+route	GET /gopher/gopherbw.png
+route	GET /gopher/gophercolor.png
+route	GET /gopher/gophercolor16x16.png
+route	GET /gopher/help.png
+route	GET /gopher/pkg.png
+route	GET /gopher/project.png
+route	GET /gopher/ref.png
+route	GET /gopher/run.png
+route	GET /gopher/talks.png
+route	GET /gopher/pencil
+route	GET /gopher/pencil/gopherhat.jpg
+route	GET /gopher/pencil/gopherhelmet.jpg
+route	GET /gopher/pencil/gophermega.jpg
+route	GET /gopher/pencil/gopherrunning.jpg
+route	GET /gopher/pencil/gopherswim.jpg
+route	GET /gopher/pencil/gopherswrench.jpg
+route	GET /play
+route	GET /play/fib.go
+route	GET /play/hello.go
+route	GET /play/life.go
+route	GET /play/peano.go
+route	GET /play/pi.go
+route	GET /play/sieve.go
+route	GET /play/solitaire.go
+route	GET /play/tree.go
+route	GET /progs
+route	GET /progs/cgo1.go
+route	GET /progs/cgo2.go
+route	GET /progs/cgo3.go
+route	GET /progs/cgo4.go
+route	GET /progs/defer.go
+route	GET /progs/defer.out
+route	GET /progs/defer2.go
+route	GET /progs/defer2.out
+route	GET /progs/eff_bytesize.go
+route	GET /progs/eff_bytesize.out
+route	GET /progs/eff_qr.go
+route	GET /progs/eff_sequence.go
+route	GET /progs/eff_sequence.out
+route	GET /progs/eff_unused1.go
+route	GET /progs/eff_unused2.go
+route	GET /progs/error.go
+route	GET /progs/error2.go
+route	GET /progs/error3.go
+route	GET /progs/error4.go
+route	GET /progs/go1.go
+route	GET /progs/gobs1.go
+route	GET /progs/gobs2.go
+route	GET /progs/image_draw.go
+route	GET /progs/image_package1.go
+route	GET /progs/image_package1.out
+route	GET /progs/image_package2.go
+route	GET /progs/image_package2.out
+route	GET /progs/image_package3.go
+route	GET /progs/image_package3.out
+route	GET /progs/image_package4.go
+route	GET /progs/image_package4.out
+route	GET /progs/image_package5.go
+route	GET /progs/image_package5.out
+route	GET /progs/image_package6.go
+route	GET /progs/image_package6.out
+route	GET /progs/interface.go
+route	GET /progs/interface2.go
+route	GET /progs/interface2.out
+route	GET /progs/json1.go
+route	GET /progs/json2.go
+route	GET /progs/json2.out
+route	GET /progs/json3.go
+route	GET /progs/json4.go
+route	GET /progs/json5.go
+route	GET /progs/run
+route	GET /progs/slices.go
+route	GET /progs/timeout1.go
+route	GET /progs/timeout2.go
+route	GET /progs/update.bash
+ask	GET /	GET /	{}
+ask	GET /cmd.html	GET /cmd.html	{}
+ask	GET /code.html	GET /code.html	{}
+ask	GET /contrib.html	GET /contrib.html	{}
+ask	GET /contribute.html	GET /contribute.html	{}
+ask	GET /debugging_with_gdb.html	GET /debugging_with_gdb.html	{}
+ask	GET /docs.html	GET /docs.html	{}
+ask	GET /effective_go.html	GET /effective_go.html	{}
+ask	GET /files.log	GET /files.log	{}
+ask	GET /gccgo_contribute.html	GET /gccgo_contribute.html	{}
+ask	GET /gccgo_install.html	GET /gccgo_install.html	{}
+ask	GET /go-logo-black.png	GET /go-logo-black.png	{}
+ask	GET /go-logo-blue.png	GET /go-logo-blue.png	{}
+ask	GET /go-logo-white.png	GET /go-logo-white.png	{}
+ask	GET /go1.1.html	GET /go1.1.html	{}
+ask	GET /go1.2.html	GET /go1.2.html	{}
+ask	GET /go1.html	GET /go1.html	{}
+ask	GET /go1compat.html	GET /go1compat.html	{}
+ask	GET /go_faq.html	GET /go_faq.html	{}
+ask	GET /go_mem.html	GET /go_mem.html	{}
+ask	GET /go_spec.html	GET /go_spec.html	{}
+ask	GET /help.html	GET /help.html	{}
+ask	GET /ie.css	GET /ie.css	{}
+ask	GET /install-source.html	GET /install-source.html	{}
+ask	GET /install.html	GET /install.html	{}
+ask	GET /logo-153x55.png	GET /logo-153x55.png	{}
+ask	GET /Makefile	GET /Makefile	{}
+ask	GET /root.html	GET /root.html	{}
+ask	GET /share.png	GET /share.png	{}
+ask	GET /sieve.gif	GET /sieve.gif	{}
+ask	GET /tos.html	GET /tos.html	{}
+ask	GET /articles	GET /articles	{}
+ask	GET /articles/go_command.html	GET /articles/go_command.html	{}
+ask	GET /articles/index.html	GET /articles/index.html	{}
+ask	GET /articles/wiki	GET /articles/wiki	{}
+ask	GET /articles/wiki/edit.html	GET /articles/wiki/edit.html	{}
+ask	GET /articles/wiki/final-noclosure.go	GET /articles/wiki/final-noclosure.go	{}
+ask	GET /articles/wiki/final-noerror.go	GET /articles/wiki/final-noerror.go	{}
+ask	GET /articles/wiki/final-parsetemplate.go	GET /articles/wiki/final-parsetemplate.go	{}
+ask	GET /articles/wiki/final-template.go	GET /articles/wiki/final-template.go	{}
+ask	GET /articles/wiki/final.go	GET /articles/wiki/final.go	{}
+ask	GET /articles/wiki/get.go	GET /articles/wiki/get.go	{}
+ask	GET /articles/wiki/http-sample.go	GET /articles/wiki/http-sample.go	{}
+ask	GET /articles/wiki/index.html	GET /articles/wiki/index.html	{}
+ask	GET /articles/wiki/Makefile	GET /articles/wiki/Makefile	{}
+ask	GET /articles/wiki/notemplate.go	GET /articles/wiki/notemplate.go	{}
+ask	GET /articles/wiki/part1-noerror.go	GET /articles/wiki/part1-noerror.go	{}
+ask	GET /articles/wiki/part1.go	GET /articles/wiki/part1.go	{}
+ask	GET /articles/wiki/part2.go	GET /articles/wiki/part2.go	{}
+ask	GET /articles/wiki/part3-errorhandling.go	GET /articles/wiki/part3-errorhandling.go	{}
+ask	GET /articles/wiki/part3.go	GET /articles/wiki/part3.go	{}
+ask	GET /articles/wiki/test.bash	GET /articles/wiki/test.bash	{}
+ask	GET /articles/wiki/test_edit.good	GET /articles/wiki/test_edit.good	{}
+ask	GET /articles/wiki/test_Test.txt.good	GET /articles/wiki/test_Test.txt.good	{}
+ask	GET /articles/wiki/test_view.good	GET /articles/wiki/test_view.good	{}
+ask	GET /articles/wiki/view.html	GET /articles/wiki/view.html	{}
+ask	GET /codewalk	GET /codewalk	{}
+ask	GET /codewalk/codewalk.css	GET /codewalk/codewalk.css	{}
+ask	GET /codewalk/codewalk.js	GET /codewalk/codewalk.js	{}
+ask	GET /codewalk/codewalk.xml	GET /codewalk/codewalk.xml	{}
+ask	GET /codewalk/functions.xml	GET /codewalk/functions.xml	{}
+ask	GET /codewalk/markov.go	GET /codewalk/markov.go	{}
+ask	GET /codewalk/markov.xml	GET /codewalk/markov.xml	{}
+ask	GET /codewalk/pig.go	GET /codewalk/pig.go	{}
+ask	GET /codewalk/popout.png	GET /codewalk/popout.png	{}
+ask	GET /codewalk/run	GET /codewalk/run	{}
+ask	GET /codewalk/sharemem.xml	GET /codewalk/sharemem.xml	{}
+ask	GET /codewalk/urlpoll.go	GET /codewalk/urlpoll.go	{}
+ask	GET /devel	GET /devel	{}
+ask	GET /devel/release.html	GET /devel/release.html	{}
+ask	GET /devel/weekly.html	GET /devel/weekly.html	{}
+ask	GET /gopher	GET /gopher	{}
+ask	GET /gopher/appenginegopher.jpg	GET /gopher/appenginegopher.jpg	{}
+ask	GET /gopher/appenginegophercolor.jpg	GET /gopher/appenginegophercolor.jpg	{}
+ask	GET /gopher/appenginelogo.gif	GET /gopher/appenginelogo.gif	{}
+ask	GET /gopher/bumper.png	GET /gopher/bumper.png	{}
+ask	GET /gopher/bumper192x108.png	GET /gopher/bumper192x108.png	{}
+ask	GET /gopher/bumper320x180.png	GET /gopher/bumper320x180.png	{}
+ask	GET /gopher/bumper480x270.png	GET /gopher/bumper480x270.png	{}
+ask	GET /gopher/bumper640x360.png	GET /gopher/bumper640x360.png	{}
+ask	GET /gopher/doc.png	GET /gopher/doc.png	{}
+ask	GET /gopher/frontpage.png	GET /gopher/frontpage.png	{}
+ask	GET /gopher/gopherbw.png	GET /gopher/gopherbw.png	{}
+ask	GET /gopher/gophercolor.png	GET /gopher/gophercolor.png	{}
+ask	GET /gopher/gophercolor16x16.png	GET /gopher/gophercolor16x16.png	{}
+ask	GET /gopher/help.png	GET /gopher/help.png	{}
+ask	GET /gopher/pkg.png	GET /gopher/pkg.png	{}
+ask	GET /gopher/project.png	GET /gopher/project.png	{}
+ask	GET /gopher/ref.png	GET /gopher/ref.png	{}
+ask	GET /gopher/run.png	GET /gopher/run.png	{}
+ask	GET /gopher/talks.png	GET /gopher/talks.png	{}
+ask	GET /gopher/pencil	GET /gopher/pencil	{}
+ask	GET /gopher/pencil/gopherhat.jpg	GET /gopher/pencil/gopherhat.jpg	{}
+ask	GET /gopher/pencil/gopherhelmet.jpg	GET /gopher/pencil/gopherhelmet.jpg	{}
+ask	GET /gopher/pencil/gophermega.jpg	GET /gopher/pencil/gophermega.jpg	{}
+ask	GET /gopher/pencil/gopherrunning.jpg	GET /gopher/pencil/gopherrunning.jpg	{}
+ask	GET /gopher/pencil/gopherswim.jpg	GET /gopher/pencil/gopherswim.jpg	{}
+ask	GET /gopher/pencil/gopherswrench.jpg	GET /gopher/pencil/gopherswrench.jpg	{}
+ask	GET /play	GET /play	{}
+ask	GET /play/fib.go	GET /play/fib.go	{}
+ask	GET /play/hello.go	GET /play/hello.go	{}
+ask	GET /play/life.go	GET /play/life.go	{}
+ask	GET /play/peano.go	GET /play/peano.go	{}
+ask	GET /play/pi.go	GET /play/pi.go	{}
+ask	GET /play/sieve.go	GET /play/sieve.go	{}
+ask	GET /play/solitaire.go	GET /play/solitaire.go	{}
+ask	GET /play/tree.go	GET /play/tree.go	{}
+ask	GET /progs	GET /progs	{}
+ask	GET /progs/cgo1.go	GET /progs/cgo1.go	{}
+ask	GET /progs/cgo2.go	GET /progs/cgo2.go	{}
+ask	GET /progs/cgo3.go	GET /progs/cgo3.go	{}
+ask	GET /progs/cgo4.go	GET /progs/cgo4.go	{}
+ask	GET /progs/defer.go	GET /progs/defer.go	{}
+ask	GET /progs/defer.out	GET /progs/defer.out	{}
+ask	GET /progs/defer2.go	GET /progs/defer2.go	{}
+ask	GET /progs/defer2.out	GET /progs/defer2.out	{}
+ask	GET /progs/eff_bytesize.go	GET /progs/eff_bytesize.go	{}
+ask	GET /progs/eff_bytesize.out	GET /progs/eff_bytesize.out	{}
+ask	GET /progs/eff_qr.go	GET /progs/eff_qr.go	{}
+ask	GET /progs/eff_sequence.go	GET /progs/eff_sequence.go	{}
+ask	GET /progs/eff_sequence.out	GET /progs/eff_sequence.out	{}
+ask	GET /progs/eff_unused1.go	GET /progs/eff_unused1.go	{}
+ask	GET /progs/eff_unused2.go	GET /progs/eff_unused2.go	{}
+ask	GET /progs/error.go	GET /progs/error.go	{}
+ask	GET /progs/error2.go	GET /progs/error2.go	{}
+ask	GET /progs/error3.go	GET /progs/error3.go	{}
+ask	GET /progs/error4.go	GET /progs/error4.go	{}
+ask	GET /progs/go1.go	GET /progs/go1.go	{}
+ask	GET /progs/gobs1.go	GET /progs/gobs1.go	{}
+ask	GET /progs/gobs2.go	GET /progs/gobs2.go	{}
+ask	GET /progs/image_draw.go	GET /progs/image_draw.go	{}
+ask	GET /progs/image_package1.go	GET /progs/image_package1.go	{}
+ask	GET /progs/image_package1.out	GET /progs/image_package1.out	{}
+ask	GET /progs/image_package2.go	GET /progs/image_package2.go	{}
+ask	GET /progs/image_package2.out	GET /progs/image_package2.out	{}
+ask	GET /progs/image_package3.go	GET /progs/image_package3.go	{}
+ask	GET /progs/image_package3.out	GET /progs/image_package3.out	{}
+ask	GET /progs/image_package4.go	GET /progs/image_package4.go	{}
+ask	GET /progs/image_package4.out	GET /progs/image_package4.out	{}
+ask	GET /progs/image_package5.go	GET /progs/image_package5.go	{}
+ask	GET /progs/image_package5.out	GET /progs/image_package5.out	{}
+ask	GET /progs/image_package6.go	GET /progs/image_package6.go	{}
+ask	GET /progs/image_package6.out	GET /progs/image_package6.out	{}
+ask	GET /progs/interface.go	GET /progs/interface.go	{}
+ask	GET /progs/interface2.go	GET /progs/interface2.go	{}
+ask	GET /progs/interface2.out	GET /progs/interface2.out	{}
+ask	GET /progs/json1.go	GET /progs/json1.go	{}
+ask	GET /progs/json2.go	GET /progs/json2.go	{}
+ask	GET /progs/json2.out	GET /progs/json2.out	{}
+ask	GET /progs/json3.go	GET /progs/json3.go	{}
+ask	GET /progs/json4.go	GET /progs/json4.go	{}
+ask	GET /progs/json5.go	GET /progs/json5.go	{}
+ask	GET /progs/run	GET /progs/run	{}
+ask	GET /progs/slices.go	GET /progs/slices.go	{}
+ask	GET /progs/timeout1.go	GET /progs/timeout1.go	{}
+ask	GET /progs/timeout2.go	GET /progs/timeout2.go	{}
+ask	GET /progs/update.bash	GET /progs/update.bash	{}

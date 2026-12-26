@@ -1,0 +1,109 @@
+# From the tests of the URL Standard, from web-platform-tests: what a browser sends. LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	urltestdata.json what a browser sends
+route	GET /
+route	GET /:p1
+route	GET /:p1/:p2
+route	GET /:p1/:p2/:p3
+route	GET /:p1/:p2/:p3/:p4
+ask	GET /	GET /	{}
+ask	GET /bar;par?q=b	GET /:p1	{"p1":"bar;par"}
+ask	GET /foo/foo.com	GET /:p1/:p2	{"p1":"foo","p2":"foo.com"}
+ask	GET /foo/:foo.com	GET /:p1/:p2	{"p1":"foo","p2":":foo.com"}
+ask	GET /%20b%20?q=%20d%20	GET /:p1	{"p1":" b "}
+ask	GET /c	GET /:p1	{"p1":"c"}
+ask	GET /foo/bar	GET /:p1/:p2	{"p1":"foo","p2":"bar"}
+ask	GET /foo/:foo.com/	404	-
+ask	GET /foo/:	GET /:p1/:p2	{"p1":"foo","p2":":"}
+ask	GET /foo/:a	GET /:p1/:p2	{"p1":"foo","p2":":a"}
+ask	GET /foo/:/	404	-
+ask	GET /foo/:23	GET /:p1/:p2	{"p1":"foo","p2":":23"}
+ask	GET /:23	GET /:p1	{"p1":":23"}
+ask	GET /x	GET /:p1	{"p1":"x"}
+ask	GET /hello	GET /:p1	{"p1":"hello"}
+ask	GET /foo/::	GET /:p1/:p2	{"p1":"foo","p2":"::"}
+ask	GET /foo/::23	GET /:p1/:p2	{"p1":"foo","p2":"::23"}
+ask	GET /d	GET /:p1	{"p1":"d"}
+ask	GET /foo/:@c:29	GET /:p1/:p2	{"p1":"foo","p2":":@c:29"}
+ask	GET //@	404	-
+ask	GET /b:c/d@foo.com/	404	-
+ask	GET /bar	GET /:p1	{"p1":"bar"}
+ask	GET /path;a?q=?e	GET /:p1	{"p1":"path;a"}
+ask	GET /abcd?q=efgh?ijkl	GET /:p1	{"p1":"abcd"}
+ask	GET /abcd	GET /:p1	{"p1":"abcd"}
+ask	GET /foo/[61:24:74]:98	GET /:p1/:p2	{"p1":"foo","p2":"[61:24:74]:98"}
+ask	GET /foo/[61:27]/:foo	GET /:p1/:p2/:p3	{"p1":"foo","p2":"[61:27]","p3":":foo"}
+ask	GET /example.com/	404	-
+ask	GET /foo/example.com/	404	-
+ask	GET /a/b/c	GET /:p1/:p2/:p3	{"p1":"a","p2":"b","p3":"c"}
+ask	GET /a/%20/c	GET /:p1/:p2/:p3	{"p1":"a","p2":" ","p3":"c"}
+ask	GET /a%2fc	GET /:p1	{"p1":"a/c"}
+ask	GET /a/%2f/c	GET /:p1/:p2/:p3	{"p1":"a","p2":"/","p3":"c"}
+ask	GET /foo	GET /:p1	{"p1":"foo"}
+ask	GET /.foo	GET /:p1	{"p1":".foo"}
+ask	GET /foo/	404	-
+ask	GET /foo/..bar	GET /:p1/:p2	{"p1":"foo","p2":"..bar"}
+ask	GET /foo/ton	GET /:p1/:p2	{"p1":"foo","p2":"ton"}
+ask	GET /a	GET /:p1	{"p1":"a"}
+ask	GET /ton	GET /:p1	{"p1":"ton"}
+ask	GET /foo/%2e%2	400	-
+ask	GET /%2e.bar	GET /:p1	{"p1":"..bar"}
+ask	GET //	404	-
+ask	GET /foo/bar/	404	-
+ask	GET /%20foo	GET /:p1	{"p1":" foo"}
+ask	GET /foo%	400	-
+ask	GET /foo%2	400	-
+ask	GET /foo%2zbar	400	-
+ask	GET /foo%2%C3%82%C2%A9zbar	400	-
+ask	GET /foo%41%7a	GET /:p1	{"p1":"fooAz"}
+ask	GET /foo%C2%91%91	400	-
+ask	GET /foo%00%51	400	-
+ask	GET /(%28:%3A%29)	GET /:p1	{"p1":"((::))"}
+ask	GET /%3A%3a%3C%3c	GET /:p1	{"p1":"::<<"}
+ask	GET /foobar	GET /:p1	{"p1":"foobar"}
+ask	GET //foo//bar	404	-
+ask	GET /%7Ffp3%3Eju%3Dduvgw%3Dd	GET /:p1	{"p1":"\u007ffp3>ju=duvgw=d"}
+ask	GET /@asdf%40	GET /:p1	{"p1":"@asdf@"}
+ask	GET /%E4%BD%A0%E5%A5%BD%E4%BD%A0%E5%A5%BD	GET /:p1	{"p1":"你好你好"}
+ask	GET /%E2%80%A5/foo	GET /:p1/:p2	{"p1":"‥","p2":"foo"}
+ask	GET /%EF%BB%BF/foo	GET /:p1/:p2	{"p1":"\ufeff","p2":"foo"}
+ask	GET /%E2%80%AE/foo/%E2%80%AD/bar	GET /:p1/:p2/:p3/:p4	{"p1":"\u202e","p2":"foo","p3":"\u202d","p4":"bar"}
+ask	GET /foo?q=bar=baz	GET /:p1	{"p1":"foo"}
+ask	GET /foo%2Ehtml	GET /:p1	{"p1":"foo.html"}
+ask	GET /foo/html	GET /:p1/:p2	{"p1":"foo","p2":"html"}
+ask	GET /aaa/?q=query	404	-
+ask	GET /test.txt	GET /:p1	{"p1":"test.txt"}
+ask	GET /aaa/test.txt	GET /:p1/:p2	{"p1":"aaa","p2":"test.txt"}
+ask	GET /%E4%B8%AD/test.txt	GET /:p1/:p2	{"p1":"中","p2":"test.txt"}
+ask	GET /?q=foo	GET /	{}
+ask	GET /foo/%7Fjavascript:alert(1)	GET /:p1/:p2	{"p1":"foo","p2":"\u007fjavascript:alert(1)"}
+ask	GET /%7F	GET /:p1	{"p1":"\u007f"}
+ask	GET /%EF%BF%BD?q=%EF%BF%BD	GET /:p1	{"p1":"�"}
+ask	GET /@ogle.com	GET /:p1	{"p1":"@ogle.com"}
+ask	GET /?q=q=%F0%9F%94%A5	GET /	{}
+ask	GET /%60%7B%7D?q=`{}	GET /:p1	{"p1":"`{}"}
+ask	GET /?q=%27	GET /	{}
+ask	GET /some/path	GET /:p1/:p2	{"p1":"some","p2":"path"}
+ask	GET /smth	GET /:p1	{"p1":"smth"}
+ask	GET /relative_import.html	GET /:p1	{"p1":"relative_import.html"}
+ask	GET /?q=foo=%7B%22abc%22	GET /	{}
+ask	GET /jqueryui@1.2.3	GET /:p1	{"p1":"jqueryui@1.2.3"}
+ask	GET /path?q=query	GET /:p1	{"p1":"path"}
+ask	GET /foo/bar?q=a=b%26c=d	GET /:p1/:p2	{"p1":"foo","p2":"bar"}
+ask	GET /foo/bar?q=?a=b%26c=d	GET /:p1/:p2	{"p1":"foo","p2":"bar"}
+ask	GET /baz?q=qux	GET /:p1	{"p1":"baz"}
+ask	GET /test?q=%22	GET /:p1	{"p1":"test"}
+ask	GET /test	GET /:p1	{"p1":"test"}
+ask	GET /test?q=%3C	GET /:p1	{"p1":"test"}
+ask	GET /test?q=%3E	GET /:p1	{"p1":"test"}
+ask	GET /test?q=%E2%8C%A3	GET /:p1	{"p1":"test"}
+ask	GET /test?q=%23%23	GET /:p1	{"p1":"test"}
+ask	GET /test?q=%GH	400	-
+ask	GET /test?q=a	GET /:p1	{"p1":"test"}
+ask	GET /path%7B%7Fpath.html?q=query%27%7F=query	GET /:p1	{"p1":"path{\u007fpath.html"}
+ask	GET /%00y	400	-
+ask	GET /?q=%00y	400	-
+ask	GET /%EF%BF%BFy	GET /:p1	{"p1":"\uffffy"}
+ask	GET /?q=%EF%BF%BFy	GET /	{}
+ask	GET /%22quoted%22	GET /:p1	{"p1":"\"quoted\""}
+ask	GET /path	GET /:p1	{"p1":"path"}

@@ -1,0 +1,57 @@
+# From the tests of the URL Pattern Standard, from web-platform-tests. LICENSES says who wrote them, and router_suite.odin what the columns mean.
+
+app	urlpatterntestdata.json:3 [{"pathname": "/foo/bar"}]
+route	GET /foo/bar
+ask	GET /foo/bar	GET /foo/bar	{}
+ask	GET /foo/ba	404	-
+ask	GET /foo/bar/	404	-
+ask	GET /foo/bar/baz	404	-
+
+app	urlpatterntestdata.json:252 [{"pathname": "/foo/:bar"}]
+route	GET /foo/:bar
+ask	GET /foo/bar	GET /foo/:bar	{"bar":"bar"}
+ask	GET /foo/index.html	GET /foo/:bar	{"bar":"index.html"}
+ask	GET /foo/bar/	404	-
+ask	GET /foo/	404	-
+
+app	urlpatterntestdata.json:334 [{"pathname": "/foo/(.*)"}]
+ask	GET /foo	404	-
+ask	GET /foo/	404	-
+ask	GET /foobar	404	-
+ask	GET /foo/bar/baz	404	-
+ask	GET /fo	404	-
+
+app	urlpatterntestdata.json:920 [{"pathname": "/:café"}]
+route	GET /:café
+ask	GET /foo	GET /:café	{"café":"foo"}
+
+app	urlpatterntestdata.json:1286 [{"pathname": "/foo/bar"}]
+route	GET /foo/bar
+ask	GET /foo/./bar	404	-	URLPattern: a browser takes . and .. out of a path before it sends it
+
+app	urlpatterntestdata.json:1293 [{"pathname": "/foo/baz"}]
+route	GET /foo/baz
+ask	GET /foo/bar/../baz	404	-	URLPattern: a browser takes . and .. out of a path before it sends it
+
+app	urlpatterntestdata.json:1336 [{"pathname": "/foo/../bar"}]
+route	GET /foo/../bar
+ask	GET /bar	404	-	URLPattern: it takes . and .. out of a pattern too
+
+app	urlpatterntestdata.json:1403 [{"pathname": "foo/bar"}]
+ask	GET /foo/bar	404	-
+
+app	urlpatterntestdata.json:1498 [{"pathname": "/foo!"}]
+route	GET /foo!
+ask	GET /foo!	GET /foo!	{}
+
+app	urlpatterntestdata.json:2988 [{"pathname": "/([[a-z]--a])"}]
+ask	GET /a	404	-
+ask	GET /3	404	-
+
+app	urlpattern-compare-test-data.json:15 which is closer
+route	GET /foo/bar
+route	GET /foo/:bar
+ask	GET /foo/bar	GET /foo/bar	{}
+
+app	urlpatterntestdata.json:2427 [{"pathname": "/:id/:id"}]
+add	GET /:id/:id	opens	-	URLPattern: it refuses two parameters with one name. Here every request is a 400
