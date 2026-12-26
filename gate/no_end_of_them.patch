@@ -1,0 +1,17 @@
+As many WebSockets as anybody wants, until no request finds a file for itself.
+
+expect: test FAILED
+first: runik/live
+shows: expected answer_to(&trial) to be 503, got 101
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -127,7 +127,7 @@
+ take_place :: proc(address: ^Address, data: rawptr) -> ^Connection {
+ 	w := &worker
+ 	hub := address.hub
+-	if sync.atomic_add(&hub.open, 1) >= hub.most {
++	if sync.atomic_add(&hub.open, 1) >= 1 << 30 {
+ 		sync.atomic_sub(&hub.open, 1)
+ 		return nil
+ 	}

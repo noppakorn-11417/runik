@@ -1,0 +1,19 @@
+Clients that are connected send most of a large message and stop. Each of them gets the memory for it, however much the others
+hold already.
+
+expect: test FAILED
+first: runik/live
+shows: :a_thread_gives_no_more_than_it_has()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -122,9 +122,6 @@
+ @(private)
+ move_to_own :: proc(c: ^Connection, size: int) -> (ok: bool) {
+ 	d := &c.codec
+-	if !http.has_room(held_by(c), size) {
+-		return false
+-	}
+ 	memory, err := http.lend(size)
+ 	if err != nil {
+ 		return false

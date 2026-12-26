@@ -1,0 +1,17 @@
+A client that takes nothing of what waits for it is never closed.
+
+expect: test FAILED
+first: runik/live
+shows: expected sync.atomic_load(&trial.ended) to be 3, got 2
+
+--- a/runik/live/heartbeat.odin
++++ b/runik/live/heartbeat.odin
+@@ -46,7 +46,7 @@
+ 	waits := c.writing != nil
+ 	is_alive := time.Duration(now() - c.heard) < worker.period / 2
+ 	if waits {
+-		is_alive = time.Duration(c.taken) * time.Second / TAKES_A_SECOND >= worker.period
++		is_alive = true
+ 	}
+ 	c.taken = 0
+ 	switch {

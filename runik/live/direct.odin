@@ -21,24 +21,42 @@ now :: #force_inline proc "contextless" () -> i64 {
 	return time.tick_now()._nsec
 }
 
-// wait asks to be called when more comes, unless nothing of this connection may be read now.
+// wait asks to be called when more comes, unless nothing of this connection may be read now. For the rest of a message
+// it does not wait for ever.
 @(private)
 wait :: proc(c: ^Connection) {
-	if c.reading == nil && c.flags & {.Busy, .Full, .Due, .Leaving, .Over} == {} {
-		c.reading = nbio.poll_poly(c.socket, {.Receive}, c, proc(_: ^nbio.Operation, c: ^Connection) {
-			c.reading = nil
-			if .Leaving not_in c.flags {
-				receive(c)
-			}
-		})
+	if c.reading != nil || c.flags & {.Busy, .Full, .Due, .Leaving, .Over} != {} {
+		return
 	}
+	left := nbio.NO_TIMEOUT
+	if c.codec.buf != nil {
+		if c.began == 0 {
+			c.began = now()
+		}
+		// What came fast saves up nothing: from the last byte on, nobody has longer than `patience`.
+		earned := time.Duration(unread(&c.codec)) * time.Second / BYTES_A_SECOND
+		c.began = min(c.began, now() - i64(earned))
+		left = c.address.hub.patience + earned - time.Duration(now() - c.began)
+		if left <= 0 {
+			leave(c, TOO_SLOW)
+			return
+		}
+	}
+	c.reading = nbio.poll_poly(c.socket, {.Receive}, c, proc(op: ^nbio.Operation, c: ^Connection) {
+		c.reading = nil
+		switch {
+		case .Leaving in c.flags:
+		case op.poll.result == .Timeout: wait(c)
+		case:                            receive(c)
+		}
+	}, timeout = left)
 }
 
 @(private)
 receive :: proc(c: ^Connection) {
 	space, ok := make_room_to_receive(c)
 	if !ok {
-		close(c)
+		leave(c, NO_ROOM)
 		return
 	}
 	n, err := net.recv_tcp(c.socket, space)
@@ -56,6 +74,7 @@ receive :: proc(c: ^Connection) {
 	case:
 		c.codec.tail += u32(n)
 		c.heard = now()
+		c.flags -= {.Asked}
 		read(c)
 	}
 }
@@ -103,6 +122,9 @@ unread :: proc(d: ^ws.Decoder) -> u32 {
 @(private)
 move_to_own :: proc(c: ^Connection, size: int) -> (ok: bool) {
 	d := &c.codec
+	if !http.has_room(held_by(c), size) {
+		return false
+	}
 	memory, err := http.lend(size)
 	if err != nil {
 		return false
@@ -125,9 +147,10 @@ put_away :: proc(c: ^Connection) {
 	}
 	if ws.drained(d) || c.flags & {.Leaving, .Over} != {} {
 		give_back(c)
+		c.began = 0
 	} else if d.buf == worker.shared && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
 		give_back(c)
-		close(c)
+		say_goodbye(c, NO_ROOM)
 	}
 }
 
@@ -150,6 +173,7 @@ flush :: proc(c: ^Connection) {
 	if o.start < o.end {
 		n, err := net.send_tcp(c.socket, o.data[o.start:o.end])
 		o.start += u32(n)
+		c.taken += n
 		if o.start < o.end {
 			if err != .Would_Block && err != .Interrupted {
 				close(c)

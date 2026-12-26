@@ -322,7 +322,15 @@ _has_room :: proc(c: ^Connection) -> bool {
 	for block := c.transaction_arena.tail; block != nil; block = block.prev {
 		own += len(block.data)
 	}
-	most := _td.s.opts.memory / 2 if own > 2 * ARENA_SIZE else _td.s.opts.memory
+	return has_room(own)
+}
+
+/*
+Says whether somebody who holds `own` bytes of this server thread may take `more` with `lend`. It is the same for a connection
+that was taken over as for a request.
+*/
+has_room :: proc(own: int, more := 0) -> bool {
+	most := _td.s.opts.memory / 2 if own + more > 2 * ARENA_SIZE else _td.s.opts.memory
 	others := _td.held - own
 	if others <= most {
 		_td.is_full &&= others > most / 2
@@ -336,7 +344,7 @@ _has_room :: proc(c: ^Connection) -> bool {
 _say_full :: proc() {
 	if !_td.is_full {
 		_td.is_full = true
-		log.warnf("the requests of a thread hold %M, which is all that they may. Those that need more get a 503 until there is room again", _td.held)
+		log.warnf("the requests and WebSockets of a thread hold %M, which is all that they may. Those that need more get a 503 until there is room again", _td.held)
 	}
 }
 
