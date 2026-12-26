@@ -1,0 +1,17 @@
+A WebSocket forgets with which headers it was asked for, and every message lacks them.
+
+expect: test FAILED
+first: runik
+shows: :the_headers_of_a_websocket_are_for_all_messages()]
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -103,7 +103,7 @@
+ 	{
+ 		context.allocator = allocator_of(&talk.own)
+ 		talk.target = strings.clone(ctx.req.line.target)
+-		if who.route.messages && who.route.reads {
++		if false && who.route.messages && who.route.reads {
+ 			talk.headers = keep_headers(who.route, &ctx.req.headers)
+ 		}
+ 	}

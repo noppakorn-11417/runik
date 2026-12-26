@@ -1,0 +1,17 @@
+A header of an answer lies in the memory of the sandbox, where the next turn writes over it before it goes out.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :headers_are_the_same_in_the_sandbox()]
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -172,7 +172,7 @@
+ 		return reflect.enum_name_from_value_any(value)
+ 	}
+ 	text = as_text(value) or_return
+-	return strings.clone(text), true
++	return text, true
+ }
+ 
+ @(private = "file")

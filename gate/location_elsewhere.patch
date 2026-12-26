@@ -1,0 +1,17 @@
+A handler sends the browser to `input.next`, and `//example.com` is a path that leads to another site.
+
+expect: test FAILED
+first: runik
+shows: :what_cannot_stand_in_a_header_fails()] /on with "//example.com"
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -186,7 +186,7 @@
+ 		switch {
+ 		case strings.contains_any(text, ` \`) || text == "":
+ 			return "and that is no address"
+-		case !header.is_anywhere && (text[0] != '/' || strings.has_prefix(text, "//")):
++		case !header.is_anywhere && text[0] != '/':
+ 			return "and that is no path of this app. When it may be another site, the contract says so: `@header location: url`"
+ 		}
+ 	case "etag":

@@ -6,10 +6,10 @@ shows: :a_wish_for_a_socket_counts_once()]
 
 --- a/runik/serve.odin
 +++ b/runik/serve.odin
-@@ -242,6 +242,9 @@
+@@ -278,6 +278,9 @@
  		over   = answered,
  	}
- 	fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body))
+ 	fits := read_turn(&turn, admitted, method, ctx.req.line.target, &ctx.req.headers, string(body))
 +	if fits && known == nil {
 +		_, fits = count_turn(&turn)
 +	}

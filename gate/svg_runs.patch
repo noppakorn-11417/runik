@@ -1,0 +1,17 @@
+An answer that is an SVG runs the scripts in it in the name of the app, for whoever opens its address.
+
+expect: test FAILED
+first: runik
+shows: :an_answer_has_a_status_and_headers()] GET /drawing
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -258,7 +258,7 @@
+ 	}
+ 	if r.content != "" {
+ 		http.set_header(ctx, "X-Content-Type-Options", "nosniff")
+-		if runs_scripts(r.content) {
++		if false && runs_scripts(r.content) {
+ 			// Opened by itself it would run in the name of the app. This one is on top of what the contract may say.
+ 			http.headers_add(&ctx.res.headers, "Content-Security-Policy", "sandbox")
+ 		}

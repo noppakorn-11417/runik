@@ -1,0 +1,17 @@
+A handler says that everybody may share an answer that is for the one who is logged in, and a cache in front of the app gives it to the next who asks.
+
+expect: test FAILED
+first: runik
+shows: :what_cannot_stand_in_a_header_fails()] /mine/caching with "public"
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -195,7 +195,7 @@
+ 			return "and an ETag is a text in quotes, as in `\"v5\"`"
+ 		}
+ 	case "cache-control":
+-		if r.caller != nil && !stays_with_caller(text) {
++		if false && r.caller != nil && !stays_with_caller(text) {
+ 			return "and who is logged in gets an answer of their own, so it says private or no-store"
+ 		}
+ 	}

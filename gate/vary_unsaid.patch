@@ -1,0 +1,17 @@
+An answer depends on a header of the request, and does not say so. A cache gives it to somebody who has sent another one.
+
+expect: test FAILED
+first: runik
+shows: :a_get_says_which_headers_it_reads()]
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -430,7 +430,7 @@
+ 			append(&names, field.name)
+ 		}
+ 	}
+-	r.varies = strings.join(names[:], ", ")
++	r.varies = strings.clone("")
+ }
+ 
+ // note_names puts together what the pages of other sites may send and read, see cookie.odin.

@@ -6,12 +6,11 @@ shows: the document has no step
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -98,7 +98,7 @@
-   const loggedOut = contract.lookUp && Object.values(document.paths[contract.lookUp.path])[0].responses["401"]?.content["application/json"].schema;
+@@ -124,7 +124,6 @@
+   for (const step of contract.steps) {
+     const { parameters = [] } = Object.values(document.paths[step.path])[0];
+     headersOf.set(step, parameters.filter((parameter) => parameter.in === "header"));
+-    delete document.paths[step.path];
+   }
  
-   const hasCookies = contract.operations.some(({ takes, gives }) => takes.includes("Cookie") || gives === "Cookie");
--  for (const { path } of contract.steps) delete document.paths[path];
-+
- 
-   for (const { pattern, input, page, takes, login, gives, limit } of contract.operations) {
-     const [verb, path] = pattern.split(" ");
+   for (const { pattern, verb: written, input, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {

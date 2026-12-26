@@ -6,12 +6,12 @@ shows: :a_room_is_named_by_its_values()]
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -1225,7 +1225,7 @@
+@@ -1239,7 +1239,7 @@
  		return
  	}
- 	kind := body_kind(type_info_of(t.route.data))
--	if (t.route.page == nil && kind == .Json) || t.route.hears != nil || t.app.tries {
-+	if (t.route.page == nil && kind == .Json) || t.app.tries {
+ 	kind := Body.Json if r.shape.body == nil else body_kind(r.shape.body)
+-	if (r.page == nil && kind == .Json && !has_headers) || r.hears != nil || t.app.tries {
++	if (r.page == nil && kind == .Json && !has_headers) || t.app.tries {
  		ok: bool
- 		if t.out.response, ok = to_json({data, t.route.data}); !ok {
+ 		if t.out.response, ok = to_json({data, r.data}); !ok {
  			fail(t, "the response holds " + UNWRITABLE)

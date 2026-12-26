@@ -1,0 +1,17 @@
+A handler reads the token of its caller out of the header, and can log it, keep it, or send it back.
+
+expect: test FAILED
+first: emitter
+shows: the header authorization has the token of the caller in it
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -533,7 +533,7 @@
+   // A header that a request brings, as a field of the input.
+   function readHeader(property, kind) {
+     const wire = headerName(property);
+-    const reason = wire.startsWith("sec-websocket-") ? OF_CONNECTION : wire !== "authorization" || tokens.size > 0 ? NOT_READ[wire] : undefined;
++    const reason = wire.startsWith("sec-websocket-") ? OF_CONNECTION : wire !== "authorization" ? NOT_READ[wire] : undefined;
+     if (reason !== undefined) {
+       contradict(property, `the header ${wire} ${reason}`);
+       return { name: snake(property.name), wire, type: "string", rule: "", docs: [], isOneValue: true, from: "header" };

@@ -7,12 +7,12 @@ shows: :a_wrong_address_gets_no_websocket()]
 
 --- a/runik/messages.odin
 +++ b/runik/messages.odin
-@@ -65,7 +65,7 @@
- 		return refuse(501, "not_implemented", wish.why)
- 	case .Open:
+@@ -62,7 +62,7 @@
+ 	if out, is_wrong := wrong_wish(ctx, wish); is_wrong {
+ 		return out
  	}
--	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" {
-+	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" && who.route.whole >= 0 {
+-	if problem := wrong_address(who.route, ctx.req.line.target, &ctx.req.headers); problem != "" {
++	if problem := wrong_address(who.route, ctx.req.line.target, &ctx.req.headers); problem != "" && who.route.whole >= 0 {
  		return refuse(400, "invalid", problem)
  	}
- 
+ 	talk := new(Talk, store_allocator())

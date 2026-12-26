@@ -6,9 +6,13 @@ shows: no story shows GET /teams/:team/notes failing with 403 no_member
 
 --- a/apps/teams/stories/teams.tsv
 +++ b/apps/teams/stories/teams.tsv
-@@ -9,5 +9,3 @@
+@@ -7,9 +7,7 @@
+ # Who is a member of another team only, or of none, hears nothing.
+ 2026-12-25T09:00:05Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":7}	200	[{"id":3003,"team":7,"title":"bread"},{"id":3001,"team":7,"title":"eggs"}]	-
  2026-12-25T09:00:06Z	{"login":1002,"user":2,"role":"admin"}	GET /teams/:team/notes	{"team":8}	200	[{"id":3002,"team":8,"title":"milk"}]	-
 -2026-12-25T09:00:07Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":8}	403	{"error":"no_member","message":"this is not your team"}	-
  2026-12-25T09:00:08Z	{"login":1001,"user":1,"role":"member"}	POST /teams/:team/notes	{"team":8,"title":"mine"}	403	{"error":"no_member","message":"this is not your team"}	-
 -2026-12-25T09:00:09Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes	{"team":1}	403	{"error":"no_member","message":"this is not your team"}	-
- # Without a login nobody gets that far, and the framework answers.
+ # One note has an address of its own, below its team and no other.
+ 2026-12-25T09:00:09Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id	{"team":7,"id":3003}	200	{"etag":"\"3003\"","note":{"id":3003,"team":7,"title":"bread"}}	-
+ 2026-12-25T09:00:09Z	{"login":1002,"user":2,"role":"admin"}	GET /teams/:team/notes/:id	{"team":7,"id":3002}	404	{"error":"no_such_note","message":"this team has no such note"}	-

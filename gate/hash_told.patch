@@ -6,12 +6,12 @@ shows: the hash of a password stays in its table, and Resident holds one
 
 --- a/runik-tsp/src/read.js
 +++ b/runik-tsp/src/read.js
-@@ -835,7 +835,7 @@
-       return { data: "", errors, taken, failures: named };
+@@ -1196,7 +1196,7 @@
+         errors, taken, failures: named,
+       };
      }
-     if (gives !== undefined && pages.has(op)) contradict(op, "a token goes out alone, and not in a page");
--    keepHash(answers[0], op);
-+    if (isPassword(answers[0])) keepHash(answers[0], op);
+-    keepHash(succeeds, op);
++    if (isPassword(succeeds)) keepHash(succeeds, op);
      // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-     return { data: isVoidType(answers[0]) ? "" : odinType(answers[0], op), errors, taken, failures: named, gives };
+     return { data: isVoidType(succeeds) ? "" : odinType(succeeds, op), says: [], errors, taken, failures: named, gives, hears: hearsThen };
    }

@@ -1,0 +1,17 @@
+A client puts into the body what comes in a header. A proxy in front that sets or takes away this header is passed by.
+
+expect: test FAILED
+first: runik
+shows: :a_header_is_a_field_of_the_input()]
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -127,7 +127,7 @@
+ 		return false
+ 	}
+ 	for i in 0 ..< int(fields.field_count) {
+-		if given[i] && !before[i] && r.fields[i].place != "" {
++		if given[i] && !before[i] && r.fields[i].place == "query" {
+ 			return wrong(reader, fmt.aprintf("%s: this comes in %s, not in the body", r.fields[i].name, "a header" if r.fields[i].place == "header" else "the query"))
+ 		}
+ 	}

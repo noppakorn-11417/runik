@@ -1,0 +1,17 @@
+A step wants a header, and the OpenAPI document does not say so. A client that is made from it gets a 400 every time.
+
+expect: test FAILED
+first: emitter
+shows: the document says which headers come and go
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -134,7 +134,7 @@
+     const { responses } = operation;
+     for (const parameter of [...before, ...after].flatMap((step) => headersOf.get(step))) {
+       const { parameters } = operation;
+-      if (!parameters.some(({ in: place, name }) => place === "header" && name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
++      if (!parameters.some(({ in: place, name }) => true || name.toLowerCase() === parameter.name.toLowerCase())) parameters.push(parameter);
+     }
+     if (verb === "WS") {
+       if (input.length > 0) alsoAnswers(responses, 400);
