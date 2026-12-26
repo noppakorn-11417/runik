@@ -1,6 +1,6 @@
 # runik
 
-[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1, the two of the Database board and the three of WebSocket, and the suites that look at the protocol of both.
+[Runik](https://github.com/noppakorn-11417/runik) is a web framework for [Odin](https://odin-lang.org). It runs the ten scored profiles of HTTP/1.1 and `uneven-con`, the two of the Database board and the three of WebSocket, and the suites that look at the protocol of both.
 
 | File | What it is |
 |---|---|
@@ -31,7 +31,7 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## Where it is not the documented way
 
-- **Mode `tuned`:** the framework has no release yet, so the image pins a commit of its main branch. Odin is release dev-2026-12a, without patches. The entry becomes `standard` with the first release of the framework.
+- **Mode `tuned`:** the image is built from release v0.1.0 of the framework, by its commit, and with release dev-2026-12a of Odin. Neither has a patch. But two of the options below, `--quiet` and `--compress`, are not the defaults, and the documents of the framework say what they do without recommending them for production.
 - **Its options**, all in `serve.sh`:
   - `--quiet`: no line for each request. The default writes one.
   - `--compress`: brotli or gzip for a client that takes it. The default is off, because of BREACH. The levels are the framework's.
