@@ -913,6 +913,25 @@ the_server_does_not_repeat_itself :: proc(t: ^testing.T) {
 	testing.expect_value(t, said(here, at(24)), [2]int{0, 0})
 }
 
+// What a lot of requests are the reason for comes once in ten seconds as well, and says how many there were.
+@(test)
+a_flood_does_not_fill_the_log :: proc(t: ^testing.T) {
+	said, another: Last_Said
+	may :: proc(said: ^Last_Said, milliseconds: i64) -> [2]int {
+		more, is_time := may_say(said, {1e9 + 1e6 * milliseconds})
+		return {int(is_time), more}
+	}
+	testing.expect_value(t, may(&said, 0), [2]int{1, 0})
+	for i in 0 ..< i64(1000) {
+		testing.expect_value(t, may(&said, i), [2]int{0, 0})
+	}
+	testing.expect_value(t, may(&another, 1000), [2]int{1, 0})
+	testing.expect_value(t, may(&said, 9_999), [2]int{0, 0})
+	testing.expect_value(t, may(&said, 10_000), [2]int{1, 1001})
+	testing.expect_value(t, may(&said, 10_001), [2]int{0, 0})
+	testing.expect_value(t, may(&said, 90_000), [2]int{1, 1})
+}
+
 // The requests of a thread hold as much memory as they may and no more, 64 MB here, and large ones half of that. Whoever
 // goes beyond hears 503, everybody else is answered, and when the large requests are over there is room again. A body
 // is one piece of memory, however it comes: a body in chunks of one byte took fifty times its size.

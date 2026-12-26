@@ -307,6 +307,45 @@ write_gathered :: proc() {
 	}
 }
 
+// Last_Said is when a line was written last that a lot of requests can be the reason for.
+@(private)
+Last_Said :: struct {
+	at:   i64, // on the clock of tick_now, 0 before the first time
+	more: int, // requests since then
+}
+
+// say_once writes a line about a request, and that once in ten seconds for each `said`: whoever sends a lot of requests
+// must not fill the log.
+@(private)
+say_once :: proc(said: ^Last_Said, now: Time, id: u64, r: ^Route, status: int, why: string) {
+	more, is_time := may_say(said, tick_now())
+	if !is_time {
+		return
+	}
+	text, _ := time_text(now)
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "%s %s %s %d warn runik: %s", text, request_id(id), r.pattern, status, why)
+	if more > 0 {
+		fmt.sbprintf(&b, " (and %d more requests since it said so last)", more)
+	}
+	strings.write_byte(&b, '\n')
+	write_out(b.buf[:])
+}
+
+// may_say is whether it is time for such a line again, for one thread of all that ask, and how many requests there were
+// since the last one.
+@(private)
+may_say :: proc(said: ^Last_Said, now: time.Tick) -> (more: int, is_time: bool) {
+	last := sync.atomic_load_explicit(&said.at, .Relaxed)
+	if last == 0 || time.tick_diff({last}, now) >= 10 * time.Second {
+		if _, is_mine := sync.atomic_compare_exchange_strong(&said.at, last, now._nsec); is_mine {
+			return sync.atomic_exchange(&said.more, 0), true
+		}
+	}
+	sync.atomic_add_explicit(&said.more, 1, .Relaxed)
+	return 0, false
+}
+
 // log_of_server is context.logger of the threads of core:http/server outside a turn. Only the server writes
 // there, when it cannot take a connection and the like.
 @(private)
