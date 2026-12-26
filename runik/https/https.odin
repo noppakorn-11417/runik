@@ -3,7 +3,8 @@
 //
 // A connection stays on the event loop of the thread that accepted it. OpenSSL reads and writes the socket,
 // which does not block, and when it would block the connection waits with nbio.poll: no thread waits for a
-// client, and a handshake that stalls ends when its time is up.
+// client, and a handshake that stalls ends when its time is up. Nor does a client keep the thread by sending without end:
+// OpenSSL reads through read_some, which ends that.
 //
 // What a server that is open to the internet wants, and nothing to choose:
 //
@@ -122,6 +123,16 @@ Libssl :: struct {
 	SSL_new:                            proc "c" (ctx: rawptr) -> rawptr,
 	SSL_free:                           proc "c" (s: rawptr),
 	SSL_set_fd:                         proc "c" (s: rawptr, fd: c.int) -> c.int,
+	SSL_set0_rbio:                      proc "c" (s: rawptr, bio: rawptr),
+	BIO_meth_new:                       proc "c" (type: c.int, name: cstring) -> rawptr,
+	BIO_meth_set_read:                  proc "c" (method: rawptr, read: proc "c" (bio: rawptr, out: rawptr, n: c.int) -> c.int) -> c.int,
+	BIO_meth_set_ctrl:                  proc "c" (method: rawptr, ctrl: proc "c" (bio: rawptr, cmd: c.int, larg: c.long, parg: rawptr) -> c.long) -> c.int,
+	BIO_new:                            proc "c" (method: rawptr) -> rawptr,
+	BIO_set_data:                       proc "c" (bio: rawptr, data: rawptr),
+	BIO_get_data:                       proc "c" (bio: rawptr) -> rawptr,
+	BIO_set_init:                       proc "c" (bio: rawptr, init: c.int),
+	BIO_set_flags:                      proc "c" (bio: rawptr, flags: c.int),
+	BIO_clear_flags:                    proc "c" (bio: rawptr, flags: c.int),
 	SSL_set_accept_state:               proc "c" (s: rawptr),
 	SSL_do_handshake:                   proc "c" (s: rawptr) -> c.int,
 	SSL_read:                           proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int,
@@ -142,6 +153,8 @@ Alpn_Select :: #type proc "c" (s: rawptr, out: ^[^]u8, outlen: ^u8, input: [^]u8
 ssl: Libssl
 @(private)
 ssl_once: sync.Once
+@(private)
+reader: rawptr // the BIO_METHOD of read_some
 
 @(private) SSL_CTRL_MODE                       :: 33
 @(private) SSL_CTRL_SET_READ_AHEAD             :: 41
@@ -159,6 +172,10 @@ ssl_once: sync.Once
 @(private) SSL_ERROR_ZERO_RETURN               :: 6
 @(private) SSL_TLSEXT_ERR_OK                   :: 0
 @(private) SSL_TLSEXT_ERR_NOACK                :: 3
+@(private) BIO_TYPE_SOURCE_SINK                :: 0x0400
+@(private) BIO_CTRL_EOF                        :: 2
+@(private) BIO_FLAGS_READ                      :: 0x01
+@(private) BIO_FLAGS_SHOULD_RETRY              :: 0x08
 // The most plaintext that one record carries.
 @(private) RECORD :: 16384
 
@@ -186,6 +203,43 @@ load_libssl :: proc() {
 	}
 	// OpenSSL writes with write(2), which raises SIGPIPE on a socket that the client has closed.
 	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
+	reader = ssl.BIO_meth_new(BIO_TYPE_SOURCE_SINK, "runik")
+	ssl.BIO_meth_set_read(reader, read_some)
+	ssl.BIO_meth_set_ctrl(reader, answer_openssl)
+}
+
+// So often one call of OpenSSL may look at the socket. A record that does not come at once needs two.
+@(private)
+LOOKS :: 2
+
+// read_some is where OpenSSL gets the bytes of a client from. One call of it goes on for as long as something comes, until
+// it has something for the server. So a client that only changes its keys, again and again, would keep the thread in there
+// and everybody else waiting. After LOOKS it hears that there is nothing more now, and nbio.poll says at once that
+// there is, when the others have had their turn.
+@(private)
+read_some :: proc "c" (bio: rawptr, out: rawptr, n: c.int) -> c.int {
+	st := (^State)(ssl.BIO_get_data(bio))
+	ssl.BIO_clear_flags(bio, BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY)
+	got := -1
+	if st.looks > 0 {
+		st.looks -= 1
+		got = posix.recv(posix.FD(st.socket), out, c.size_t(n), {})
+		if got >= 0 {
+			st.at_end = got == 0
+			return c.int(got)
+		}
+		if e := posix.errno(); e != .EAGAIN && e != .EWOULDBLOCK && e != .EINTR {
+			return -1
+		}
+	}
+	ssl.BIO_set_flags(bio, BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY)
+	return -1
+}
+
+@(private)
+answer_openssl :: proc "c" (bio: rawptr, cmd: c.int, _: c.long, _: rawptr) -> c.long {
+	st := (^State)(ssl.BIO_get_data(bio))
+	return c.long(cmd == BIO_CTRL_EOF && st != nil && st.at_end)
 }
 
 @(private)
@@ -294,6 +348,8 @@ State :: struct {
 	allocator: runtime.Allocator,
 	flags:     bit_set[Flag; u8],
 	depth:     int, // callbacks of this connection on the stack, and a recv that the kernel has
+	looks:     int, // so often may OpenSSL look at the socket before its call returns
+	at_end:    bool, // the client sends nothing more
 	hs:        nbio_tls._Callback_Slot,
 	closing:   nbio_tls._Callback_Slot,
 	rx:        nbio_tls._IO_Slot,
@@ -326,6 +382,15 @@ connection_init :: proc(conn: ^nbio_tls.Connection, _: string) -> nbio_tls.Error
 		return err
 	}
 	st^ = {conn = conn, ssl = s, socket = conn.socket, allocator = conn.allocator}
+	bio := ssl.BIO_new(reader)
+	if bio == nil {
+		ssl.SSL_free(s)
+		free(st, st.allocator)
+		return .Backend_Error
+	}
+	ssl.BIO_set_data(bio, st)
+	ssl.BIO_set_init(bio, 1)
+	ssl.SSL_set0_rbio(s, bio) // it writes to the socket itself
 	conn.handle = st
 	return nil
 }
@@ -476,6 +541,13 @@ expired :: #force_inline proc(deadline: time.Time) -> bool {
 	return e
 }
 
+// fresh comes before every call that may read.
+@(private)
+fresh :: #force_inline proc(st: ^State) {
+	st.looks = LOOKS
+	ssl.ERR_clear_error()
+}
+
 // failed says what an SSL call that did not succeed means, or what it waits for.
 @(private)
 failed :: proc(st: ^State, ret: c.int, handshake := false) -> (want: c.int, err: nbio_tls.Error) {
@@ -505,7 +577,7 @@ step_handshake :: proc(st: ^State, now: bool) {
 		done(st, &st.hs, nbio_tls.TLS_Error.Handshake_Timeout, now)
 		return
 	}
-	ssl.ERR_clear_error()
+	fresh(st)
 	ret := ssl.SSL_do_handshake(st.ssl)
 	if ret == 1 {
 		st.flags += {.Open}
@@ -544,7 +616,7 @@ step_rx :: proc(st: ^State, now: bool) {
 		done_io(st, &st.rx, 0, nbio_tls.TLS_Error.Timeout, now)
 		return
 	}
-	ssl.ERR_clear_error()
+	fresh(st)
 	n := ssl.SSL_read(st.ssl, raw_data(st.rx_buf), c.int(min(len(st.rx_buf), int(max(i32)))))
 	if n > 0 {
 		done_io(st, &st.rx, int(n), nil, now)
@@ -607,7 +679,7 @@ step_tx :: proc(st: ^State, now: bool) {
 			}
 			from = together[:k]
 		}
-		ssl.ERR_clear_error()
+		fresh(st)
 		n := ssl.SSL_write(st.ssl, raw_data(from), c.int(min(len(from), int(max(i32)))))
 		if n <= 0 {
 			want, err := failed(st, n)

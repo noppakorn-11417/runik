@@ -23,6 +23,7 @@ Running :: struct {
 	thread:      ^thread.Thread, // of the server
 	is_open:     sync.Sema,
 	dir:         string,
+	threads:     int, // 2 when this is 0
 }
 
 // Long enough for a handshake on a machine that is busy with other tests, or the server ends good ones too.
@@ -52,7 +53,7 @@ start :: proc(t: ^testing.T, r: ^Running) -> bool {
 		tls                   = r.certificate.provider,
 		tls_port              = http.OS_ASSIGNED_PORT,
 		tls_handshake_timeout = HANDSHAKE_TIMEOUT,
-		thread_count          = 2,
+		thread_count          = r.threads if r.threads > 0 else 2,
 		handlers              = hello[:],
 	})
 	r.thread = thread.create_and_start_with_poly_data(r, proc(r: ^Running) {
@@ -103,6 +104,8 @@ Client_Ssl :: struct {
 	SSL_free:                   proc "c" (s: rawptr),
 	SSL_set_fd:                 proc "c" (s: rawptr, fd: c.int) -> c.int,
 	SSL_connect:                proc "c" (s: rawptr) -> c.int,
+	SSL_key_update:             proc "c" (s: rawptr, what: c.int) -> c.int,
+	SSL_do_handshake:           proc "c" (s: rawptr) -> c.int,
 	SSL_read:                   proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int,
 	SSL_write:                  proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int,
 	SSL_get_version:            proc "c" (s: rawptr) -> cstring,
@@ -248,6 +251,65 @@ a_stalled_handshake_ends :: proc(t: ^testing.T) {
 	waited := time.tick_since(since)
 	testing.expect_value(t, n, 0)
 	testing.expectf(t, waited >= HANDSHAKE_TIMEOUT && waited < 15 * time.Second, "the stalled handshake ended after %v", waited)
+}
+
+// Clients that send new keys without end, and ask for those of the server, are work for nothing. But a thread looks after the
+// others in between.
+@(test)
+who_only_changes_keys_keeps_nobody :: proc(t: ^testing.T) {
+	r := Running{threads = 1}
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+	Flood :: struct {
+		port:     int,
+		began:    sync.Sema,
+		stop:     bool,
+		too_late: bool, // nobody stopped it
+	}
+	flood := Flood{port = r.server.tls_endpoint.port}
+	threads: [2]^thread.Thread
+	for &one in threads {
+		one = thread.create_and_start_with_poly_data(&flood, proc(flood: ^Flood) {
+			lib := client_ssl()
+			socket, err := net.dial_tcp(net.IP4_Loopback, flood.port)
+			fmt.assertf(err == nil, "cannot connect: %v", err)
+			defer net.close(socket)
+			ctx := lib.SSL_CTX_new(lib.TLS_client_method())
+			defer lib.SSL_CTX_free(ctx)
+			s := lib.SSL_new(ctx)
+			defer lib.SSL_free(s)
+			lib.SSL_set_fd(s, c.int(socket))
+			assert(lib.SSL_connect(s) == 1)
+			_ = net.set_blocking(socket, false)
+			REQUESTED :: 1
+			for since := time.tick_now(); !sync.atomic_load(&flood.stop); {
+				for _ in 0 ..< 32 {
+					lib.SSL_key_update(s, REQUESTED)
+					lib.SSL_do_handshake(s)
+				}
+				buf: [1024]u8
+				lib.SSL_read(s, &buf[0], len(buf)) // the new keys of the server
+				if took := time.tick_since(since); took > 5 * time.Second {
+					sync.atomic_store(&flood.too_late, true)
+					break
+				} else if took > 100 * time.Millisecond {
+					sync.post(&flood.began)
+				}
+			}
+			sync.post(&flood.began)
+		})
+	}
+	sync.wait(&flood.began)
+	v := visit(flood.port)
+	testing.expect(t, !sync.atomic_load(&flood.too_late), "nobody else got an answer as long as others changed their keys")
+	testing.expectf(t, strings.has_suffix(v.answer, "hello"), "next to them: %q", v.answer)
+	sync.atomic_store(&flood.stop, true)
+	for one in threads {
+		thread.join(one)
+		thread.destroy(one)
+	}
 }
 
 // A new certificate and key are taken over while the server runs. Until both are there the old pair stays.

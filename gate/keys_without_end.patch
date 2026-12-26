@@ -1,0 +1,16 @@
+OpenSSL reads on for as long as a client sends new keys, and meanwhile the thread answers nobody else.
+
+expect: test FAILED
+shows: :who_only_changes_keys_keeps_nobody()]
+
+--- a/runik/https/https.odin
++++ b/runik/https/https.odin
+@@ -221,7 +221,7 @@
+ 	st := (^State)(ssl.BIO_get_data(bio))
+ 	ssl.BIO_clear_flags(bio, BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY)
+ 	got := -1
+-	if st.looks > 0 {
++	if st.looks > min(int) {
+ 		st.looks -= 1
+ 		got = posix.recv(posix.FD(st.socket), out, c.size_t(n), {})
+ 		if got >= 0 {
