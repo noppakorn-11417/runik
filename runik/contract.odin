@@ -319,7 +319,7 @@ Route :: struct {
 	waits:    bool, // its handler may let time pass
 	hashes:   bool, // it may make and check the hash of a password
 	strained: bool, // somebody was told that it comes close to a limit
-	deep:     bool, // its handler needed more stack than a turn starts with, see SMALL_STACK
+	stack:    int, // the place in STACKS of what its handler needs
 	parts:    []string, // of the path, between its slashes. The first is empty
 	shape:    u64, // one bit for each part, set for a parameter
 	fields:   []Input_Field, // of the input, in the order of its type

@@ -42,11 +42,11 @@ ALL_STARTS :: 5
 @(private = "file")
 POOL_WIPES :: 320 * mem.Kilobyte
 
-// A turn starts with this much of the stack, and only that is wiped after it. A handler that needs more runs
-// again with all of it, and so does every later turn of its operation. Those of the example apps need 600 to 1,400
-// bytes.
-@(private = "file")
-SMALL_STACK :: 4 * mem.Kilobyte
+// A turn starts with the first of these sizes of the stack, and only that is wiped after it. A handler that needs more
+// runs again with the next one, up to all that there is, and every later turn of its operation starts with that. Those of
+// the example apps need 600 to 1,400 bytes.
+@(private = "file", rodata)
+STACKS := [?]int{1536, 4 * mem.Kilobyte, max(int)}
 
 // What a turn that wrote into the constants of the module fails with.
 @(private = "file")
@@ -70,32 +70,24 @@ Sandbox :: struct {
 	data:    []byte, // that data, as it is when an instance is ready for a turn. All other memory is zero
 	fixed:   [2]int, // the pages between these addresses hold only constants, see fixed_pages. Empty when none do
 	heap_at: int, // where the memory that a turn is given begins, with its desk
-	idle:    [64]Idle, // a place for every thread
+	idle:    [64]^Room, // that no thread keeps for itself, see `mine`
+	rooms:   int, // so many there are
 }
-
-// Idle is where a thread leaves its room between turns. It has a line of the processor's cache to itself, because
-// every turn exchanges there twice, and with eight places on a line each thread would take the line from the others.
-@(private)
-Idle :: struct #align(CACHE_LINE) {
-	room: ^Room,
-}
-
-// What the processor moves between its cores at once: 128 bytes on Apple's, 64 on the others.
-@(private = "file")
-CACHE_LINE :: 128 when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 else 64
-#assert(size_of(Idle) == CACHE_LINE)
 
 // Room is one instance of the module. To make one takes longer than most turns, so it is used again once
 // its memory is as it was. A room where something went wrong is thrown away.
 @(private)
 Room :: struct {
 	visit:  Visit,
+	of:     ^wasmtime.Instance_Pre, // the module, as in Sandbox.ready
 	store:  ^wasmtime.Store,
 	inside: ^wasmtime.Context,
 	turn:   wasmtime.Func,
 	base:   [^]byte, // of its memory, which never moves
+	size:   int, // of that memory, when it asked for something last. It only grows
 	stack:  wasmtime.Global, // how far its stack goes down
-	top:    int, // where its stack began in the last run: SMALL_STACK, or all of it
+	top:    int, // where its stack began in the last run: one of STACKS
+	is_at:  int, // what that global holds: `top` after a run to its end. 0 when nobody knows
 	constants: [2]int, // Sandbox.fixed, for on_fault
 	still:  [2]int, // between these addresses the processor lets nobody write: the pages of the data. See on_fault
 	moved:  [32]u32, // those pages all the same, once a turn has written there. They are copied back after every turn
@@ -108,11 +100,18 @@ Room :: struct {
 // Visit is one turn in a room, from its first question to its last.
 @(private)
 Visit :: struct {
-	start:   Start,
-	turn:    ^Turn, // nil when the module only describes its contract
 	outside: runtime.Context,
 	scratch: Memory, // for answering one question, until the next one
 	memory:  wasmtime.Memory,
+	using stay: Stay,
+}
+
+// Stay is what is known during a visit. Nothing of it is left for the next one.
+@(private)
+Stay :: struct {
+	start:   Start,
+	turn:    ^Turn, // nil when the module only describes its contract
+	desk:    ^Desk, // where the module has its desk. nil when there was no room for one
 	answer:  Answer, // to the last question, until the handler takes it
 	given:   int, // bytes that went in
 	taken:   int, // bytes of rows and responses that came out
@@ -219,15 +218,15 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 	room: ^Room
 	if room, problem = make_room(s); problem != "" {
 		problem = fmt.aprintf("the sandbox does not start: %s", problem)
-		close_room(room)
+		close_room(s, room)
 		return
 	}
 	if room.visit.sees != app.fingerprint {
-		close_room(room)
+		close_room(s, room)
 		return "the module in this program was built from another contract: build it again with ./release"
 	}
 	s.data_at, s.heap_at = room.visit.used, room.visit.heap_at
-	memory := memory_of(&room.visit, room.inside)
+	memory := memory_of(room)
 	end := len(memory)
 	for end > s.data_at && memory[end - 1] == 0 {
 		end -= 1
@@ -237,7 +236,8 @@ open_sandbox :: proc(app: ^App, module_bytes: []byte) -> (problem: string) {
 		s.fixed = {}
 	}
 	fix(s, room)
-	leave(s, room)
+	put_back(s, room)
+	give(s, room)
 	return ""
 }
 
@@ -373,7 +373,7 @@ unfix :: proc "contextless" (room: ^Room) {
 }
 
 @(private = "file", thread_local)
-running: ^Room // whose handler runs on this thread, for on_fault
+running: ^Room // whose handler runs on this thread
 
 @(private = "file")
 faults: struct {
@@ -432,9 +432,11 @@ take_faults :: proc() {
 
 @(private)
 close_sandbox :: proc(s: ^Sandbox) {
-	for place in s.idle {
-		close_room(place.room)
+	leave_room(s)
+	for room in s.idle {
+		close_room(s, room)
 	}
+	assert(s.rooms == 0, "a thread that had turns has ended without leave_thread, or it goes on")
 	if s.ready != nil {
 		wasmtime.instance_pre_delete(s.ready)
 	}
@@ -448,28 +450,32 @@ close_sandbox :: proc(s: ^Sandbox) {
 @(private)
 perform_in_sandbox :: proc(t: ^Turn) {
 	s := &t.app.sandbox
-	all_of_it := sync.atomic_load_explicit(&t.route.deep, .Relaxed) || s.data_at <= SMALL_STACK
-	room, problem := enter(s)
+	began := sync.atomic_load_explicit(&t.route.stack, .Relaxed)
+	size, work := began, t.work
+	room: ^Room
+	problem: string
 	strain: int
-	if problem == "" {
-		work := t.work
-		problem = run_turn(s, room, t, all_of_it)
-		strain = room.visit.strain
-		if room.visit.is_deep && !all_of_it && !room.broken {
-			// It may have run out of the small stack. A handler that traps has kept nothing, so it runs again
-			// with all of it and with the answers it has heard, as if the first time had not been. If it does
-			// not trap that way again, every later turn of the operation starts with all of it.
-			close_room(room)
-			t.work = work
-			forget_run(t)
-			if room, problem = enter(s); problem == "" {
-				problem = run_turn(s, room, t, all_of_it = true)
-				strain = room.visit.strain
-				if !room.visit.is_deep {
-					sync.atomic_store_explicit(&t.route.deep, true, .Relaxed)
-				}
-			}
+	for {
+		if room, problem = enter(s); problem != "" {
+			break
 		}
+		problem = run_turn(s, room, t, STACKS[size])
+		strain = room.visit.strain
+		if !room.visit.is_deep {
+			if size != began {
+				sync.atomic_store_explicit(&t.route.stack, size, .Relaxed)
+			}
+			break
+		}
+		if room.broken || room.top == s.data_at {
+			break
+		}
+		// It may have run out of the stack that it was given. A handler that traps has kept nothing, so it runs again with
+		// more and with the answers it has heard, as if this time had not been.
+		close_room(s, room)
+		t.work = work
+		forget_run(t)
+		size += 1
 	}
 	if t.stop != .No {
 		// It was stopped at a question, and starts again when the answer is there.
@@ -483,14 +489,14 @@ perform_in_sandbox :: proc(t: ^Turn) {
 	if problem == "" {
 		leave(s, room)
 	} else {
-		close_room(room) // not before fail, because the words of the problem are in there
+		close_room(s, room) // not before fail, because the words of the problem are in there
 	}
 }
 
+// mine is the room of this thread between two turns, as good as new. Taking it from a place that others look at would take
+// longer than some handlers do.
 @(private = "file", thread_local)
-my_place: int // in Sandbox.idle, counting from 1
-@(private = "file")
-places: int
+mine: ^Room
 
 // start_of tells the module what runs now, and for which operation.
 @(private = "file")
@@ -499,27 +505,28 @@ start_of :: proc(t: ^Turn) -> Start {
 }
 
 // run_turn lets the handler of a turn run once in a room with its steps, to the end or to a question that has to wait.
-// The stack begins at SMALL_STACK or, with all_of_it, at the data of the module.
+// Its stack is as large as `stack`, or all that lies below the data of the module.
 @(private = "file")
-run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, all_of_it: bool) -> (problem: string) {
+run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, stack: int) -> (problem: string) {
 	v := &room.visit
 	v.start, v.turn, v.outside = start_of(t), t, context
 	if !hand_over(s, room, t) {
 		return v.problem
 	}
-	// A run that was stopped at a question has left the pointer down there, because nobody went back through
-	// the procedures it was in.
-	room.top = s.data_at if all_of_it else SMALL_STACK
-	top := wasmtime.Kind_And_Value {
-		kind = .I32,
+	room.top = min(stack, s.data_at)
+	if room.is_at != room.top {
+		// A run that was stopped at a question has left the pointer down there, because nobody went back through
+		// the procedures it was in.
+		top := wasmtime.Kind_And_Value {
+			kind = .I32,
+		}
+		top.of.i32 = i32(room.top)
+		if error := wasmtime.global_set(room.inside, &room.stack, &top); error != nil {
+			return text_of(error)
+		}
 	}
-	top.of.i32 = i32(room.top)
-	if error := wasmtime.global_set(room.inside, &room.stack, &top); error != nil {
-		return text_of(error)
-	}
-	running = room
 	problem = run_module(room)
-	running = nil
+	room.is_at = room.top if problem == "" else 0
 	if intrinsics.volatile_load(&room.broken) {
 		problem = WROTE_CONSTANTS
 	}
@@ -531,7 +538,7 @@ run_turn :: proc(s: ^Sandbox, room: ^Room, t: ^Turn, all_of_it: bool) -> (proble
 @(private = "file")
 hand_over :: proc(s: ^Sandbox, room: ^Room, t: ^Turn) -> bool {
 	v := &room.visit
-	memory := memory_of(v, room.inside)
+	memory := room.base[:room.size]
 	free := s.heap_at + size_of(Desk)
 	if free > len(memory) {
 		return true
@@ -549,7 +556,8 @@ hand_over :: proc(s: ^Sandbox, room: ^Room, t: ^Turn) -> bool {
 		}
 		v.answer = {}
 	}
-	(^Desk)(&memory[s.heap_at])^ = {
+	v.desk = (^Desk)(&memory[s.heap_at])
+	v.desk^ = {
 		start = v.start,
 		free  = free,
 		end   = len(memory),
@@ -563,12 +571,15 @@ hand_over :: proc(s: ^Sandbox, room: ^Room, t: ^Turn) -> bool {
 // enter finds a room that is as good as new.
 @(private = "file")
 enter :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
-	if my_place == 0 {
-		my_place = 1 + sync.atomic_add(&places, 1) % len(s.idle)
+	if room = mine; room != nil && room.of == s.ready {
+		mine = nil
+		return
 	}
-	for i in 0 ..< len(s.idle) { // its own, or else one that another thread has left behind
-		if room = sync.atomic_exchange(&s.idle[(my_place - 1 + i) % len(s.idle)].room, nil); room != nil {
-			return
+	for &place in s.idle { // that another thread has left behind
+		if sync.atomic_load_explicit(&place, .Relaxed) != nil {
+			if room = sync.atomic_exchange(&place, nil); room != nil {
+				return
+			}
 		}
 	}
 	if room, problem = make_room(s); problem == "" {
@@ -581,11 +592,35 @@ enter :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 @(private = "file")
 leave :: proc(s: ^Sandbox, room: ^Room) {
 	if room.visit.used > MOST_KEPT {
-		close_room(room)
+		close_room(s, room)
 		return
 	}
 	put_back(s, room)
-	close_room(sync.atomic_exchange(&s.idle[max(my_place, 1) - 1].room, room))
+	if DEV || mine != nil {
+		give(s, room) // ./dev closes the module while its threads go on
+	} else {
+		mine = room
+	}
+}
+
+// give leaves a room to whichever thread needs one next.
+@(private = "file")
+give :: proc(s: ^Sandbox, room: ^Room) {
+	for &place in s.idle {
+		if _, is_free := sync.atomic_compare_exchange_strong(&place, nil, room); is_free {
+			return
+		}
+	}
+	close_room(s, room)
+}
+
+// leave_room is for a thread that has no more turns.
+@(private)
+leave_room :: proc(s: ^Sandbox) {
+	if room := mine; room != nil && room.of == s.ready {
+		mine = nil
+		give(s, room)
+	}
 }
 
 // put_back makes the memory what it was before the turn.
@@ -604,14 +639,11 @@ put_back :: proc(s: ^Sandbox, room: ^Room) {
 	when SANITIZED {
 		// The module says itself how much it used, and where its stack is, and the processor says what was written below that.
 		// ./check does not take the word of either.
-		memory, end := memory_of(v, room.inside), s.data_at + len(s.data)
+		memory, end := memory_of(room), s.data_at + len(s.data)
 		assert(mem.check_zero(memory[:s.data_at]) && mem.compare(memory[s.data_at:end], s.data) == 0 && mem.check_zero(memory[end:]), "a turn left something in its memory for the next one")
 	}
 	empty_memory(&v.scratch)
-	v^ = {
-		scratch = v.scratch,
-		memory  = v.memory,
-	}
+	v.stay = {}
 }
 
 // copy_back is for a part of what lies between the stack and the desk. What was zero there is not in the data.
@@ -629,6 +661,8 @@ copy_back :: proc(s: ^Sandbox, room: ^Room, start, end: int) {
 @(private = "file")
 make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 	room = new(Room, runtime.heap_allocator())
+	room.of = s.ready
+	sync.atomic_add(&s.rooms, 1)
 	v := &room.visit
 	v.start = {operation = DESCRIBE}
 	v.outside = context
@@ -661,7 +695,7 @@ make_room :: proc(s: ^Sandbox) -> (room: ^Room, problem: string) {
 }
 
 @(private = "file")
-close_room :: proc(room: ^Room) {
+close_room :: proc(s: ^Sandbox, room: ^Room) {
 	if room != nil {
 		unfix(room) // the pool wipes the memory of an instance that is closed, in its own code
 		if room.trap != nil {
@@ -669,6 +703,7 @@ close_room :: proc(room: ^Room) {
 		}
 		wasmtime.store_delete(room.store)
 		free_memory(&room.visit.scratch)
+		sync.atomic_sub(&s.rooms, 1)
 		free(room, runtime.heap_allocator())
 	}
 }
@@ -690,6 +725,7 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 	wasmtime.context_set_fuel(room.inside, u64(max(may_do - v.work, 0)))
 	trap: ^wasmtime.Trap
 	error: ^wasmtime.Error
+	running = room
 	if v.turn == nil {
 		error = wasmtime.func_call(room.inside, &room.turn, nil, 0, nil, 0, &trap)
 	} else {
@@ -697,6 +733,7 @@ run_module :: proc(room: ^Room) -> (problem: string) {
 		nothing: wasmtime.Value
 		error = wasmtime.func_call_unchecked(room.inside, &room.turn, &nothing, 0, &trap)
 	}
+	running = nil
 	work_left: u64
 	wasmtime.context_get_fuel(room.inside, &work_left)
 	work := may_do - int(work_left)
@@ -788,22 +825,30 @@ text_of :: proc(error: ^wasmtime.Error) -> string {
 }
 
 @(private = "file")
-memory_of :: proc(v: ^Visit, inside: ^wasmtime.Context) -> []byte {
-	return wasmtime.memory_data(inside, &v.memory)[:wasmtime.memory_data_size(inside, &v.memory)]
+memory_of :: proc(room: ^Room) -> []byte {
+	room.size = int(wasmtime.memory_data_size(room.inside, &room.visit.memory))
+	return room.base[:room.size]
 }
 
 @(private = "file")
-on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
-	inside := wasmtime.caller_context(caller)
-	v := (^Visit)(wasmtime.context_get_data(inside))
+on_ask :: proc "c" (_: rawptr, _: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
+	room := running
+	if room == nil {
+		return wasmtime.trap_new("", 0) // the module asks before anybody runs it
+	}
+	v := &room.visit
 	context = v.outside
 
-	if intrinsics.volatile_load(&container_of(v, Room, "visit").broken) {
+	if intrinsics.volatile_load(&room.broken) {
 		// What it asks could depend on what it wrote there.
 		return wasmtime.trap_new("", 0)
 	}
 	v.answer = {}
-	memory := memory_of(v, inside)
+	// The module writes on its desk when its memory has grown. If that is not true, it is taken for smaller than it is.
+	memory := room.base[:room.size]
+	if v.desk == nil || v.desk.end != room.size {
+		memory = memory_of(room)
+	}
 	question: Question // it points at nothing, so it is only copied
 	taken := v.taken
 	if bytes, is_there := reach(v, memory, u64(u32(values[0].i32)), 1, size_of(Question)); is_there {
@@ -819,34 +864,40 @@ on_ask :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Val
 			empty_memory(&v.scratch)
 		}
 		context.allocator = context.allocator if lasts else allocator_of(&v.scratch)
-		answer_question(v, memory, question)
+		answer_question(v, memory, &question)
 	}
 	if v.problem != "" {
 		return trap_to_stop(v)
 	}
 
+	values[0].i64 = i64(v.answer.size)
+	if v.is_done {
+		return nil // nothing comes after it that could be too much
+	}
 	work := u64(WORK_OF_ASKING + (v.answer.size + v.taken - taken) / BYTES_FOR_ONE_WORK)
 	left: u64
-	wasmtime.context_get_fuel(inside, &left)
+	wasmtime.context_get_fuel(room.inside, &left)
 	if work > left {
 		return wasmtime.trap_new_code(.Out_Of_Fuel)
 	}
-	wasmtime.context_set_fuel(inside, left - work)
-	values[0].i64 = i64(v.answer.size)
+	wasmtime.context_set_fuel(room.inside, left - work)
 	return nil
 }
 
 @(private = "file")
-on_take :: proc "c" (_: rawptr, caller: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
-	inside := wasmtime.caller_context(caller)
-	v := (^Visit)(wasmtime.context_get_data(inside))
+on_take :: proc "c" (_: rawptr, _: ^wasmtime.Caller, values: [^]wasmtime.Value, _: uint) -> ^wasmtime.Trap {
+	room := running
+	if room == nil {
+		return wasmtime.trap_new("", 0)
+	}
+	v := &room.visit
 	context = v.outside
 
 	if v.answer.size == 0 {
 		stop(v, "it takes an answer that is not there")
 		return wasmtime.trap_new("", 0)
 	}
-	memory := memory_of(v, inside)
+	memory := memory_of(room)
 	to := int(u32(values[0].i32))
 	if to % 8 != 0 || to + v.answer.size > len(memory) {
 		stop(v, "it wants the answer where there is no room for it")
@@ -878,8 +929,7 @@ stop :: proc(v: ^Visit, problem: string) -> bool {
 // answer_question is where the module meets the contract. The compiler has checked the handlers, but a
 // module is only bytes, so every right is checked again.
 @(private = "file")
-answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
-	q := question
+answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	t := v.turn
 	#partial switch q.verb {
 	case .Start:
@@ -1118,7 +1168,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, question: Question) -> bool {
 // answer_sql answers SQL of the app. The module names the query, the type of its rows and of each value by
 // numbers, and each has to be one that this program knows and that can cross.
 @(private = "file")
-answer_sql :: proc(v: ^Visit, memory: []byte, q: Question) -> bool {
+answer_sql :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	about: Sql_Question
 	copy_out(v, memory, q.value, type_info_of(Sql_Question), &about, 0) or_return
 	if about.used > u64(len(memory)) {
@@ -1183,7 +1233,7 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 		about^ = {
 			type = answer.type,
 		}
-		about.are_all = add_texts(&about.texts, answer.type, 0)
+		about.are_all = add_texts(&about.texts, answer.type, 0, goes_in = true)
 	}
 	v.answer.seen = about
 	size := size_of(Slice_Inside) if answer.is_list else 0
@@ -1206,7 +1256,8 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 }
 
 // Texts is where the texts of a type are, when it points at nothing else. A list of rows asks for them once, and not
-// for the type of every field of every row.
+// for the type of every field of every row. What goes into the module may have its bytes there too, which are copied like a
+// text. What comes out may not, because a list is looked at more closely than a text.
 @(private)
 Texts :: struct {
 	at:    [16]uintptr,
@@ -1215,13 +1266,15 @@ Texts :: struct {
 
 @(private = "file")
 texts_of :: proc(type: ^runtime.Type_Info) -> (texts: Texts, are_all: bool) {
-	are_all = add_texts(&texts, type, 0)
+	are_all = add_texts(&texts, type, 0, goes_in = false)
 	return
 }
 
 @(private = "file")
-add_texts :: proc(texts: ^Texts, type: ^runtime.Type_Info, at: uintptr) -> bool {
+add_texts :: proc(texts: ^Texts, type: ^runtime.Type_Info, at: uintptr, goes_in: bool) -> bool {
 	#partial switch t in runtime.type_info_base(type).variant {
+	case ^runtime.Type_Info_Slice:
+		return goes_in && t.elem_size == 1 && is_flat(t.elem) && add_texts(texts, type_info_of(string), at, goes_in)
 	case ^runtime.Type_Info_String:
 		if texts.count == len(texts.at) {
 			return false
@@ -1231,7 +1284,7 @@ add_texts :: proc(texts: ^Texts, type: ^runtime.Type_Info, at: uintptr) -> bool 
 		return true
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			add_texts(texts, t.types[i], at + t.offsets[i]) or_return
+			add_texts(texts, t.types[i], at + t.offsets[i], goes_in) or_return
 		}
 		return true
 	}
@@ -1445,10 +1498,10 @@ copy_out_behind :: proc(v: ^Visit, memory: []byte, type: ^runtime.Type_Info, out
 		data, _ := mem.alloc(len(bytes), t.elem.align)
 		mem.copy(data, raw_data(bytes), len(bytes))
 		(^runtime.Raw_Slice)(out)^ = {data, elements.len}
-		texts, are_all := texts_of(t.elem)
-		if are_all && texts.count == 0 {
+		if is_flat(t.elem) {
 			return true
 		}
+		texts, are_all := texts_of(t.elem)
 		if are_all {
 			for i in 0 ..< elements.len {
 				for text in texts.at[:texts.count] {
@@ -1533,7 +1586,8 @@ copy_json_out :: proc(v: ^Visit, memory: []byte, value: ^Json, frames: u64, dept
 // reach gives a piece of the memory of the module, if it is all there.
 @(private = "file")
 reach :: proc(v: ^Visit, memory: []byte, address: u64, count, size: int) -> (bytes: []byte, ok: bool) {
-	if address > u64(len(memory)) || count < 0 || count > (len(memory) - int(address)) / max(size, 1) {
+	// A type is never so large that the product could overflow.
+	if address > u64(len(memory)) || count < 0 || count > len(memory) || count * max(size, 1) > len(memory) - int(address) {
 		return nil, stop(v, "it points outside its memory")
 	}
 	if v.taken += count * size; v.taken > MEMORY_LIMIT {

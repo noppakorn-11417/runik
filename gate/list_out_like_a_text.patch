@@ -1,0 +1,17 @@
+A list of single bytes comes out of the sandbox like a text, so nobody notices that it was on the stack of the handler.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :single_bytes_cross()] 200
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -1266,7 +1266,7 @@
+ 
+ @(private = "file")
+ texts_of :: proc(type: ^runtime.Type_Info) -> (texts: Texts, are_all: bool) {
+-	are_all = add_texts(&texts, type, 0, goes_in = false)
++	are_all = add_texts(&texts, type, 0, goes_in = true)
+ 	return
+ }
+ 

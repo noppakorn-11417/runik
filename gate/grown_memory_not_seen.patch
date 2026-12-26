@@ -1,0 +1,17 @@
+The sandbox does not notice that the memory of the module has grown during a turn, and refuses what lies in the new part.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: it was given more memory than there is
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -846,7 +846,7 @@
+ 	v.answer = {}
+ 	// The module writes on its desk when its memory has grown. If that is not true, it is taken for smaller than it is.
+ 	memory := room.base[:room.size]
+-	if v.desk == nil || v.desk.end != room.size {
++	if v.desk == nil {
+ 		memory = memory_of(room)
+ 	}
+ 	question: Question // it points at nothing, so it is only copied

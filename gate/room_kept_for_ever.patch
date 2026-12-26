@@ -1,0 +1,16 @@
+A thread that ends keeps its instance of the module, and nobody uses it or closes it again.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: a thread that had turns has ended without leave_thread
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -721,7 +721,6 @@
+ 	if app.adapter != nil && app.adapter.leave != nil {
+ 		app.adapter.leave(app)
+ 	}
+-	leave_room(&app.sandbox)
+ 	for sync.atomic_load(&calling_there) > 0 {
+ 		thread.yield()
+ 	}

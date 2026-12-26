@@ -1,0 +1,17 @@
+A run that was stopped at a question leaves the pointer of its stack down there, and the next turn begins below that. After some of them no stack is left.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :a_deep_handler_runs_again_with_more_of_the_stack()]
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -526,7 +526,7 @@
+ 		}
+ 	}
+ 	problem = run_module(room)
+-	room.is_at = room.top if problem == "" else 0
++	room.is_at = room.top
+ 	if intrinsics.volatile_load(&room.broken) {
+ 		problem = WROTE_CONSTANTS
+ 	}

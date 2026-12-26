@@ -302,7 +302,7 @@ call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil, is_o
 	nbio.ensure_thread_event_loop()
 	input: rawptr
 	fits: bool
-	if r, input, out, fits = read_request(app, method, target, body, {caller = caller}); !fits {
+	if r, input, fits = read_request(app, method, target, body, {caller = caller}, &out); !fits {
 		return
 	}
 	t := Turn {
@@ -340,9 +340,9 @@ play :: proc(t: ^Turn) {
 }
 
 // read_request finds the operation for a request and puts its input together. When there is none, nobody knows who
-// asks, or the input does not fit, it answers at once. admit may have found the operation and the caller before.
+// asks, or the input does not fit, the answer is in `out`. admit may have found the operation and the caller before.
 @(private)
-read_request :: proc(app: ^App, method, target, body: string, admitted := Admitted{}) -> (route: ^Route, input: rawptr, out: Outcome, fits: bool) {
+read_request :: proc(app: ^App, method, target, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
 	path, _, query := strings.partition(target, "?")
 	allow: string
 	if route = admitted.route; route == nil {
@@ -350,27 +350,27 @@ read_request :: proc(app: ^App, method, target, body: string, admitted := Admitt
 	}
 	if route == nil {
 		if allow == "" {
-			out = refuse(404, "not_found", "no such route")
+			out^ = refuse(404, "not_found", "no such route")
 			return
 		}
-		out = refuse(405, "method_not_allowed", method)
+		out^ = refuse(405, "method_not_allowed", method)
 		out.allow = allow
 		return
 	}
 	if route.messages && admitted.route == nil {
-		out = no_websocket() // this is a request, and only a message has an input for it
+		out^ = no_websocket() // this is a request, and only a message has an input for it
 		return
 	}
 	if route.caller != nil && admitted.caller == nil {
-		out = unauthenticated()
+		out^ = unauthenticated()
 		return
 	}
 	problem: string
 	if input, problem = bind(route, path, query, body); problem != "" {
-		out = refuse(400, "invalid", problem)
+		out^ = refuse(400, "invalid", problem)
 		return
 	}
-	return route, input, {}, true
+	return route, input, true
 }
 
 // match picks the route for a path. Where two fit, the one with the earlier fixed segment wins. Without
@@ -540,9 +540,10 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 // run_handler lets the handler run once, to its end or to a question that has to wait.
 @(private)
 run_handler :: proc(t: ^Turn) {
-	forget_run(t)
 	if t.heard.allocator.procedure == nil {
-		t.heard.allocator, t.tells.allocator = t.memory, t.memory
+		t.heard.allocator, t.tells.allocator = t.memory, t.memory // its first run
+	} else {
+		forget_run(t)
 	}
 	perform(t)
 	switch t.stop {
@@ -720,6 +721,7 @@ leave_thread :: proc(app: ^App) {
 	if app.adapter != nil && app.adapter.leave != nil {
 		app.adapter.leave(app)
 	}
+	leave_room(&app.sandbox)
 	for sync.atomic_load(&calling_there) > 0 {
 		thread.yield()
 	}

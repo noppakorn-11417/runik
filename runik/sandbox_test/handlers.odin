@@ -104,6 +104,24 @@ Reorder_Request :: struct {
 	document: runik.Json,
 }
 
+Switch :: #type proc(caps: ^Switch_Caps, input: Switches) -> []Switches
+Switch_Caps :: struct {
+	now: runik.Time,
+}
+Switches :: struct {
+	on:   []bool,
+	lost: bool, // the list that comes back is on the stack of the handler
+}
+
+switch_back :: proc(caps: ^Switch_Caps, input: Switches) -> []Switches {
+	rows := make([]Switches, 1)
+	rows[0] = input
+	if input.lost {
+		rows[0].on = {true, false, true}
+	}
+	return rows
+}
+
 // Visitor is who calls GET /me, with everything in it that a token can hold.
 Visitor :: struct {
 	thing: runik.Id,
@@ -319,6 +337,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /pause", Pause, pause)
 	runik.route(app, "POST /json", Reorder, reorder)
 	runik.route(app, "GET /me", Say_Who, say_who, takes = {.Bearer})
+	runik.route(app, "POST /switches", Switch, switch_back)
 	runik.step(app, "step lookAgain", type_of(look_again), look_again, every = "5m")
 	runik.step(app, "step first", type_of(first), first)
 	runik.step(app, "step last", type_of(last), last)

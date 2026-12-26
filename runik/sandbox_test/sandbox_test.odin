@@ -187,7 +187,7 @@ POST /around, ["one", "two"], N
 	testing.expectf(t, deep.status == 200 && strings.contains(deep.response, "ann, two, 301"), "%d %s", deep.status, deep.fault)
 	testing.expect_value(t, strings.count(said, "\n"), 4)
 	for &r in inside.routes {
-		testing.expectf(t, sync.atomic_load(&r.deep) == (r.pattern == "POST /around"), "%s: %v", r.pattern, r.deep)
+		testing.expectf(t, (sync.atomic_load(&r.stack) == 2) == (r.pattern == "POST /around"), "%s: %v", r.pattern, r.stack)
 	}
 	rows, _ := runik.call(inside, "GET", "/things", "")
 	testing.expect_value(t, strings.count(rows.response, `"id":`), 3)
@@ -315,6 +315,21 @@ nothing_is_remembered :: proc(t: ^testing.T) {
 	for _ in 0 ..< 3 {
 		testing.expect_value(t, ask(&app, .remember).status, 200)
 	}
+}
+
+// A list of single bytes goes into the sandbox the short way, like a text. What comes out is looked at like any other list.
+@(test)
+single_bytes_cross :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: runik.App
+	expect_open(t, &app)
+	defer runik.close(&app)
+	for on in ([]string{`[true,false,true,true]`, `[]`}) {
+		out, _ := runik.call(&app, "POST", "/switches", fmt.tprintf(`{{"on":%s,"lost":false}}`, on))
+		testing.expect_value(t, out.response, fmt.tprintf(`[{{"on":%s,"lost":false}}]`, on))
+	}
+	lost, _ := runik.call(&app, "POST", "/switches", `{"on":[],"lost":true}`)
+	testing.expectf(t, lost.status == 500 && strings.contains(lost.fault, "a slice of the handler's own stack"), "%d %s %s", lost.status, lost.fault, lost.response)
 }
 
 // A turn runs in the memory of the one before. It cannot tell.
@@ -1026,14 +1041,14 @@ sql_from_a_module_is_not_trusted :: proc(t: ^testing.T) {
 	}
 }
 
-// A handler that needs more stack than a turn starts with runs again with all of it, and its operation keeps all
-// of it. Nobody can tell: it wrote one row and one line of log, it did the work of one run, and a recursion that
-// never ends fails as it always did.
+// A handler that needs more stack than a turn starts with runs again with more, and its operation keeps that. Nobody can
+// tell: it wrote one row and one line of log, it did the work of one run, and a recursion that never ends fails as it
+// always did.
 @(test)
-a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
+a_deep_handler_runs_again_with_more_of_the_stack :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	SHALLOW :: 5
-	DEEP :: 300 // more than the small stack, less than all of it
+	SHALLOW :: 5 // more than the first size
+	DEEP :: 300 // more than the second, less than all of it
 	deep_turn :: proc(app: ^runik.App) -> runik.Turn {
 		nbio.ensure_thread_event_loop()
 		turn := runik.Turn {
@@ -1053,9 +1068,9 @@ a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 	wrong := &app.routes[1]
 	testing.expect_value(t, wrong.pattern, "POST /wrong")
 	shallow := ask(&app, .deep, SHALLOW)
-	testing.expectf(t, shallow.status == 200 && !wrong.deep, "%d %s", shallow.status, shallow.fault)
+	testing.expectf(t, shallow.status == 200 && wrong.stack == 1, "%d %s, %d", shallow.status, shallow.fault, wrong.stack)
 	first := deep_turn(&app)
-	testing.expectf(t, first.out.status == 200 && wrong.deep, "%d %s", first.out.status, first.out.fault)
+	testing.expectf(t, first.out.status == 200 && wrong.stack == 2, "%d %s, %d", first.out.status, first.out.fault, wrong.stack)
 	testing.expect_value(t, strings.count(first.out.log, "\n"), 1)
 	testing.expect_value(t, rows(&app), 2)
 	again := deep_turn(&app)
@@ -1079,7 +1094,7 @@ a_deep_handler_runs_again_with_all_of_the_stack :: proc(t: ^testing.T) {
 	for _ in 0 ..< 3 {
 		out := ask(&endless, .recurse)
 		testing.expectf(t, out.status == 500 && strings.has_prefix(out.fault, "go_wrong: it calls itself too many times"), "%d %s", out.status, out.fault)
-		testing.expect(t, !endless.routes[1].deep)
+		testing.expect_value(t, endless.routes[1].stack, 1) // what it needs down to its first question
 	}
 	testing.expect_value(t, ask(&endless, .deep, 20).status, 200)
 }
@@ -1106,8 +1121,8 @@ nothing_is_copied_after_a_turn :: proc(t: ^testing.T) {
 	expect_open(t, &app)
 	defer runik.close(&app)
 	copied :: proc(app: ^runik.App) -> (n: int) {
-		for place in app.sandbox.idle {
-			n += place.room.count if place.room != nil else 0
+		for room in app.sandbox.idle {
+			n += room.count if room != nil else 0
 		}
 		return
 	}
