@@ -1,6 +1,6 @@
 The sandbox copies nothing back after a turn, and forgets to have the processor keep the data of the module read-only.
 
-expect: test FAILED
+expect: test FAILED, caught FAILED
 first: runik/sandbox_test
 shows: a_write_into_the_constants_does_not_stay
 

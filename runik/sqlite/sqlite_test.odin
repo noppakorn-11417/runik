@@ -1297,7 +1297,12 @@ a_wait_for_a_slow_thread_ends_in_time :: proc(t: ^testing.T) {
 			free_all(context.temp_allocator)
 		})
 	}
-	time.sleep(200 * time.Millisecond)
+	// Such a thread opens the file for the first turn that it gets.
+	for &slow in (^Store)(app.held).slow_threads {
+		for start := time.tick_now(); sync.atomic_load(&slow.conn.db) == nil && time.tick_since(start) < 20 * time.Second; {
+			time.sleep(time.Millisecond)
+		}
+	}
 	started := time.tick_now()
 	waiter := suite.ask(&app, "GET /count")
 	took := time.tick_since(started)

@@ -1,6 +1,6 @@
 A handler writes into a global variable, and nobody puts back what was there.
 
-expect: test FAILED
+expect: test FAILED, caught FAILED
 first: runik/sandbox_test
 shows: :nothing_is_remembered()] expected ask(&app, .remember).status to be 200, got 409
 
