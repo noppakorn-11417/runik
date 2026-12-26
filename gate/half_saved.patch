@@ -6,12 +6,12 @@ shows: :steps()] after fails_late
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -559,7 +559,7 @@
- 		finished(t)
- 		return
- 	}
--	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500
-+	keep := (t.failure == nil || t.place > len(t.route.before)) && t.out.fault == "" && t.out.status < 500
- 	if t.app.tries {
- 		if keep && t.route.writes {
- 			if t.writes, t.out.writes, keep = written(t, t.app.adapter.trying.changed(t)); !keep {
+@@ -637,7 +637,7 @@
+ @(private)
+ ended :: proc(t: ^Turn) {
+ 	t.out.now = t.now
+-	keep := t.failure == nil && t.out.fault == "" && t.out.status < 500 && !t.stays
++	keep := (t.failure == nil || t.place > len(t.route.before)) && t.out.fault == "" && t.out.status < 500 && !t.stays
+ 	if !t.begun {
+ 		if keep && t.app.tries {
+ 			t.out.writes = write_writes(nil, t.tells[:t.told])

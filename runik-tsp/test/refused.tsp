@@ -626,3 +626,95 @@ interface Messages {
 @step
 @messages //! a step cannot have @messages: it is a part of the operations that name it
 op talks(): void;
+
+// Telling others.
+model Told {
+  id: int64;
+  text: string;
+}
+model ToldToo {
+  id: string;
+}
+model Unheard {
+  text: string;
+}
+model Listener {
+  wants: Live<Plain, Told>; //! a Live is a whole answer, and nothing to keep
+}
+model Things {
+  text: string;
+}
+
+@step
+@tells(Told)
+op tellsAll(): void;
+
+@step
+@get //! a step cannot have @get: it is a part of the operations that name it
+op lives(): Live<Plain, Told>; //! a step has no address, so nobody can go on listening to it
+
+@route("/live")
+interface Listening {
+  @route("/a/{id}")
+  @get
+  hears(@path id: int64): Live<Plain, Told>;
+
+  @route("/b/{id}")
+  @get
+  again(@path id: int64): Live<Plain, Told>; //! Told is heard at another address already: give this one a model of its own
+
+  @route("/c/{id}/{name}")
+  @get
+  misfits(@path id: int64, @path name: string): Live<Plain, ToldToo>; //! who hears a Told_Too stands in the path, and its field id has another type than there | who hears a Told_Too stands in the path, and it has no field name
+
+  @route("/d")
+  @post
+  posts(text: string): Live<Plain, Heard1>; //! somebody goes on listening after a GET, and this is a POST
+
+  @route("/e")
+  @get
+  @page("pages/live.html")
+  shows(): Live<Plain, Heard2>; //! somebody goes on listening to JSON, and not to a page
+
+  @route("/f")
+  @get
+  @waits
+  waits(): Live<Plain, Heard3>; //! an operation that somebody goes on listening to cannot have @waits
+
+  @route("/g")
+  @messages
+  talks(text: string): Live<Plain, Heard4>; //! every message has an answer of its own, so nothing comes behind one: leave out the Live, or @messages
+
+  @route("/h")
+  @get
+  bare(): Live<Plain, { text: string }>; //! what comes behind the first message is a model of the service, and { text: string } is none
+
+  @route("/m")
+  @get
+  raw(): Live<bytes, Heard5>; //! the first message is a text, so it cannot be bytes
+
+  @route("/i")
+  @post
+  @tells(Unheard)
+  whispers(): void; //! nobody can hear Unheard: no operation answers with a Live that has it
+
+  @route("/j")
+  @get
+  @tells(Told)
+  @after(tellsAll)
+  gets(): void; //! any page can send a GET, so nothing is told at one | any page can send a GET, so nothing is told at one, and the step tellsAll tells something
+
+  @route("/k")
+  @post
+  @tells(Things)
+  collides(): void; //! a handler tells Things with caps.things, and that is something else already: give the model another name
+
+  @route("/l")
+  @get
+  things(): Live<Plain, Things>;
+}
+model Heard1 { text: string; }
+model Heard2 { text: string; }
+model Heard3 { text: string; }
+model Heard4 { text: string; }
+model Heard5 { text: string; }

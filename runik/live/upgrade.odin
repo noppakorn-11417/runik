@@ -19,6 +19,11 @@ Wish :: struct {
 	accept: [28]u8, // proves to the client that its request was understood
 }
 
+// is_wanted tells whether a request asks for a WebSocket at all, right or wrong.
+is_wanted :: proc(ctx: ^http.Ctx) -> bool {
+	return http.headers_has_token(&ctx.req.headers, .Upgrade, "websocket") || http.headers_has(ctx.req.headers, .Sec_WebSocket_Key)
+}
+
 // wish_of reads what RFC 6455 wants to be in the request of a client (4.2.1).
 wish_of :: proc(ctx: ^http.Ctx) -> (wish: Wish) {
 	// The value of a header that has to be there once.
@@ -29,9 +34,7 @@ wish_of :: proc(ctx: ^http.Ctx) -> (wish: Wish) {
 		return "" if again else value
 	}
 	h := &ctx.req.headers
-	has_upgrade := http.headers_has_token(h, .Upgrade, "websocket")
-	has_key := http.headers_has(h^, .Sec_WebSocket_Key)
-	if !has_upgrade && !has_key {
+	if !is_wanted(ctx) {
 		return
 	}
 	if http.is_https(ctx) {
@@ -40,7 +43,7 @@ wish_of :: proc(ctx: ^http.Ctx) -> (wish: Wish) {
 		return
 	}
 	wish.kind = .Wrong
-	if !has_upgrade || !http.headers_has_token(h, .Connection, "upgrade") {
+	if !http.headers_has_token(h, .Upgrade, "websocket") || !http.headers_has_token(h, .Connection, "upgrade") {
 		wish.why = "a WebSocket needs the headers Connection: Upgrade and Upgrade: websocket, which a proxy has to pass on"
 		return
 	}

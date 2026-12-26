@@ -57,6 +57,13 @@ Passwords :: struct($Error: typeid) {
 	_hashes: [0]byte,
 }
 
+// Tell is how an operation with @tells tells something to whoever listens. Without it, runik.tell does not compile.
+Tell :: struct($What: typeid) {
+	_turn: ^Turn,
+	// This holds no data. It puts the type where type info shows it.
+	_told: [0]What,
+}
+
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
@@ -122,13 +129,17 @@ At_Most :: struct {
 // its contract does not compile. `taken` are the failures of `unique` that the operation may answer with, and
 // `page` is the file of the HTML that its answer goes into. `takes` is where the token of the caller comes from: only an
 // operation whose caps have a `caller` needs one, and everybody may call the others. `login` is the page where a browser
-// without one is sent to when it asks for a page. With `gives` the client gets what the handler returns as a token.
+// without one is sent to when it asks for a page. With `gives` the client gets what the handler returns as a token. With
+// `hears` a client can go on listening after the answer, and this is the type of all that comes behind it.
 // `before` and `after` are the steps around the handler, by their names in the contract and in the order in which they
 // run.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, login := "", gives := Carrier.None, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
 	r.file, r.takes, r.login, r.gives, r.at_most = page, takes, login, gives, at_most
+	for type in hears {
+		r.hears = type // there is one at most
+	}
 	for step in before {
 		append(&r.before, step)
 	}
@@ -281,6 +292,7 @@ Route :: struct {
 	gifts:    [dynamic]Gift, // the fields of its caps that the steps before it fill in
 	order:    []Part, // what a turn of it runs, one after the other. Only the program knows, and not the module
 	when_old: []Part, // the same when the token of its caller is old: that is looked up first
+	to_stay:  []Part, // and what has to succeed again for somebody who goes on listening: no step after the handler
 	knows_operation: bool, // the caps of a step say for which operation it runs
 	operation_at: uintptr, // where
 	caps:     typeid,
@@ -289,6 +301,8 @@ Route :: struct {
 	takes:    Carriers, // where the token of the caller may be
 	login:    string, // the page where a browser without one is sent to, "" when there is none
 	gives:    Carrier, // how its answer goes out when that is a token
+	hears:    typeid, // what comes behind its answer for somebody who goes on listening, nil when nobody can
+	room:     []Room_Field, // who hears that: the parameters of its path
 	at_most:  At_Most, // how often somebody may ask it, empty when nobody counts
 	limit:    Limit, // that, and what was counted
 	input:    typeid, // nil when the operation takes nothing
@@ -360,6 +374,14 @@ Failure_Kind :: struct {
 	status: int,
 }
 
+// Room_Field is a parameter in the path of an operation that somebody can go on listening to. It is a field of its input,
+// and one of what is told there. Both together say who hears it.
+@(private)
+Room_Field :: struct {
+	in_input, in_told: uintptr,
+	type:              ^runtime.Type_Info,
+}
+
 // Grant is a field of the caps that the framework fills in for every turn.
 Grant :: struct {
 	at:     uintptr,
@@ -368,6 +390,8 @@ Grant :: struct {
 	is_sql: bool,
 	waits:  bool,
 	hashes: bool,
+	tells:  typeid, // what it may tell
+	at_room: ^Route, // the operation at whose address that is heard
 }
 
 @(private)

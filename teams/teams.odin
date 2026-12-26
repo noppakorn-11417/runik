@@ -40,7 +40,13 @@ team_notes_list :: proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Requ
 }
 
 team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note {
-	return runik.create(&caps.notes, Note{team = input.team, title = input.title})
+	note := runik.create(&caps.notes, Note{team = input.team, title = input.title})
+	runik.tell(&caps.note_made, Note_Made{input.team, note})
+	return note
+}
+
+team_notes_live :: proc(caps: ^Team_Notes_Live_Caps, input: Team_Notes_Live_Request) -> []Note {
+	return runik.find(&caps.notes, "team", input.team, newest = true, limit = 50)
 }
 
 team_notes_search :: proc(caps: ^Team_Notes_Search_Caps, input: Team_Notes_Search_Request) -> []Note {

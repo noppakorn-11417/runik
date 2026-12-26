@@ -1,0 +1,17 @@
+Whoever listens at /teams/8 hears what is told at /teams/7.
+
+expect: test FAILED
+first: runik
+shows: :who_listens_hears_what_is_told()]
+
+--- a/runik/listen.odin
++++ b/runik/listen.odin
+@@ -111,7 +111,7 @@
+ room_of :: proc(r: ^Route, value: rawptr, is_told := false) -> string {
+ 	b := strings.builder_make(0, 32)
+ 	strings.write_int(&b, r.number)
+-	for field in r.room {
++	for field in r.room[:0] {
+ 		at := rawptr(uintptr(value) + (field.in_told if is_told else field.in_input))
+ 		strings.write_byte(&b, '/')
+ 		if text, is_string := text_in(at, field); is_string {

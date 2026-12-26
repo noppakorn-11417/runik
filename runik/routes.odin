@@ -166,8 +166,12 @@ add_route :: proc(app: ^App, route: Route) {
 		complain(app, r.loc, "%s: who has no login is sent to %s, and only an operation that takes a cookie does that", r.pattern, r.login)
 	case gives_token(&r) && (r.data == nil || r.data != app.token.type):
 		complain(app, r.loc, "%s: it gives out a token, so it has to return what one holds", r.pattern)
-	case r.messages && (r.file != "" || r.gives != .None):
-		complain(app, r.loc, "%s: the answer to a message is no page and no token", r.pattern)
+	case r.messages && (r.file != "" || r.gives != .None || r.hears != nil):
+		complain(app, r.loc, "%s: the answer to a message is no page and no token, and nothing comes behind it", r.pattern)
+	case r.hears != nil && (r.method != "GET" || r.file != "" || r.gives != .None || r.data == nil):
+		complain(app, r.loc, "%s: somebody goes on listening after a GET, and its answer is no page and no token", r.pattern)
+	case r.hears != nil && body_kind(type_info_of(r.data)) == .Bytes:
+		complain(app, r.loc, "%s: the first message is a text, so its answer cannot be bytes", r.pattern)
 	case r.messages && r.data != nil && has_error(r.data):
 		complain(app, r.loc, "%s: a client knows by the field `error` that a message has failed, and here the answer has one too", r.pattern)
 	case r.gives == .No_Cookie && (r.data != nil || app.token.type == nil):
@@ -205,6 +209,10 @@ add_route :: proc(app: ^App, route: Route) {
 		if is_struct && cap.field_count == 2 && cap.names[1] == "_hashes" {
 			append(&r.grants, Grant{at = fields.offsets[i], hashes = true})
 			r.hashes = true
+			continue
+		}
+		if is_struct && cap.field_count == 2 && cap.names[1] == "_told" {
+			append(&r.grants, Grant{at = fields.offsets[i], tells = cap.types[1].variant.(^runtime.Type_Info_Array).elem.id})
 			continue
 		}
 		if !is_struct || cap.field_count != 4 || cap.names[3] != "_allowed" {
@@ -250,13 +258,13 @@ add_route :: proc(app: ^App, route: Route) {
 		}
 	}
 
-	for type in ([]typeid{r.input, r.data}) {
+	for type in ([]typeid{r.input, r.data, r.hears}) {
 		if problem := not_plain(type_info_of(type)) if type != nil else ""; problem != "" {
 			complain(app, r.loc, "%s: %v: %s", r.pattern, type, problem)
 		}
 	}
-	if r.messages && r.waits {
-		complain(app, r.loc, "%s: an operation with messages cannot wait", r.pattern)
+	if (r.messages || r.hears != nil) && r.waits {
+		complain(app, r.loc, "%s: an operation with a WebSocket cannot wait", r.pattern)
 	}
 	if app.problem == "" {
 		if problem := bad_input(&r); problem != "" {
@@ -315,6 +323,7 @@ order_parts :: proc(app: ^App) {
 			append(&order, part_of(app, &r, step_named(app.routes[:], name), FOR_NOBODY))
 		}
 		r.order, r.when_old = order[:], order[:]
+		r.to_stay = order[:len(order) - len(r.after)]
 		if order[0].keeps != AS_CALLER || is_always_looked_up {
 			continue
 		}
@@ -325,6 +334,69 @@ order_parts :: proc(app: ^App) {
 		case r.waits && look_up.stores:
 			complain(app, r.loc, "%s: it waits, and %s may have to ask the database before it does", r.pattern, look_up.pattern)
 		}
+	}
+}
+
+// find_rooms looks for each thing that somebody may tell where it is heard, and by whom. It points at the routes too.
+@(private)
+find_rooms :: proc(app: ^App) {
+	hears :: proc(app: ^App, type: typeid) -> (at: ^Route) {
+		for &r in app.routes {
+			if r.hears == type {
+				return &r
+			}
+		}
+		return nil
+	}
+	for &r in app.routes {
+		for &grant in r.grants {
+			if grant.tells == nil {
+				continue
+			}
+			if grant.at_room = hears(app, grant.tells); grant.at_room == nil {
+				complain(app, r.loc, "%s: nobody can hear a %v: no operation has it in `hears`", r.pattern, grant.tells)
+			}
+			tells_at_get := !r.is_step && r.method == "GET" && !r.messages
+			if tells_at_get || r.is_look_up {
+				complain(app, r.loc, "%s: it only reads, so it tells nobody anything", r.pattern)
+			}
+		}
+		if r.is_step || r.method == "GET" && !r.messages {
+			for steps in ([][dynamic]string{r.before, r.after}) {
+				for name in steps {
+					for grant in step_named(app.routes[:], name).grants {
+						if grant.tells != nil {
+							complain(app, r.loc, "%s: any page can send a GET, so nothing is told at one, and its step %s does", r.pattern, name)
+						}
+					}
+				}
+			}
+		}
+		if r.hears == nil {
+			continue
+		}
+		if hears(app, r.hears) != &r {
+			complain(app, r.loc, "%s: a %v is heard at %s already", r.pattern, r.hears, hears(app, r.hears).pattern)
+		}
+		room := make([dynamic]Room_Field)
+		told, is_struct := runtime.type_info_base(type_info_of(r.hears)).variant.(^runtime.Type_Info_Struct)
+		if !is_struct {
+			complain(app, r.loc, "%s: what comes behind its answer is a struct, and %v is none", r.pattern, r.hears)
+			continue
+		}
+		for part in r.parts {
+			if !strings.has_prefix(part, ":") {
+				continue
+			}
+			input := runtime.type_info_base(type_info_of(r.input)).variant.(^runtime.Type_Info_Struct)
+			i, j := field_named(input, part[1:]), field_named(told, part[1:])
+			if j < 0 || told.types[j] != input.types[i] {
+				complain(app, r.loc, "%s: who hears a %v stands in the path, and it has no field %s of the type that this has there", r.pattern, r.hears, part[1:])
+				continue
+			}
+			append(&room, Room_Field{input.offsets[i], told.offsets[j], input.types[i]})
+		}
+		r.room = room[:]
 	}
 }
 

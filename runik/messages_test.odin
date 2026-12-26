@@ -138,16 +138,16 @@ contract_with_members :: proc(app: ^App, every: string) {
 }
 
 // Client is one end of a WebSocket.
-@(private = "file")
+@(private)
 Client :: struct {
 	socket: net.TCP_Socket,
 	codec:  ws.Decoder,
-	buf:    [64 * 1024]u8,
+	buf:    [256 * 1024]u8,
 }
 
-// ask_for asks for a WebSocket, and gives the answer when it gets none. `more` are lines of the header.
-@(private = "file")
-ask_for :: proc(port: int, target: string, more := "") -> (c: ^Client, answer: string) {
+// wish_for asks for a WebSocket, and does not wait for the answer. `more` are lines of the header.
+@(private)
+wish_for :: proc(port: int, target: string, more := "") -> (c: ^Client) {
 	HANDSHAKE :: "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
 	c = new(Client, context.temp_allocator)
 	err: net.Network_Error
@@ -155,6 +155,12 @@ ask_for :: proc(port: int, target: string, more := "") -> (c: ^Client, answer: s
 	fmt.assertf(err == nil, "%v", err)
 	_ = net.set_option(c.socket, .Receive_Timeout, 10 * time.Second)
 	net.send_tcp(c.socket, transmute([]u8)fmt.tprintf("GET %s HTTP/1.1\r\nHost: localhost:8080\r\n%s%s\r\n", target, HANDSHAKE, more))
+	return
+}
+
+// head_of_answer is what comes before the body, or before the first frame.
+@(private)
+head_of_answer :: proc(c: ^Client) -> string {
 	head := strings.builder_make(context.temp_allocator)
 	for !strings.has_suffix(strings.to_string(head), "\r\n\r\n") {
 		one: [1]u8
@@ -163,9 +169,15 @@ ask_for :: proc(port: int, target: string, more := "") -> (c: ^Client, answer: s
 		}
 		strings.write_byte(&head, one[0])
 	}
-	answer = strings.to_string(head)
-	if strings.has_prefix(answer, "HTTP/1.1 101 ") {
-		c.codec = {buf = raw_data(c.buf[:]), cap = len(c.buf), flags = {.Client}}
+	c.codec = {buf = raw_data(c.buf[:]), cap = len(c.buf), flags = {.Client}}
+	return strings.to_string(head)
+}
+
+// ask_for asks for a WebSocket, and gives the answer when it gets none.
+@(private)
+ask_for :: proc(port: int, target: string, more := "") -> (c: ^Client, answer: string) {
+	c = wish_for(port, target, more)
+	if answer = head_of_answer(c); strings.has_prefix(answer, "HTTP/1.1 101 ") {
 		return
 	}
 	size := 0
@@ -184,15 +196,15 @@ ask_for :: proc(port: int, target: string, more := "") -> (c: ^Client, answer: s
 	return nil, strings.concatenate({answer, string(body)}, context.temp_allocator)
 }
 
-@(private = "file")
+@(private)
 open_socket :: proc(t: ^testing.T, port: int, target: string, more := "", loc := #caller_location) -> ^Client {
 	c, answer := ask_for(port, target, more)
 	fmt.assertf(c != nil, "%s: %s", target, answer, loc = loc)
 	return c
 }
 
-@(private = "file")
-say :: proc(c: ^Client, text: string, opcode := ws.Opcode.Text) {
+@(private)
+say_over :: proc(c: ^Client, text: string, opcode := ws.Opcode.Text) {
 	out := make([dynamic]u8, 0, len(text) + 14, context.temp_allocator)
 	append(&out, 0x80 | u8(opcode))
 	if len(text) < 126 {
@@ -210,7 +222,7 @@ say :: proc(c: ^Client, text: string, opcode := ws.Opcode.Text) {
 
 // hear gives the next message in a short form: "text <what it says>", "binary <…>", "closed 1000", or "gone" when the
 // connection ends without a word.
-@(private = "file")
+@(private)
 hear :: proc(c: ^Client) -> string {
 	for {
 		event := ws.next(&c.codec, len(c.buf))
@@ -222,9 +234,7 @@ hear :: proc(c: ^Client) -> string {
 		case .Failed:
 			return fmt.tprintf("failed %d", event.code)
 		case .More:
-			if c.codec.head == c.codec.tail && c.codec.message == .Continuation {
-				c.codec.head, c.codec.tail = 0, 0
-			}
+			ws.move_to(&c.codec, raw_data(c.buf[:]), len(c.buf)) // makes room behind what is left
 			n, _ := net.recv_tcp(c.socket, c.buf[c.codec.tail:])
 			if n <= 0 {
 				return "gone"
@@ -234,7 +244,7 @@ hear :: proc(c: ^Client) -> string {
 	}
 }
 
-@(private = "file")
+@(private)
 hang_up :: proc(c: ^Client) {
 	net.close(c.socket)
 }
@@ -278,7 +288,7 @@ a_message_gets_the_answer_of_a_request :: proc(t: ^testing.T) {
 			if c.is_bare && status != "200" {
 				want = fmt.tprintf("closed 4%s", status)
 			}
-			say(client, input)
+			say_over(client, input)
 			got := hear(client)
 			testing.expectf(t, got == want, "%s %q: a message gets %q, and a request %s %q", c.target, input, got, status, body)
 			if strings.has_prefix(want, "closed") {
@@ -300,16 +310,16 @@ text_stays_text_and_bytes_stay_bytes :: proc(t: ^testing.T) {
 	port := w.server.endpoint.port
 	raw := open_socket(t, port, "/ws/raw")
 	defer hang_up(raw)
-	say(raw, "egg")
-	say(raw, "egg", .Binary)
-	say(raw, "\xff\x00\xfe", .Binary)
-	say(raw, "", .Binary)
+	say_over(raw, "egg")
+	say_over(raw, "egg", .Binary)
+	say_over(raw, "\xff\x00\xfe", .Binary)
+	say_over(raw, "", .Binary)
 	for want in ([]string{"text egg", "binary egg", "binary \xff\x00\xfe", "binary "}) {
 		testing.expect_value(t, hear(raw), want)
 	}
 	for target in ([]string{"/ws/find/7", "/ws/shout", "/ws/double", "/ws/tick"}) {
 		client := open_socket(t, port, target)
-		say(client, `{"title":"egg"}`, .Binary)
+		say_over(client, `{"title":"egg"}`, .Binary)
 		testing.expect_value(t, hear(client), "closed 1003")
 		hang_up(client)
 	}
@@ -404,7 +414,7 @@ messages_can_come_too_often :: proc(t: ^testing.T) {
 			by:           ^Client,
 			title, wants: string,
 		}{{first, "egg", "text "}, {second, "egg", "text "}, {first, "egg", TOO_MANY}, {second, "egg", TOO_MANY}, {first, "milk", "text "}}) {
-		say(c.by, fmt.tprintf(`{{"title":%q}}`, c.title))
+		say_over(c.by, fmt.tprintf(`{{"title":%q}}`, c.title))
 		testing.expect_value(t, hear(c.by), c.wants)
 	}
 }
@@ -423,15 +433,15 @@ an_answer_from_another_thread_comes_back :: proc(t: ^testing.T) {
 	clients: [12]^Client
 	for &client, i in clients {
 		client = open_socket(t, port, "/ws/slow")
-		say(client, fmt.tprintf("eggs of %d", i))
-		say(client, fmt.tprintf("milk of %d", i))
+		say_over(client, fmt.tprintf("eggs of %d", i))
+		say_over(client, fmt.tprintf("milk of %d", i))
 	}
 	for client, i in clients {
 		if i % 2 == 1 {
 			hang_up(client)
 			continue
 		}
-		say(client, fmt.tprintf("bread of %d", i))
+		say_over(client, fmt.tprintf("bread of %d", i))
 		for what in ([]string{"EGGS", "MILK", "BREAD"}) {
 			testing.expect_value(t, hear(client), fmt.tprintf("text %s OF %d", what, i))
 		}
@@ -467,37 +477,37 @@ a_login_ends_with_the_next_message :: proc(t: ^testing.T) {
 	fresh := open_socket(t, port, "/ws/me", of(sealed_with(key, claims(1), kind = KIND)))
 	old := open_socket(t, port, "/ws/me", of(sealed_with(key, claims(2), from = OLD, kind = KIND)))
 	for _ in 0 ..< 3 {
-		say(fresh, "")
+		say_over(fresh, "")
 		testing.expect_value(t, hear(fresh), `text {"user":1,"name":"ann"}`)
-		say(old, "")
+		say_over(old, "")
 		testing.expect_value(t, hear(old), `text {"user":2,"name":"looked up 1"}`)
 	}
 
 	left := open_socket(t, port, "/ws/me", of(sealed_with(key, claims(3), from = OLD, kind = KIND)))
 	sync.atomic_store(&has_left[3], true)
-	say(left, "")
+	say_over(left, "")
 	testing.expect_value(t, hear(left), "closed 4401")
 
 	// The times of a token are whole seconds.
 	short := open_socket(t, port, "/ws/me", of(sealed_with(key, claims(4), from = -time.Minute, life = time.Minute + 2 * time.Second, kind = KIND)))
-	say(short, "")
+	say_over(short, "")
 	testing.expect_value(t, hear(short), `text {"user":4,"name":"ann"}`)
 	time.sleep(2 * time.Second)
-	say(short, "")
+	say_over(short, "")
 	testing.expect_value(t, hear(short), "closed 4401")
 
 	// The key goes away. The app notices that within a second or so.
 	_ = os.write_entire_file(w.path, paseto.write_key(&other))
 	ended := ""
 	for _ in 0 ..< 100 {
-		say(fresh, "")
+		say_over(fresh, "")
 		if ended = hear(fresh); strings.has_prefix(ended, "closed") {
 			break
 		}
 		time.sleep(50 * time.Millisecond)
 	}
 	testing.expect_value(t, ended, "closed 4401")
-	say(old, "")
+	say_over(old, "")
 	testing.expect_value(t, hear(old), "closed 4401")
 	for one in ([]^Client{fresh, old, left, short}) {
 		hang_up(one)
@@ -515,11 +525,11 @@ who_is_looked_up_every_time_is_out_at_once :: proc(t: ^testing.T) {
 	client := open_socket(t, w.server.endpoint.port, "/ws/me", fmt.tprintf("Authorization: Bearer %s\r\n", sealed_with(key, `{"user":5,"name":"ann"`, kind = "runik.Member")))
 	defer hang_up(client)
 	for count in 1 ..= 3 {
-		say(client, "")
+		say_over(client, "")
 		testing.expect_value(t, hear(client), fmt.tprintf(`text {{"user":5,"name":"looked up %d"}}`, count))
 	}
 	sync.atomic_store(&has_left[5], true)
-	say(client, "")
+	say_over(client, "")
 	testing.expect_value(t, hear(client), "closed 4401")
 }
 
@@ -534,11 +544,11 @@ a_record_has_a_line_for_every_message :: proc(t: ^testing.T) {
 	finds, shouts := open_socket(t, port, "/ws/find/7?most=2"), open_socket(t, port, "/ws/shout")
 	defer hang_up(finds)
 	defer hang_up(shouts)
-	say(finds, `{"title":"egg"}`)
+	say_over(finds, `{"title":"egg"}`)
 	testing.expect_value(t, hear(finds), `text {"team":7,"most":2,"title":"egg"}`)
-	say(finds, `{"title":"gone"}`)
+	say_over(finds, `{"title":"gone"}`)
 	testing.expect_value(t, hear(finds), `text {"error":"no_such_title","message":"no such title"}`)
-	say(shouts, "egg")
+	say_over(shouts, "egg")
 	testing.expect_value(t, hear(shouts), "text EGG")
 
 	record, lines := lines_of_record(&w)
@@ -565,13 +575,13 @@ a_message_leaves_nothing_behind :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	client := open_socket(t, w.server.endpoint.port, "/ws/raw")
 	defer hang_up(client)
-	say(client, "egg")
+	say_over(client, "egg")
 	testing.expect_value(t, hear(client), "text egg")
 	time.sleep(20 * time.Millisecond) // an answer arrives before its memory is given back
 	before := sync.atomic_load(&w.server.threads[0].held)
 	big := strings.repeat("egg", 10_000)
 	for _ in 0 ..< 100 {
-		say(client, big)
+		say_over(client, big)
 		testing.expect(t, hear(client)[len("text "):] == big)
 	}
 	time.sleep(20 * time.Millisecond)
@@ -601,9 +611,9 @@ the_app_says_goodbye :: proc(t: ^testing.T) {
 	idle, busy := open_socket(t, port, "/ws/tick"), open_socket(t, port, "/ws/slow")
 	defer hang_up(idle)
 	defer hang_up(busy)
-	say(idle, "")
+	say_over(idle, "")
 	testing.expect_value(t, hear(idle), "text ")
-	say(busy, "eggs")
+	say_over(busy, "eggs")
 	{
 		context.allocator = lasting
 		stop_with_keys(&w)
@@ -630,8 +640,8 @@ bad_messages_are_named :: proc(t: ^testing.T) {
 			problem:  string,
 		} {
 			{proc(app: ^App) {route(app, "WS /a", type_of(oops), oops)}, "WS /a: a client knows by the field `error` that a message has failed, and here the answer has one too"},
-			{proc(app: ^App) {route(app, "WS /a", type_of(waits), waits)}, "WS /a: an operation with messages cannot wait"},
-			{proc(app: ^App) {token(app, Member, "1d"); route(app, "WS /a", type_of(who_am_i), who_am_i, takes = {.Bearer}, gives = .Bearer)}, "WS /a: the answer to a message is no page and no token"},
+			{proc(app: ^App) {route(app, "WS /a", type_of(waits), waits)}, "WS /a: an operation with a WebSocket cannot wait"},
+			{proc(app: ^App) {token(app, Member, "1d"); route(app, "WS /a", type_of(who_am_i), who_am_i, takes = {.Bearer}, gives = .Bearer)}, "WS /a: the answer to a message is no page and no token, and nothing comes behind it"},
 			{proc(app: ^App) {route(app, "WS /a/:team", type_of(look), look); route(app, "GET /a/:team", type_of(look), look)}, "GET /a/:team matches the same requests as WS /a/:team"},
 		}) {
 		app: App

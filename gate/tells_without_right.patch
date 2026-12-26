@@ -1,0 +1,23 @@
+An operation can tell whatever another one may tell, because the program believes the module.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: sandbox_test.a_module_is_not_trusted
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -929,9 +929,11 @@
+ 		return prepare(v, {type = type_info_of(Password_Answer), values = one_value(new_clone(Password_Answer{hashed.made, hashed.is_right}))})
+ 	case .Tell:
+ 		type: typeid
+-		for grant in r.grants {
+-			if grant.tells != nil && transmute(i64)grant.tells == i64(q.id) {
+-				type = grant.tells
++		for other in t.app.routes {
++			for grant in other.grants {
++				if grant.tells != nil && transmute(i64)grant.tells == i64(q.id) {
++					type = grant.tells
++				}
+ 			}
+ 		}
+ 		if type == nil {

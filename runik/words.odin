@@ -90,6 +90,14 @@ wait :: proc(w: ^Wait, duration: Time) {
 	ask_to_wait(w, duration)
 }
 
+// tell gives this to everybody who listens at the address that has it in its `Live`: `runik.tell(&caps.note_made,
+// Note_Made{input.team, note})`. The parameters in the path of that address are fields of it, and say who that is. They get
+// it once the turn is saved, and nobody hears of one that fails. It asks the database nothing, and waits for nothing.
+tell :: proc(to: ^Tell($What), what: What) {
+	what := what
+	ask_to_tell(to, &what)
+}
+
 // hash makes the hash of a password, for the row of a new user or for a new password. That takes about 10 ms. Nobody
 // waits on a thread meanwhile, and the turn holds nothing of the database: it starts again from nothing after it.
 @(require_results)

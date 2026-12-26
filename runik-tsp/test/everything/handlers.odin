@@ -139,6 +139,28 @@ talk_echo :: proc(caps: ^Talk_Echo_Caps, input: Talk_Echo_Request) -> runik.Byte
 
 talk_tick :: proc(caps: ^Talk_Tick_Caps) {}
 
+talk_listen :: proc(caps: ^Talk_Listen_Caps, input: Talk_Listen_Request) -> []Order {
+	return runik.find(&caps.orders, newest = true, limit = int(input.most))
+}
+
+talk_place :: proc(caps: ^Talk_Place_Caps, input: Talk_Place_Request) -> Order {
+	order := runik.create(&caps.orders, Order{state = .paying, placed_at = caps.now, lines = input.lines, customer = input.customer})
+	runik.tell(&caps.order_placed, Order_Placed{input.customer, order})
+	return order
+}
+
+talk_clock :: proc(caps: ^Talk_Clock_Caps) -> runik.Time {
+	return caps.now
+}
+
+talk_hammer :: proc(caps: ^Talk_Hammer_Caps, input: Talk_Hammer_Request) {
+	runik.tell(&caps.strike, Strike{input.times})
+}
+
+everything_strike_once :: proc(caps: ^Everything_Strike_Once_Caps) {
+	runik.tell(&caps.strike, Strike{1})
+}
+
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	runik.wait(&caps.wait, runik.MILLISECOND)
 	return {}

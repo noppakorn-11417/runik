@@ -1,0 +1,17 @@
+All that is told is kept for somebody whose first message is not there yet, however much that is.
+
+expect: test FAILED
+first: runik/live
+shows: :what_is_told_is_kept_for_who_waits()]
+
+--- a/runik/live/rooms.odin
++++ b/runik/live/rooms.odin
+@@ -344,7 +344,7 @@
+ 	case news.code != 0:
+ 		send_away(seat, news.code)
+ 	case seat.waits:
+-		if seat.bytes += len(news.frame); seat.bytes > MOST_WAITING {
++		if seat.bytes += len(news.frame); seat.bytes < 0 {
+ 			send_away(seat, TOO_SLOW)
+ 			return
+ 		}

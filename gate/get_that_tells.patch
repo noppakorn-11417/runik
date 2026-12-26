@@ -1,0 +1,17 @@
+A GET may tell something, and any page can send one.
+
+expect: test FAILED
+first: runik
+shows: :bad_rooms_are_named()]
+
+--- a/runik/routes.odin
++++ b/runik/routes.odin
+@@ -357,7 +357,7 @@
+ 				complain(app, r.loc, "%s: nobody can hear a %v: no operation has it in `hears`", r.pattern, grant.tells)
+ 			}
+ 			tells_at_get := !r.is_step && r.method == "GET" && !r.messages
+-			if tells_at_get || r.is_look_up {
++			if !tells_at_get && r.is_look_up {
+ 				complain(app, r.loc, "%s: it only reads, so it tells nobody anything", r.pattern)
+ 			}
+ 		}

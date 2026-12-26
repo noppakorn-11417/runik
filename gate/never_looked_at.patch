@@ -1,0 +1,17 @@
+Whoever listens goes on, also after a logout, because they send nothing and nobody looks at them again.
+
+expect: test FAILED
+first: runik
+shows: :who_listens_is_looked_at_again()]
+
+--- a/runik/listen.odin
++++ b/runik/listen.odin
+@@ -250,7 +250,7 @@
+ @(private = "file")
+ look_later :: proc(l: ^Listener, since: Time) {
+ 	r := l.who.route
+-	if l.who.caller == nil && len(r.before) == 0 {
++	if l.who.caller != nil || len(r.before) == 0 {
+ 		return // everybody may listen here, and that does not change
+ 	}
+ 	looks := &l.front.app.looks

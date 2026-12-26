@@ -1,4 +1,5 @@
-// Shows the notes of one team. The app says who may see them, and who has no login is sent to the page for it.
+// Shows the notes of one team, and every new one as soon as somebody makes it. The app says who may see them, and who has
+// no login is sent to the page for it.
 const choose = document.getElementById("choose");
 const add = document.getElementById("add");
 const search = document.getElementById("search");
@@ -24,8 +25,20 @@ function list(found) {
 	notes.replaceChildren(...found.map(({ title }) => Object.assign(document.createElement("li"), { textContent: title })));
 }
 
-async function show() {
-	list((await ask("GET", path())) ?? []);
+let newest = []; // notes of the team
+let stop = () => {};
+function show() {
+	stop();
+	list([]);
+	const update = (found) => {
+		newest = found;
+		problem.textContent = "";
+		if (search.value === "") list(newest);
+		else find();
+	};
+	stop = listen(path() + "/live", update, ({ note }) => {
+		if (!newest.some(({ id }) => id === note.id)) update([note, ...newest.slice(0, 49)]);
+	}, (status) => status === 401 ? location.href = "/login.html" : ask("GET", path())); // which says why
 }
 
 // What stands in the box goes over a WebSocket with every key. Each message gets one answer, in their order, so the last
@@ -40,7 +53,7 @@ function find() {
 		if (mine !== socket) return; // another team is there by now
 		const answer = JSON.parse(data);
 		problem.textContent = answer.error === undefined ? "" : answer.message;
-		if (answer.error === undefined) list(answer);
+		if (answer.error === undefined) list(search.value === "" ? newest : answer);
 	});
 	mine.addEventListener("close", ({ code }) => {
 		if (code === 4401) location.href = "/login.html";
@@ -57,10 +70,7 @@ choose.addEventListener("submit", (event) => {
 });
 add.addEventListener("submit", async (event) => {
 	event.preventDefault();
-	if ((await ask("POST", path(), { title: new FormData(add).get("title") })) === undefined) return;
-	add.reset();
-	if (search.value === "") show();
-	else find();
+	if ((await ask("POST", path(), { title: new FormData(add).get("title") })) !== undefined) add.reset();
 });
 document.getElementById("leave").addEventListener("click", async () => {
 	if ((await ask("DELETE", "/session")) !== undefined) location.href = "/login.html";

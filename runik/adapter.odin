@@ -67,8 +67,8 @@ Step :: enum u8 {
 	Waits, // not yet: the adapter calls went_on when it is, on the thread that began the turn
 	Again, // another turn was in the way. The adapter holds nothing of this one any more, and it starts from nothing
 	Taken, // a value that has to be unique is there already: Ask.taken says which, when the adapter knows
-	Refused, // the question cannot be answered, and the handler is at fault: Ask.problem says why
-	Lost, // the database cannot be reached or did not save. Nobody is at fault, and the client hears 503
+	Refused, // the question cannot be answered, and the handler is at fault: Ask.problem says why. At the end of a turn: surely nothing of it is saved
+	Lost, // the database cannot be reached. Nobody is at fault, and the client hears 503. At the end of a turn: nobody knows whether it is saved
 }
 
 // Ask is one question of a handler, and the room for its answer. It lives as long as the turn.
@@ -124,6 +124,7 @@ Write :: struct {
 	id:    Id,
 	row:   rawptr, // what it is now, nil when it is gone
 	json:  string, // of the row. The framework fills this in
+	told:  ^Route, // no adapter gets one with this: the operation at whose address something was told, which is in `json`
 }
 
 @(private)
@@ -149,6 +150,12 @@ went_on_there :: proc(t: ^Turn, step: Step) {
 	call_there(t.home, t, proc(_: ^nbio.Operation, t: ^Turn) {
 		went_on(t, t.step)
 	})
+}
+
+// not_saved is how an adapter goes on with a turn when the database surely keeps nothing of it. At the end of a turn that is
+// Refused: after Lost nobody knows, and then everybody who listens has to come back and look.
+not_saved :: proc(t: ^Turn) -> Step {
+	return .Refused if t.phase == .Ends else .Lost
 }
 
 // say_lost tells whoever runs the app why requests get a 503. While the database is away every request does,

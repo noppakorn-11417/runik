@@ -314,6 +314,92 @@
         }
       }
     },
+    "/teams/{team}/notes/live": {
+      "get": {
+        "operationId": "TeamNotes_live",
+        "description": "The newest notes of a team, and from then on every note that somebody makes.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "From now on the connection is a WebSocket, and the answer of a 200 is its first message."
+          },
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Note"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossSite"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoMember"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-live": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/NoteMade"
+            }
+          }
+        }
+      }
+    },
     "/teams/{team}/notes/search": {
       "get": {
         "operationId": "TeamNotes_search",
@@ -524,6 +610,26 @@
           "not": {}
         },
         "description": "Nobody has this address, or it has another password. The answer does not say which."
+      },
+      "NoteMade": {
+        "type": "object",
+        "required": [
+          "team",
+          "note"
+        ],
+        "properties": {
+          "team": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "note": {
+            "$ref": "#/components/schemas/Note"
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "Somebody has made a note."
       },
       "Invalid": {
         "type": "object",

@@ -12,6 +12,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "live"
 import "paseto"
 
 // Who is calling stands in a token, a PASETO with the model of @token in it. The app has sealed it with a key of its
@@ -485,7 +486,8 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	stranger: Stranger
 	// A page can read what comes from a WebSocket at another site, which it cannot with a request. So there it counts for
 	// a GET too, and in every app.
-	if (app.has_cookies && method != "GET" || route.messages) && !is_friend && is_from_elsewhere(ctx) {
+	wants_socket := (route.messages || route.hears != nil) && live.is_wanted(ctx)
+	if (app.has_cookies && method != "GET" || wants_socket) && !is_friend && is_from_elsewhere(ctx) {
 		stranger = .Elsewhere
 	} else if route.caller != nil {
 		token: string
@@ -506,7 +508,7 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 		id := next_request()
 		@(static) said: [Stranger]Last_Said
 		why := WHY[stranger]
-		if stranger == .Elsewhere && route.messages {
+		if stranger == .Elsewhere && wants_socket {
 			why = fmt.tprintf("%s. Its Origin is %q, and the Host %q: a proxy in front has to pass on the Host", why, http.headers_get(ctx.req.headers, .Origin), http.headers_get(ctx.req.headers, .Host))
 		}
 		say_once(&said[stranger], now, id, route, out.status, why)

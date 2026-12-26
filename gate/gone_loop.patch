@@ -2,11 +2,12 @@ A thread ends as soon as its turn is over, while another one still wakes its eve
 one is slow here, so that it happens every time.
 
 expect: test FAILED
+first: runik
 shows: its event loop ends while somebody still wakes it
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -272,7 +272,11 @@
+@@ -338,7 +338,11 @@
  			nbio.tick()
  		}
  	}
@@ -18,8 +19,8 @@ shows: its event loop ends while somebody still wakes it
 +	}
  }
  
- // read_request finds the operation for a request and puts its input together. When there is none, or the
-@@ -565,6 +569,9 @@
+ // read_request finds the operation for a request and puts its input together. When there is none, nobody knows who
+@@ -711,6 +715,9 @@
  call_there :: proc(home: ^nbio.Event_Loop, p: $T, call: proc(_: ^nbio.Operation, p: T)) {
  	sync.atomic_add(&calling_there, 1)
  	nbio.next_tick_poly(p, call, l = home)

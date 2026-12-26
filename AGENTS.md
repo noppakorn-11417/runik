@@ -61,6 +61,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 | `caps.operation` | only in a step: for which operation it runs now, such as `POST /teams/:team/notes` |
 | `runik.hash(&caps.passwords, input.password) -> runik.Password` | the hash of a password, for the row of a new user or for a new password. For an operation with `@hashes` in the contract |
 | `runik.fits(&caps.passwords, user.password, input.password, Wrong_Password{"wrong address or password"}) or_return` | answers with the failure when the text is not the password of this hash. An empty hash fits nothing |
+| `runik.tell(&caps.note_made, Note_Made{input.team, note})` | lets everybody hear this who listens at the address that has it in its `Live`, once the request is saved. For an operation with `@tells` in the contract |
 | `runik.wait(&caps.wait, 250 * runik.MILLISECOND)` | lets this much time pass, at least, for an operation with `@waits` in the contract. At most a minute, and before the first question to the database. `caps.now` stays what it was, and a story does not wait at all |
 
 - `find`, `read` and `create` give copies. Changing one changes nothing until you `update` it.
@@ -75,6 +76,8 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
 - An operation whose pattern begins with `WS`, such as `WS /teams/:team/notes/search`, gets its input from the messages of a WebSocket. Its handler looks like any other: each message is a request of its own, and nothing stays from one to the next but what is in the database. A story has a line for each message, with the parts of the path in its input as always.
+- `// Whoever listens at /teams/:team/notes/live hears a Note_Made that it tells.` stands above an operation with `@tells`. Call `runik.tell` wherever it changes what somebody sees there. The fields of what you tell say who hears it, here everybody at the address of its `team`. Nobody hears of a request that fails, and a story shows it behind the rows, in the last column: `[["put","notes",{...}],["tell","/teams/:team/notes/live",{"team":7,"note":{...}}]]`.
+- An operation with a `Live` in the contract returns its first message, as any `GET` returns its answer. It runs again from time to time, to see whether somebody may still listen, so a right that somebody can lose belongs in it or in a step before it.
 - An operation that answers with `Cookie<Session>` or `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key. One that answers with `NoCookie<Session>` returns nothing, and the framework takes the cookie away. Both are a 204, and a story has the `Session` as the answer all the same.
 - When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `teams/teams.odin` does it.
 - In a story the hash of a password is `plain:` and the password: `"password":"plain:eggs"`. Show a wrong password and an address that nobody has.
@@ -148,6 +151,7 @@ What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /a
 - After a new folder below `web/`, run `./generate`. A new file in a folder that is there needs nothing.
 - A page that fetches an operation uses the paths of `openapi.json`, without a library.
 - A page opens the WebSocket of an operation with `new WebSocket(location.origin.replace("http", "ws") + path)`. `x-messages` in `openapi.json` says what to send and what comes back. The answers come in the order of the messages, and one with a field `error` is a failure. When the connection closes with 4401, the login is over, and after everything else the page opens a new one when it needs it. `find` in `teams/web/notes.js` does all of that.
+- A page that listens at an address with a `Live` has to come back when its connection ends, because it hears nothing until it does. Copy `teams/web/listen.js` for that, and call it as `show` in `teams/web/notes.js` does. Something can be in the first message and come again behind it, so look at the id before you add it. `x-live` in `openapi.json` says what comes behind the answer of the `GET`.
 
 ## Trying it while it runs
 

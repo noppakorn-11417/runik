@@ -1,0 +1,17 @@
+The database does not say whether it has saved something, and whoever would have heard of it does not learn that they may
+have missed it.
+
+expect: test FAILED
+first: runik
+shows: expected hear(listens) to be closed 4503
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -528,7 +528,6 @@
+ 			if t.kept {
+ 				if step == .Lost {
+ 					unavailable(t, "the database did not answer, so the change may not be saved")
+-					tell_others(t, UNSURE)
+ 				} else {
+ 					unavailable(t, "the database did not take the change, so nothing is saved")
+ 				}

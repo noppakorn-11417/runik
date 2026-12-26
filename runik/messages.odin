@@ -51,26 +51,51 @@ address_of_talks :: proc(front: ^Front) -> live.Address {
 @(private)
 connect :: proc(front: ^Front, ctx: ^http.Ctx, who: Admitted, id: u64) -> Outcome {
 	wish := live.wish_of(ctx)
-	switch wish.kind {
-	case .None:
+	if wish.kind == .None {
 		http.set_header(ctx, .Upgrade, "websocket")
 		http.set_header(ctx, .Connection, "Upgrade")
 		return no_websocket()
-	case .Other_Version:
-		http.set_header(ctx, .Sec_WebSocket_Version, "13")
-		return refuse(426, "upgrade_required", wish.why)
-	case .Wrong:
-		return refuse(400, "invalid", wish.why)
-	case .Not_Here:
-		return refuse(501, "not_implemented", wish.why)
-	case .Open:
+	}
+	if out, is_wrong := wrong_wish(ctx, wish); is_wrong {
+		return out
 	}
 	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" {
 		return refuse(400, "invalid", problem)
 	}
-
-	// The memory of the request is gone when it has its answer.
 	talk := new(Talk, store_allocator())
+	begin_talk(talk, front, ctx, who, id)
+	if !live.open(ctx, wish, &front.talks, talk) {
+		forget(talk)
+		return no_room()
+	}
+	return {status = 101}
+}
+
+// wrong_wish is the answer to somebody who asks for a WebSocket and does it wrong.
+@(private)
+wrong_wish :: proc(ctx: ^http.Ctx, wish: live.Wish) -> (out: Outcome, is_wrong: bool) {
+	switch wish.kind {
+	case .None, .Open:
+		return {}, false
+	case .Other_Version:
+		http.set_header(ctx, .Sec_WebSocket_Version, "13")
+		return refuse(426, "upgrade_required", wish.why), true
+	case .Wrong:
+		return refuse(400, "invalid", wish.why), true
+	case .Not_Here:
+		return refuse(501, "not_implemented", wish.why), true
+	}
+	unreachable()
+}
+
+@(private)
+no_room :: proc() -> Outcome {
+	return refuse(503, "unavailable", "there is no room for another WebSocket")
+}
+
+// begin_talk keeps what is needed of a request. Its own memory is gone when it has its answer.
+@(private)
+begin_talk :: proc(talk: ^Talk, front: ^Front, ctx: ^http.Ctx, who: Admitted, id: u64) {
 	talk.front, talk.id, talk.who = front, id, who
 	talk.turn = http.arena_make()
 	talk.own.arena.minimum_block_size = SMALL
@@ -78,11 +103,24 @@ connect :: proc(front: ^Front, ctx: ^http.Ctx, who: Admitted, id: u64) -> Outcom
 	if who.caller != nil {
 		keep_login(talk, who.caller)
 	}
-	if !live.open(ctx, wish, &front.talks, talk) {
-		forget(talk)
-		return refuse(503, "unavailable", "there is no room for another WebSocket")
+}
+
+// end_talk is for when its connection is over.
+@(private)
+end_talk :: proc(talk: ^Talk, c: ^live.Connection) {
+	if !talk.front.app.quiet {
+		talk_line(time_now(), talk.id, talk.who.route, c.code, live.open_for(c), c.received, c.sent)
 	}
-	return {status = 101}
+	forget(talk)
+}
+
+// keep_what_was_found takes over what the step with @every has found out in a turn: who is calling by now.
+@(private)
+keep_what_was_found :: proc(talk: ^Talk, t: ^Turn) {
+	if t.renewed != nil {
+		keep_login(talk, t.renewed)
+		talk.who.made, talk.who.is_old = t.now, false
+	}
 }
 
 // no_websocket is for a request that does not ask for one, where there is nothing else.
@@ -107,7 +145,7 @@ keep_login :: proc(talk: ^Talk, caller: rawptr) {
 	talk.login = fresh
 }
 
-@(private = "file")
+@(private)
 forget :: proc(talk: ^Talk) {
 	http.arena_destroy(&talk.turn)
 	free_memory(&talk.login)
@@ -168,8 +206,12 @@ answer_message :: proc(c: ^live.Connection) {
 		ctx    = c,
 		over   = answered,
 	}
-	if _, fits := read_turn(&turn, who, "GET", talk.target, talk.message); !fits {
-		tell(&turn, c)
+	fits := read_turn(&turn, who, "GET", talk.target, talk.message)
+	if fits {
+		_, fits = count_turn(&turn)
+	}
+	if !fits {
+		answer_with(&turn, c)
 		return
 	}
 	if runs_here(&turn) {
@@ -185,19 +227,15 @@ answer_message :: proc(c: ^live.Connection) {
 
 	answered :: proc(t: ^Turn) {
 		c := (^live.Connection)(t.ctx)
-		talk := (^Talk)(c.data)
-		if t.renewed != nil && !login_is_over(t) {
-			keep_login(talk, t.renewed)
-			talk.who.made, talk.who.is_old = t.now, false
-		}
-		tell(t, c)
+		keep_what_was_found((^Talk)(c.data), t)
+		answer_with(t, c)
 	}
 }
 
-// tell sends what became of a message. An answer that is a text or bytes has no place for a failure, so that one ends the
+// answer_with sends what became of a message. An answer that is a text or bytes has no place for a failure, so that one ends the
 // connection. After this the turn is gone, and the next message can be here.
 @(private = "file")
-tell :: proc(t: ^Turn, c: ^live.Connection) {
+answer_with :: proc(t: ^Turn, c: ^live.Connection) {
 	out := &t.out
 	if !t.app.quiet {
 		request_line(t.now, t.id, "", t.route, out.status, t.since, t.tries)
@@ -233,9 +271,5 @@ done :: proc(c: ^live.Connection) {
 
 @(private = "file")
 on_end :: proc(c: ^live.Connection) {
-	talk := (^Talk)(c.data)
-	if !talk.front.app.quiet {
-		talk_line(time_now(), talk.id, talk.who.route, c.code, live.open_for(c), c.received, c.sent)
-	}
-	forget(talk)
+	end_talk((^Talk)(c.data), c)
 }

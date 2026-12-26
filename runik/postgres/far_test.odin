@@ -14,6 +14,7 @@ Far :: struct {
 	listener: net.TCP_Socket,
 	server:   net.Endpoint,
 	delay:    time.Duration, // in each direction
+	cuts:     bool, // atomic: the connection breaks in place of the next thing that the server says
 }
 
 // far_away starts a proxy for the server of `url`, and gives the address of the database through it.
@@ -42,7 +43,7 @@ far_away :: proc(url: string, delay: time.Duration) -> (far: ^Far, far_url: stri
 			}
 			for ends in ([][2]net.TCP_Socket{{client, server}, {server, client}}) {
 				pipe := new(Pipe)
-				pipe^ = {from = ends[0], to = ends[1], delay = far.delay}
+				pipe^ = {far = far, client = client, from = ends[0], to = ends[1], delay = far.delay}
 				thread.run_with_poly_data(pipe, read_pipe)
 				thread.run_with_poly_data(pipe, write_pipe)
 			}
@@ -58,6 +59,8 @@ stop_far :: proc(far: ^Far) {
 // Pipe is one direction of a connection. What comes in goes out `delay` later, in order.
 @(private = "file")
 Pipe :: struct {
+	far:      ^Far,
+	client:   net.TCP_Socket,
 	from, to: net.TCP_Socket,
 	delay:    time.Duration,
 	lock:     sync.Mutex,
@@ -106,6 +109,10 @@ write_pipe :: proc(pipe: ^Pipe) {
 		}
 		if wait := time.tick_diff(time.tick_now(), chunk.due); wait > 0 {
 			time.sleep(wait)
+		}
+		if pipe.to == pipe.client && sync.atomic_load(&pipe.far.cuts) {
+			net.shutdown(pipe.to, .Both)
+			net.shutdown(pipe.from, .Both)
 		}
 		net.send_tcp(pipe.to, chunk.data)
 		delete(chunk.data)
