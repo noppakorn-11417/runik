@@ -79,6 +79,67 @@ files_bare :: proc(caps: ^Files_Bare_Caps) -> runik.File {
 	return {}
 }
 
+rows_take :: proc(caps: ^Rows_Take_Caps, input: Rows_Take_Request) -> (answer: Rows_Take_Answer, err: Rows_Take_Error) {
+	answer = caps.so_far
+	if len(input.orders) == 0 {
+		answer.etag = fmt.aprintf(`"%d"`, answer.taken.count)
+		return
+	}
+	orders := make([]Order, len(input.orders))
+	for lines, i in input.orders {
+		if len(lines) == 0 {
+			return {}, Not_Found{"an order without a line"}
+		}
+		orders[i] = {placed_at = caps.now, lines = lines, customer = input.customer, total = Money(len(lines))}
+		answer.taken.largest = max(answer.taken.largest.? or_else 0, orders[i].total)
+		answer.taken.last = lines
+	}
+	if !input.is_trial {
+		runik.create_many(&caps.orders, orders)
+	}
+	answer.taken.count += i32(len(orders))
+	return
+}
+
+rows_count :: proc(caps: ^Rows_Count_Caps, input: Rows_Count_Request) -> i64 {
+	return caps.so_far + i64(len(input.lines))
+}
+
+rows_all :: proc(caps: ^Rows_All_Caps, input: Rows_All_Request) -> ([]Order, Rows_All_Error) {
+	if caps.sent.count == 0 && len(runik.find(&caps.orders, limit = 1)) == 0 {
+		return nil, Not_Found{"nobody has ordered anything"}
+	}
+	if state, is_named := input.state.?; is_named {
+		return runik.find(&caps.orders, "state", state, after = caps.sent.last.id, limit = caps.sent.room), nil
+	}
+	return runik.find(&caps.orders, after = caps.sent.last.id, limit = caps.sent.room), nil
+}
+
+rows_numbers :: proc(caps: ^Rows_Numbers_Caps) -> []Order_Id {
+	orders := runik.find(&caps.orders, after = caps.sent.last, limit = caps.sent.room)
+	numbers := make([]Order_Id, len(orders))
+	for order, i in orders {
+		numbers[i] = order.id
+	}
+	return numbers
+}
+
+rows_sheet :: proc(caps: ^Rows_Sheet_Caps) -> []string {
+	customers := runik.find(&caps.customers, limit = caps.sent.room)
+	if caps.sent.count >= i64(len(customers)) {
+		return nil
+	}
+	lines := make([]string, len(customers))
+	for customer, i in customers {
+		lines[i] = fmt.aprintf("%d,%q", customer.id, customer.name)
+	}
+	return lines
+}
+
+rows_little :: proc(caps: ^Rows_Little_Caps, input: Rows_Little_Request) {
+	log.info(input.text)
+}
+
 everything_known_program :: proc(caps: ^Everything_Known_Program_Caps, input: Everything_Known_Program_Request) -> Everything_Known_Program_Error {
 	return Owes_Us{"nobody knows it"} if input.key == "" else nil
 }

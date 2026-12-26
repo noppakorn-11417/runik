@@ -195,10 +195,8 @@ rehearse :: proc(app: ^App, wrong: ^Sandbox, path: string, without: Without) -> 
 		if pass == 1 {
 			right, app.sandbox = app.sandbox, wrong^
 		}
-		if app.adapter != nil {
-			if problem = app.adapter.trying.empty(app); problem != "" {
-				return story, fmt.aprintf("%s: the store cannot be emptied: %s", path, problem)
-			}
+		if problem = begin_trail(app); problem != "" {
+			return story, fmt.aprintf("%s: the store cannot be emptied: %s", path, problem)
 		}
 		rest := string(text)
 		scene_number := 0
@@ -372,10 +370,8 @@ try_mistakes :: proc(trial: ^Trial) {
 // otherwise failed after the patience of the app, so that the database may have stopped one of its questions.
 @(private = "file")
 notices :: proc(app: ^App, story: Story, mistake: int, query: ^Query, without: ^Left_Out) -> (outcome: Outcome, is_stopped: bool) {
-	if app.adapter != nil {
-		if problem := app.adapter.trying.empty(app); problem != "" {
-			panic(problem)
-		}
+	if problem := begin_trail(app); problem != "" {
+		panic(problem)
 	}
 	scratch: Memory
 	defer free_memory(&scratch)

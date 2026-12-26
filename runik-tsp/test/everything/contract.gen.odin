@@ -146,6 +146,13 @@ Renaming :: struct {
 	is_loud: bool `json:"isLoud" default:"false"`,
 }
 
+// What came of all the lines.
+Taken :: struct {
+	count:   i32,
+	largest: Maybe(Money),
+	last:    []Order_Line,
+}
+
 Not_Found :: distinct runik.Failure(404)
 // The order was paid already.
 Already_Paid :: distinct runik.Failure(409)
@@ -767,6 +774,92 @@ Files_Bare_Caps :: struct {
 	now: runik.Time,
 }
 
+// POST /rows/:customer/orders
+// Takes orders one behind the other, however many there are.
+// Before it: inGoodStanding, which can answer Owes_Us.
+// Its body comes piece by piece, up to 1GB, and each piece is a turn. The last one gets nothing, and gives the answer.
+// The client gets a 201 with the header etag.
+Rows_Take :: #type proc(caps: ^Rows_Take_Caps, input: Rows_Take_Request) -> (Rows_Take_Answer, Rows_Take_Error)
+Rows_Take_Caps :: struct {
+	now:              runik.Time,
+	caller:           Visitor,
+	so_far:           Rows_Take_Answer,
+	in_good_standing: Customer_Name,
+	orders:           runik.Cap(Order, Order_Id, {.Create}, Rows_Take_Error),
+	customers:        runik.Cap(Customer, Customer_Id, {.Read}, Rows_Take_Error),
+	sql:              runik.Sql({.Read, .Create}, Rows_Take_Error),
+}
+Rows_Take_Request :: struct {
+	customer: Customer_Id,
+	is_trial: bool `json:"isTrial" from:"query" default:"false"`,
+	program:  Maybe(string) `json:"x-program" from:"header"`,
+	orders:   [][]Order_Line `from:"stream"`,
+}
+Rows_Take_Answer :: struct {
+	etag:  string `from:"header"`,
+	taken: Taken `from:"body"`,
+}
+Rows_Take_Error :: union {Not_Found}
+
+// POST /rows/count
+// Counts the lines of a text.
+// Its body comes piece by piece, up to 20MB, and each piece is a turn. The last one gets nothing, and gives the answer.
+Rows_Count :: #type proc(caps: ^Rows_Count_Caps, input: Rows_Count_Request) -> i64
+Rows_Count_Caps :: struct {
+	now:    runik.Time,
+	so_far: i64,
+}
+Rows_Count_Request :: struct {
+	lines: []string `from:"stream"`,
+}
+
+// GET /rows/orders
+// Every order, and the numbers alone.
+// Its answer goes out piece by piece, and each piece is a turn, until one returns nothing.
+Rows_All :: #type proc(caps: ^Rows_All_Caps, input: Rows_All_Request) -> ([]Order, Rows_All_Error)
+Rows_All_Caps :: struct {
+	now:    runik.Time,
+	sent:   runik.Sent(Order),
+	orders: runik.Cap(Order, Order_Id, {.Read}, Rows_All_Error),
+	sql:    runik.Sql({.Read}, Rows_All_Error),
+}
+Rows_All_Request :: struct {
+	state: Maybe(Order_State),
+}
+Rows_All_Error :: union {Not_Found}
+
+// GET /rows/orders/numbers
+// Its answer goes out piece by piece, and each piece is a turn, until one returns nothing.
+Rows_Numbers :: #type proc(caps: ^Rows_Numbers_Caps) -> []Order_Id
+Rows_Numbers_Caps :: struct {
+	now:    runik.Time,
+	sent:   runik.Sent(Order_Id),
+	orders: runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+
+// GET /rows/customers.csv
+// All customers, for a spreadsheet.
+// Its answer goes out piece by piece, and each piece is a turn, until one returns nothing.
+// The client gets text/csv.
+Rows_Sheet :: #type proc(caps: ^Rows_Sheet_Caps) -> []string
+Rows_Sheet_Caps :: struct {
+	now:       runik.Time,
+	sent:      runik.Sent(string),
+	customers: runik.Cap(Customer, Customer_Id, {.Read}, runik.No_Failure),
+	sql:       runik.Sql({.Read}, runik.No_Failure),
+}
+
+// POST /rows/little
+// Asks for less than others may.
+Rows_Little :: #type proc(caps: ^Rows_Little_Caps, input: Rows_Little_Request)
+Rows_Little_Caps :: struct {
+	now: runik.Time,
+}
+Rows_Little_Request :: struct {
+	text: string,
+}
+
 // WS /talk/:customer/orders
 // Finds orders while a customer types. The address comes once, and the rest with each message.
 // Before it: inGoodStanding, which can answer Owes_Us.
@@ -912,6 +1005,12 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "PUT /files/:id", Files_Keep, files_keep)
 	runik.route(app, "GET /files/:id", Files_Show, files_show, says = {{"cache-control", "private"}})
 	runik.route(app, "GET /files/bare", Files_Bare, files_bare)
+	runik.route(app, "POST /rows/:customer/orders", Rows_Take, rows_take, max_size = 1_073_741_824, status = 201, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1h", "customer"})
+	runik.route(app, "POST /rows/count", Rows_Count, rows_count, max_size = 20_971_520)
+	runik.route(app, "GET /rows/orders", Rows_All, rows_all)
+	runik.route(app, "GET /rows/orders/numbers", Rows_Numbers, rows_numbers)
+	runik.route(app, "GET /rows/customers.csv", Rows_Sheet, rows_sheet, says = {{"content-disposition", "attachment; filename=\"customers.csv\""}}, content = "text/csv; charset=utf-8")
+	runik.route(app, "POST /rows/little", Rows_Little, rows_little, max_size = 4_096)
 	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
 	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
 	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)

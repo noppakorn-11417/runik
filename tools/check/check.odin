@@ -441,8 +441,8 @@ test :: proc() -> Step {
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
-	// ./dev listens in its own way, and counts the requests and messages that are on their way.
-	AS_DEV :: "-define:ODIN_TEST_NAMES=runik.many_clients_over_http,runik.every_stranger_hears_the_same,runik.a_body_waits_for_the_login,runik.keys_change_while_the_app_runs,runik.a_message_gets_the_answer_of_a_request,runik.a_login_ends_with_the_next_message,runik.an_answer_from_another_thread_comes_back,runik.a_message_leaves_nothing_behind,runik.who_listens_hears_what_is_told,runik.who_listens_is_looked_at_again"
+	// ./dev listens in its own way, and counts the requests, messages and pieces of streams that are on their way.
+	AS_DEV :: "-define:ODIN_TEST_NAMES=runik.many_clients_over_http,runik.every_stranger_hears_the_same,runik.a_body_waits_for_the_login,runik.keys_change_while_the_app_runs,runik.a_message_gets_the_answer_of_a_request,runik.a_login_ends_with_the_next_message,runik.an_answer_from_another_thread_comes_back,runik.a_message_leaves_nothing_behind,runik.who_listens_hears_what_is_told,runik.who_listens_is_looked_at_again,runik.a_body_comes_piece_by_piece,runik.an_answer_goes_out_piece_by_piece,runik.pieces_from_another_thread_come_back"
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-define:RUNIK_DEV=true", AS_DEV, "-out:build/runik_test_dev"}))
 	tests = {ODIN, "test", "runik/https"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/https_test"}))

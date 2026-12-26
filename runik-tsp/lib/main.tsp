@@ -175,6 +175,26 @@ extern dec waits(target: Operation);
 extern dec form(target: Operation);
 
 /**
+ * A body that comes piece by piece, or an answer that goes out like that: `addAll(@body notes: Stream<NewNote>): Added` and
+ * `all(): Stream<Note>`. Each piece is a turn of the operation with a transaction of its own, so the memory stays the same
+ * however long the whole is. A `Stream<string>` has a text in each line, and a `Stream<bytes>` is bytes as they are. Of anything
+ * else each line is one, as JSON.
+ *
+ * When it comes in, the handler gets one piece after the other, and what it has returned for those before in `caps.so_far`. At
+ * the end it runs once more with nothing, and what it returns then is the answer. Such an operation has a `@maxSize`.
+ *
+ * When it goes out, which is for a GET, the handler runs until it returns nothing. In `caps.sent` it finds the last row that went
+ * out, how many there were, and how many have room in the next piece.
+ */
+model Stream<T> is Array<T>;
+
+/**
+ * How much the body may have: `@maxSize("1GB")`, or a number of KB or MB. More gets a 413. A `Stream` in needs one. A body that
+ * is read at once has 10 MB without it, and with it less: `@maxSize("4KB")`.
+ */
+extern dec maxSize(target: Operation, size: valueof string);
+
+/**
  * An answer for whoever wants to go on listening: `live(@path team: int64): Live<Note[], NoteMade>`. The request can ask
  * for a WebSocket. Then `First` is the first message, and every `Then` that an operation tells comes behind it. A request
  * that does not ask for one is an ordinary GET, and gets `First`.

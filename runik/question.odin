@@ -39,6 +39,7 @@ Verb :: enum {
 	Hash, // of a password. No adapter hears of this one either, or of the next: see password.odin
 	Fits, // whether a text is the password of a hash
 	Tell, // Question.value to whoever listens. Question.id is its typeid, which is the same number on both sides
+	State, // what the pieces before have come to, for an operation with a stream
 	// Only a copy of the handlers with mistakes in it asks these.
 	Mistake,
 	Passed,
@@ -203,7 +204,7 @@ mix_table :: proc(fingerprint: ^u64, name: string, row_type: typeid) {
 @(private)
 mix_route :: proc(fingerprint: ^u64, r: ^Route) {
 	mix_text(fingerprint, r.pattern)
-	for type in ([]typeid{r.input, r.data, r.caller, r.hears}) {
+	for type in ([]typeid{r.input, r.data, r.caller, r.hears, r.state}) {
 		mix(fingerprint, type != nil)
 		if type != nil {
 			mix_type(fingerprint, type_info_of(type))

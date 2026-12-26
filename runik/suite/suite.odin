@@ -1182,6 +1182,171 @@ many_rows_at_once :: proc(t: ^testing.T, address: string) {
 	}
 }
 
+Line_Id :: distinct runik.Id
+Line :: struct {
+	id:   Line_Id,
+	name: string,
+	text: string,
+}
+Sum_Id :: distinct runik.Id
+Sum :: struct {
+	id:    Sum_Id,
+	lines: i64,
+}
+New_Line :: struct {
+	name: string,
+	size: int,
+}
+Lines_In_Caps :: struct {
+	now:    runik.Time,
+	so_far: i64,
+	lines:  runik.Cap(Line, Line_Id, {.Read, .Create}, runik.No_Failure),
+	sums:   runik.Cap(Sum, Sum_Id, {.Read, .Create, .Update}, runik.No_Failure),
+}
+Lines_In :: struct {
+	one_by_one: bool `from:"query" default:"false"`,
+	lines:      []New_Line `from:"stream"`,
+}
+Lines_Out_Caps :: struct {
+	now:   runik.Time,
+	sent:  runik.Sent(Line),
+	lines: runik.Cap(Line, Line_Id, {.Read}, runik.No_Failure),
+}
+Lines_Out :: struct {
+	name: string,
+}
+
+// lines_in keeps the lines that come, and counts all that ever came in a row that every piece changes. One by one it asks four
+// questions for each line, which is too much for the first piece of a long body.
+lines_in :: proc(caps: ^Lines_In_Caps, input: Lines_In) -> i64 {
+	if len(input.lines) == 0 {
+		return caps.so_far
+	}
+	lines := make([]Line, len(input.lines))
+	for line, i in input.lines {
+		lines[i] = {name = line.name, text = strings.repeat("x", line.size)}
+	}
+	sum, is_there := runik.read(&caps.sums, 1)
+	if !is_there {
+		sum = runik.create(&caps.sums, Sum{})
+	}
+	if input.one_by_one {
+		for line in lines {
+			made := runik.create(&caps.lines, line)
+			for k in 0 ..< Line_Id(3) {
+				_ = runik.exists(&caps.lines, made.id + k)
+			}
+		}
+	} else {
+		runik.create_many(&caps.lines, lines)
+	}
+	sum.lines += i64(len(lines))
+	runik.update(&caps.sums, sum)
+	return caps.so_far + i64(len(lines))
+}
+
+lines_out :: proc(caps: ^Lines_Out_Caps, input: Lines_Out) -> []Line {
+	return runik.find(&caps.lines, "name", input.name, after = caps.sent.last.id, limit = caps.sent.room)
+}
+
+lines_contract :: proc(app: ^runik.App) {
+	runik.table(app, "lines", Line)
+	runik.index(app, Line, "name")
+	runik.table(app, "sums", Sum)
+	runik.route(app, "POST /lines", type_of(lines_in), lines_in, max_size = 1 << 30)
+	runik.route(app, "GET /lines", type_of(lines_out), lines_out)
+	runik.route(app, "GET /sums", type_of(all_sums), all_sums)
+}
+
+All_Sums_Caps :: struct {
+	sums: runik.Cap(Sum, Sum_Id, {.Read}, runik.No_Failure),
+}
+all_sums :: proc(caps: ^All_Sums_Caps) -> []Sum {
+	return runik.find(&caps.sums)
+}
+
+// streams: what comes as a stream goes out as one, whatever the size of its rows and whichever of them come first. A piece that
+// is more than a turn may read is made again with fewer. And streams that all change one row lose none of their pieces.
+// `address` is a database of its own.
+streams :: proc(t: ^testing.T, address: string) {
+	THREADS, EACH :: 5, 1300
+	context.allocator = context.temp_allocator
+	Shared :: struct {
+		app:   runik.App,
+		next:  int,
+		wrong: int,
+	}
+	shared: Shared
+	nbio.ensure_thread_event_loop()
+	if !testing.expect_value(t, runik.open(&shared.app, lines_contract, address), "") {
+		return
+	}
+	defer runik.close(&shared.app)
+	app := &shared.app
+	body_of :: proc(name: string, sizes: ..[2]int) -> string {
+		b := strings.builder_make()
+		for size in sizes {
+			for _ in 0 ..< size[1] {
+				fmt.sbprintf(&b, "{{\"name\":\"%s\",\"size\":%d}}\n", name, size[0])
+			}
+		}
+		return strings.to_string(b)
+	}
+
+	SMALL, MIDDLE, LARGE :: [2]int{60, 300}, [2]int{4000, 150}, [2]int{3_000_000, 7}
+	for order, i in ([][3][2]int{{SMALL, MIDDLE, LARGE}, {MIDDLE, LARGE, SMALL}, {LARGE, SMALL, MIDDLE}}) {
+		name := fmt.aprint(i)
+		for size in order {
+			for from := 0; from < size[1]; {
+				count := min(size[1] - from, 5 if size == LARGE else max(int)) // one turn cannot make seven of them
+				in_, _ := runik.call(app, "POST", "/lines", body_of(name, {size[0], count}))
+				testing.expectf(t, in_.page == fmt.tprint(count), "%d %s", in_.status, in_.fault)
+				from += count
+			}
+		}
+		out, _ := runik.call(app, "GET", fmt.tprintf("/lines?name=%s", name), "")
+		testing.expectf(t, out.status == 200, "%d %s", out.status, out.fault)
+		rest := out.page
+		for size in order {
+			for k in 0 ..< size[1] {
+				line, _ := strings.split_iterator(&rest, "\n")
+				if !testing.expectf(t, len(line) - len(line[:strings.index(line, `"text":"`)]) == size[0] + len(`"text":""}`), "row %d of %v came with %d bytes", k, size, len(line)) {
+					break
+				}
+			}
+		}
+		testing.expect_value(t, rest, "")
+	}
+	many, _ := runik.call(app, "POST", "/lines?one_by_one=true", body_of("one by one", {3, 700}))
+	testing.expectf(t, many.page == "700", "%d %s", many.status, many.fault)
+	none, _ := runik.call(app, "POST", "/lines", "")
+	testing.expectf(t, none.page == "0", "%d %s", none.status, none.fault)
+
+	workers: [THREADS]^thread.Thread
+	for &worker in workers {
+		worker = thread.create_and_start_with_poly_data(&shared, proc(shared: ^Shared) {
+			nbio.ensure_thread_event_loop()
+			context.allocator = context.temp_allocator
+			name := fmt.aprintf("worker %d", sync.atomic_add(&shared.next, 1))
+			out, _ := runik.call(&shared.app, "POST", "/lines", body_of(name, {5, EACH}))
+			again, _ := runik.call(&shared.app, "GET", strings.concatenate({"/lines?name=", strings.join(strings.split(name, " "), "+")}), "")
+			if out.page != fmt.tprint(EACH) || strings.count(again.page, "\n") != EACH {
+				sync.atomic_add(&shared.wrong, 1)
+				fmt.eprintln(name, out.status, out.page, out.fault, strings.count(again.page, "\n"))
+			}
+			free_all(context.temp_allocator)
+		})
+	}
+	for worker in workers {
+		thread.join(worker)
+		thread.destroy(worker)
+	}
+	testing.expect_value(t, shared.wrong, 0)
+	last, _ := runik.call(app, "POST", "/lines", body_of("last", {1, 1}))
+	testing.expect_value(t, last.page, "1")
+	testing.expect_value(t, show(ask(app, "GET /sums")), fmt.tprintf(`200 [{{"id":1,"lines":%d}}]`, 3 * 457 + 700 + THREADS * EACH + 1))
+}
+
 // many_logins: many who log in at once wait for the hashes of their passwords, and nobody else waits for them, not even
 // who writes. `address` is a database of its own, which keeps its rows. Each of the `logins` has a thread of its own here,
 // and with that a connection to the database, so there can be no more than it allows.

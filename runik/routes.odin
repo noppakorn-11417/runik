@@ -200,6 +200,9 @@ add_route :: proc(app: ^App, route: Route) {
 		if r.caller != nil && fields.offsets[i] == r.caller_at && fields.names[i] == "caller" {
 			continue // it is another one for every turn
 		}
+		if r.state != nil && fields.offsets[i] == r.state_at && (fields.names[i] == "so_far" || fields.names[i] == "sent") {
+			continue // and this one for every piece
+		}
 		if fields.types[i].id == Wait {
 			append(&r.grants, Grant{at = fields.offsets[i], waits = true})
 			r.waits = true
@@ -276,6 +279,11 @@ add_route :: proc(app: ^App, route: Route) {
 		if problem := bad_input(app, &r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
 		} else if problem = wrong_form(&r) if r.form else ""; problem != "" {
+			complain(app, r.loc, "%s: %s", r.pattern, problem)
+		}
+	}
+	if app.problem == "" {
+		if problem := note_stream(&r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
 		}
 	}

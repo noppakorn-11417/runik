@@ -6,12 +6,12 @@ shows: :a_record_has_what_was_told()]
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -669,7 +669,7 @@
- 	app := t.app
- 	t.out.log = strings.to_string(t.logged)
- 	report(t)
--	if app.record != nil && !t.stays {
-+	if app.record != nil {
+@@ -693,7 +693,7 @@
+ 	if !is_made_again(t) {
+ 		report(t)
+ 	}
+-	if app.record != nil && !t.stays && t.flow == nil {
++	if app.record != nil && t.flow == nil {
  		write_record(t)
  	}
- 	if t.out.status < 300 && t.out.fault == "" {
+ 	if t.kept && app.trail.is_kept {

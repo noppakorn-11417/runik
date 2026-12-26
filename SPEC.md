@@ -1,6 +1,6 @@
 # What a turn is
 
-One request is one turn, and so is one message of a [WebSocket](#websockets). It goes through one seam, whether it comes from HTTP, a test, a story or a replay:
+One request is one turn, and so is one message of a [WebSocket](#websockets), and one piece of a [stream](#streams). It goes through one seam, whether it comes from HTTP, a test, a story or a replay:
 
 ```
 (data, now, operation, input) -> (status, response, writes)
@@ -11,7 +11,7 @@ One request is one turn, and so is one message of a [WebSocket](#websockets). It
 - `runik/` is the core. It knows requests, handlers, contracts and stories, and names no database. A test reads every file and fails when a name turns up.
 - `runik/postgres` and `runik/sqlite` are the adapters. The line between the core and an adapter is only what `runik/adapter.odin` says, and every adapter has to pass the same tests, in `runik/suite`.
 - An app picks its database with `@database("postgres")` or `@database("sqlite")` in the contract. An app without a `@table` needs no database. To move an app to the other one, only that line and the files in `queries/` change, and the handlers and stories stay. `./check` tries `notes`, `shop` and `teams` on both in that way.
-- Examples in this project: `apps/notes/`, a small app that uses each word of the framework; `apps/shop/`, an app that needs real SQL; `apps/arena/`, an app that answers with HTML pages and reads tables that somebody else made; `apps/teams/`, an app with logins and steps, where notes belong to a team; `apps/hello/`, an app without a database, with a page in `web/` that calls its operation, and a form that works without a script.
+- Examples in this project: `apps/notes/`, a small app that uses each word of the framework; `apps/shop/`, an app that needs real SQL; `apps/arena/`, an app that answers with HTML pages and reads tables that somebody else made; `apps/teams/`, an app with logins and steps, where notes belong to a team and go in and out as a stream; `apps/hello/`, an app without a database, with a page in `web/` that calls its operation, and a form that works without a script.
 - The data is in the database and nowhere else. An app keeps no copy of it in memory.
 
 They are apart so that an app can use all of the SQL of the database it picked, and the core does not have to stay with what all databases have in common.
@@ -211,7 +211,7 @@ The log has a line for the request with a 101, one for every message, and one fo
 
 ## What a client may send
 
-- The first line and the header of a request can be up to 16 KB, and a body up to 10 MB. More gets 414, 431 or 413.
+- The first line and the header of a request can be up to 16 KB, and a body up to 10 MB, or what [`@maxSize`](#streams) says. More gets 414, 431 or 413.
 - What a request takes is in memory until it is answered: what came, what the handler makes of it, and the answer. All requests together may hold half of the memory of the machine, or of the container, and each thread has an equal part of that. Whoever needs more gets 503, and a client that does not even fit as a connection is closed. A request that takes more than 8 KB only gets the first half of a part, so small ones are answered meanwhile. The log says when it happens.
 - The kernel holds what a client sent and the app has not read yet, and what a client has not taken of its answer. That comes on top. On Linux all of it together may be a quarter of the memory. When it is more, those with more than an equal part of that lose their connection, and nobody else. Runik looks ten times a second, and a small container can be full before that: in one of 256 MB, 2,048 clients on the same machine that each sent 1 MB as fast as they could had the app killed. So put a proxy that limits connections in front of a small one.
 - A thread with 512 connections or more closes the connection of a client right after it refused it. Who still sends then may find it closed before reading why.
@@ -308,6 +308,55 @@ photo(@path id: Note.id): { @header etag: string; @body photo: File } | NoSuchNo
 - **It is kept in a table** with a field for each part: `contents: bytes`, `kind?: string`, `name?: string`, as `apps/teams` does. A row comes with all of its bytes, so they belong in a table of their own, and not in the one that is shown as a list. What a turn reads, holds and writes has a limit of 16 MB, and a file one of 10 MB. So a handler that puts a large file in the place of another one must not read the old one: a query can delete it.
 - **In a story** it is an object, as in JSON: `{"filename":"a.png","contentType":"image/png","contents":"iVBO..."}`.
 - It is not a part of another answer, no page, no message, and no row. There `bytes` do.
+
+## Streams
+
+A `Stream<T>` is a body that comes piece by piece, or an answer that goes out like that. It is for what is too large to be there at once, such as an import or an export with a million rows.
+
+```typespec
+@post @route("/all") @maxSize("100MB") @creates(Note)
+bring(@path team: int64, @body notes: Stream<NewNote>): Brought | NoMember;
+
+@get @route("/all") @reads(Note)
+all(@path team: int64): Stream<Note> | NoMember;
+```
+
+**Every piece is a turn,** with all that a turn has: what it writes is saved before the next piece begins, and it starts again when another turn is in its way. So the handler says what to do with some rows, and never holds all of them:
+
+```odin
+team_notes_bring :: proc(caps: ^Team_Notes_Bring_Caps, input: Team_Notes_Bring_Request) -> Brought {
+	notes := make([]Note, len(input.notes))
+	for note, i in input.notes {
+		notes[i] = {team = input.team, title = note.title}
+	}
+	runik.create_many(&caps.notes, notes)
+	return {count = caps.so_far.count + i64(len(notes))}
+}
+
+team_notes_all :: proc(caps: ^Team_Notes_All_Caps, input: Team_Notes_All_Request) -> []Note {
+	return runik.find(&caps.notes, "team", input.team, after = caps.sent.last.id, limit = caps.sent.room)
+}
+```
+
+| | Between client and app | In the handler |
+|---|---|---|
+| `Stream<Note>`, and any other type that is JSON | one value of JSON on each line, `application/jsonl` | `[]Note` |
+| `Stream<string>` | one text on each line, `text/plain`, or what `@header contentType: "text/csv"` says | `[]string` |
+| `Stream<bytes>` | the bytes as they are, `application/octet-stream` | `runik.Bytes` |
+
+- **A body** goes to one turn after the other. What a turn returns is `caps.so_far` for the next one, up to 64 KB of it. After the last piece one more turn runs, which gets nothing, and what that returns is the answer. So an empty body is one turn.
+- **A line** has 256 KB at most. The last one needs no line break at its end. An empty line of JSON is no value, and an empty line of text is an empty text. A `\r` at the end of a text and a byte order mark in front of the first one fall away.
+- **A wrong line** gets 400 with its number, counted from 1: `line 17: title: min=1`. The turn of the piece that it came in does not run, and the pieces before that are saved. So whoever has to know what is saved gives each row a number of their own, or takes a table of its own for an import.
+- **An answer** goes on until a turn returns nothing. `caps.sent` has the `last` row that went out, the `count` of all of them, and how much `room` the next piece has. For bytes there is no `last`: they go on after `count`.
+- **A failure of the first piece** is one like any other, with its status. Behind it the client has a status and a part of the answer already. So the connection ends without the end that every answer in pieces has, which tells the client that something is missing: `fetch` fails, and so does `curl`. The log says why.
+- **How much a piece has** is for the framework to say. The first one has up to 500 lines or 100 rows. After that it follows what the turn before has used of its limits and how large its rows were, up to 5,000 or about 256 KB. A piece that was too much for one turn after all is undone and made again with a quarter of it, and the client hears nothing of that.
+- **Nothing piles up.** The next piece is read when this one is saved, and the next rows are made when the client has taken these. Whoever sends slowly holds about 100 KB of memory, whoever reads slowly up to 256 KB more, and neither of them a transaction of the database.
+- **The login** is looked at before each piece. When it is over, whoever sends gets 401 for the rest, and whoever reads gets no more. For `@atMost` a stream is one request. The [steps](#steps) run with every piece.
+- **`@maxSize("100MB")`** says how large a body may be, in KB, MB or GB. A `Stream` needs one. Any other operation with a body can have less than the usual 10 MB with it. More gets 413.
+- **Where it cannot be.** A request has a stream in or one out, and not both. An answer in pieces belongs to a `GET`, has the status 200, and no header that the handler makes, because its header has gone before the handler knows the rest. A form, a page, a message, a `Live` and a token have no stream. An answer in pieces is never compressed.
+- **In a story** a stream is a list with all of it, `{"team":7,"notes":[{"title":"eggs"},...]}`, and the rows that it wrote stand there by table and by id. Each line runs twice, in pieces of 1, 2, 4, 8 rows and so on, and in one piece. Both have to come to the same, because nobody knows how the network cuts a body. An answer with more rows than `caps.sent.room`, or one that goes on far behind what the line has, fails there. When a line is wrong, a story refuses all of them.
+- **In a record** it is one line, when it is over. Of one that did not come to its end, only the rows that it has written are there. While somebody records, the app answers nothing else until the stream is over.
+- **In the log** it is one line, with how many pieces it had: `200 5012.1ms, pieces: 51`. A client that went away has the status `-`.
 
 ## Answers that are one value
 

@@ -99,7 +99,7 @@ ask_of_hash :: proc(t: ^Turn, verb: Verb, hash, text: string) -> (answer: ^Hashe
 		return (^Hashed)(t.heard[n].value), true
 	}
 	if n >= MOST_QUESTIONS {
-		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
+		fail_too_large(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
 		t.stop = .Over
 		return nil, false
 	}

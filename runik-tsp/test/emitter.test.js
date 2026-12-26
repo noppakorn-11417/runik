@@ -310,6 +310,36 @@ test("the document says how the fields of a form come", async () => {
   assert.deepEqual(json.schema.properties.more.items, json.schema.properties.photo);
 });
 
+test("the document says what comes and goes piece by piece, and how much of it may come", async () => {
+  const { told, odin, openApi } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service namespace Rows;
+    model Note { title: string; }
+    model Taken { count: int64; }
+    @route("/notes") interface Notes {
+      @post @maxSize("1GB") take(@query isTrial?: boolean = false, @body notes: Stream<Note>): Taken;
+      @get all(): Stream<Note>; }
+    @route("/names") interface Names {
+      @post @maxSize("10MB") take(@body names: Stream<string>): int32;
+      @get sheet(): { @header contentType: "text/csv"; @body names: Stream<string> }; }
+    @route("/small") @put @maxSize("4KB") op small(text: string): void;`);
+  assert.deepEqual(told, []);
+  assert.match(odin, /"POST \/notes", .*, max_size = 1_073_741_824\)/);
+  assert.match(odin, /"PUT \/small", .*, max_size = 4_096\)/);
+  assert.match(odin, /notes: +\[\]Note `from:"stream"`/);
+  assert.match(odin, /so_far: +Taken,/);
+  assert.match(odin, /sent: +runik\.Sent\(Note\),/);
+  const { paths, components } = JSON.parse(openApi);
+  const note = { "application/jsonl": { schema: { $ref: "#/components/schemas/Note" } } };
+  assert.deepEqual(paths["/notes"].post.requestBody, { required: false, content: note }); // a body of no lines is one too
+  assert.deepEqual(paths["/notes"].get.responses["200"].content, note);
+  assert.ok(components.schemas.Note);
+  assert.deepEqual(paths["/names"].post.requestBody.content, { "text/plain": { schema: { type: "string" } } });
+  assert.deepEqual(paths["/names"].get.responses["200"].content, { "text/csv": { schema: { type: "string" } } });
+  const tooMuch = (path, verb) => paths[path][verb].responses["413"]?.description;
+  assert.deepEqual([tooMuch("/notes", "post"), tooMuch("/names", "post"), tooMuch("/small", "put"), tooMuch("/notes", "get")], ["The body has more than 1GB.", "The body has more than 10MB.", "The body has more than 4KB.", undefined]);
+});
+
 test("who is calling is in the token, and in no header", async () => {
   const { told } = await generateText(`
     import "@typespec/http"; import "runik-tsp"; using Http; using Runik;

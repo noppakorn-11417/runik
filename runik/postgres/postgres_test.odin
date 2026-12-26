@@ -118,6 +118,16 @@ many_rows_at_once :: proc(t: ^testing.T) {
 }
 
 @(test)
+streams :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "streams", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	suite.streams(t, url)
+}
+
+@(test)
 many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	admin: Database

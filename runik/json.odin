@@ -51,13 +51,19 @@ TOO_DEEP :: "deeper than 64 levels of lists and objects"
 // from_json reads a value of a type. A text in it is a part of `text` where nothing in it was escaped, so
 // `text` has to live as long as the value. Everything else lives in context.allocator.
 from_json :: proc(text: string, type: ^runtime.Type_Info) -> (value: rawptr, problem: string) {
+	value = new_value(type)
+	return value, read_into(text, type, value)
+}
+
+// read_into is from_json for a value that has its place already, and nothing in it.
+@(private)
+read_into :: proc(text: string, type: ^runtime.Type_Info, value: rawptr) -> (problem: string) {
 	r: Reader
 	start_reading(&r, text)
-	value = new_value(type)
 	if !read_value(&r, type, value) || !at_end(&r) {
-		problem = r.problem if is_json(text) else NOT_JSON
+		return r.problem if is_json(text) else NOT_JSON
 	}
-	return
+	return ""
 }
 
 // start_reading begins with a text. Some programs put a mark in front of one, to say that it is UTF-8.

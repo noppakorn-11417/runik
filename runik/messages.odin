@@ -108,7 +108,7 @@ begin_talk :: proc(talk: ^Talk, front: ^Front, ctx: ^http.Ctx, who: Admitted, id
 		}
 	}
 	if who.caller != nil {
-		keep_login(talk, who.caller)
+		keep_login(front.app, &talk.who, &talk.login, who.caller)
 	}
 }
 
@@ -125,7 +125,7 @@ end_talk :: proc(talk: ^Talk, c: ^live.Connection) {
 @(private)
 keep_what_was_found :: proc(talk: ^Talk, t: ^Turn) {
 	if t.renewed != nil {
-		keep_login(talk, t.renewed)
+		keep_login(t.app, &talk.who, &talk.login, t.renewed)
 		talk.who.made, talk.who.is_old = t.now, false
 	}
 }
@@ -139,17 +139,17 @@ no_websocket :: proc() -> Outcome {
 @(private = "file")
 SMALL :: 256
 
-// keep_login makes this the caller from now on.
-@(private = "file")
-keep_login :: proc(talk: ^Talk, caller: rawptr) {
+// keep_login makes this the caller from now on, for whoever stays longer than one turn. `login` is where that lies.
+@(private)
+keep_login :: proc(app: ^App, who: ^Admitted, login: ^Memory, caller: rawptr) {
 	fresh: Memory
 	fresh.arena.minimum_block_size = SMALL
 	{
 		context.allocator = allocator_of(&fresh)
-		talk.who.caller = copy_of(caller, type_info_of(talk.front.app.token.type))
+		who.caller = copy_of(caller, type_info_of(app.token.type))
 	}
-	free_memory(&talk.login)
-	talk.login = fresh
+	free_memory(login)
+	login^ = fresh
 }
 
 @(private)

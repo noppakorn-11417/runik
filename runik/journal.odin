@@ -335,6 +335,10 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 	if told.route == nil {
 		return told, fmt.aprintf("no operation is called %s", told.line.route)
 	}
+	if told.route.stream != .None && told.writes != "?" {
+		sort_rows(told.wrote)
+		told.writes = write_writes(told.wrote)
+	}
 	if told.line.caller != NOTHING {
 		if told.route.caller == nil {
 			return told, fmt.aprintf("everybody may call %s, and it does not know who does: write %s for the caller", told.line.route, NOTHING)
@@ -357,6 +361,9 @@ read_told :: proc(app: ^App, text: string) -> (told: Told, problem: string) {
 // judge the turn keeps what it wrote only when the judge says so.
 @(private)
 retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := Attempt{}, judge: proc(t: ^Turn) -> bool = nil) -> (t: ^Turn, got: string) {
+	if told.route.stream != .None {
+		return retell_stream(app, told, at, native, attempt)
+	}
 	t = new(Turn)
 	t^ = {
 		app     = app,
@@ -379,16 +386,24 @@ retell :: proc(app: ^App, told: ^Told, at: string, native := false, attempt := A
 	} else {
 		t.out = refuse(400, "invalid", problem)
 	}
-	if t.out.fault != "" {
-		return t, t.out.fault
-	}
-	return t, in_one_line(fmt.aprint(t.out.status), shown(t, told.is_page), t.out.writes if told.writes != "?" else "?")
+	return t, line_got(t, told)
 }
 
-// put_there gives the store the rows of a line without a route. Another app of the same contract may have read
-// the line.
+// line_got is what became of a turn, to be compared with what a line says.
+@(private)
+line_got :: proc(t: ^Turn, told: ^Told) -> string {
+	if t.out.fault != "" {
+		return t.out.fault
+	}
+	return in_one_line(fmt.aprint(t.out.status), shown(t, told.is_page), t.out.writes if told.writes != "?" else "?")
+}
+
+// put_there gives the store these rows, outside of any turn. Another app of the same contract may have read their line.
 @(private)
 put_there :: proc(app: ^App, rows: []Write) -> (problem: string) {
+	if len(rows) == 0 {
+		return ""
+	}
 	if app.adapter == nil {
 		return "the app has no tables"
 	}
@@ -396,7 +411,10 @@ put_there :: proc(app: ^App, rows: []Write) -> (problem: string) {
 	for &write in own {
 		write.table = app.tables[write.table.number]
 	}
-	return app.adapter.trying.apply(app, own)
+	if problem = app.adapter.trying.apply(app, own); problem == "" && app.trail.is_kept {
+		append_to_trail(app, write_writes(own))
+	}
+	return
 }
 
 // as_told is the judge of a replay: what a turn wrote stays when it is what the line says.
@@ -439,11 +457,9 @@ Need :: struct {
 // same as in an earlier replay, and the first replay fills it in.
 @(private)
 replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = nil, journal: ^strings.Builder = nil, logged: ^Logged = nil, needed: ^Needed = nil) -> (differences: int) {
-	if app.adapter != nil {
-		if problem := app.adapter.trying.empty(app); problem != "" {
-			fmt.eprintfln("%s: the store cannot be emptied: %s", name, problem)
-			return 1
-		}
+	if problem := begin_trail(app); problem != "" {
+		fmt.eprintfln("%s: the store cannot be emptied: %s", name, problem)
+		return 1
 	}
 	scratch: Memory
 	defer free_memory(&scratch)
@@ -516,8 +532,8 @@ replay :: proc(app: ^App, name, text: string, native := false, seen: ^Turns = ni
 			fmt.sbprintln(journal, line_of(t, t.route, told.line.input, told.is_page))
 		}
 		// The store goes on from what the line says, whatever the handler did.
-		if rows := rows_in(told.wrote); !t.kept && len(rows) > 0 {
-			if problem = app.adapter.trying.apply(app, rows); problem != "" {
+		if !t.kept {
+			if problem = put_there(app, rows_in(told.wrote)); problem != "" {
 				fmt.eprintfln("%s: the store cannot take what this line wrote: %s", at, problem)
 				return differences + 1
 			}

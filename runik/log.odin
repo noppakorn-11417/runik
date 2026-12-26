@@ -139,7 +139,8 @@ in_one_line_log :: proc(log: string) -> string {
 @(private)
 report :: proc(t: ^Turn) {
 	is_live := t.at == "" // a story or a record shows the rest where it is played
-	is_strained := t.out.fault == "" && t.out.strain > 50 && !sync.atomic_exchange(&t.route.strained, true)
+	// The next piece of a stream is smaller then, and nobody has to do anything.
+	is_strained := t.out.fault == "" && t.out.strain > 50 && t.flow == nil && !sync.atomic_exchange(&t.route.strained, true)
 	if !is_strained && (!is_live || (t.out.log == "" && t.out.fault == "")) {
 		return
 	}
@@ -163,9 +164,10 @@ report :: proc(t: ^Turn) {
 }
 
 // request_line is what serve writes when the answer to a request is known. It names the operation and not the
-// path, and leaves out the input: both can hold what a client typed.
+// path, and leaves out the input: both can hold what a client typed. The status is 0 when the client went away before
+// there was one.
 @(private)
-request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int, since: time.Tick, tries: int) {
+request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int, since: time.Tick, tries: int, behind := "") {
 	took := time.tick_diff(since, tick_now())
 	// Without fmt, which would take longer than the rest of the line together.
 	b := strings.builder_make(0, 96)
@@ -180,7 +182,11 @@ request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int,
 		strings.write_string(&b, " -")
 	}
 	strings.write_byte(&b, ' ')
-	strings.write_int(&b, status)
+	if status > 0 {
+		strings.write_int(&b, status)
+	} else {
+		strings.write_byte(&b, '-')
+	}
 	strings.write_byte(&b, ' ')
 	if took < time.Millisecond {
 		strings.write_i64(&b, i64(took / time.Microsecond))
@@ -197,6 +203,7 @@ request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int,
 		strings.write_int(&b, tries + 1)
 		strings.write_string(&b, " times")
 	}
+	strings.write_string(&b, behind)
 	strings.write_byte(&b, '\n')
 	write_out(b.buf[:])
 }

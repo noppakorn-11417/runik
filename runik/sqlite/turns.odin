@@ -954,7 +954,7 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 			}
 		}
 		if bytes > LIMIT {
-			q.problem = fmt.aprintf("the answer has more than %d bytes", LIMIT)
+			q.problem, q.is_too_large = fmt.aprintf("the answer has more than %d bytes", LIMIT), true
 			return .Refused
 		}
 		append(&got, row)

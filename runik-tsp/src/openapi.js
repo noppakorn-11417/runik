@@ -68,6 +68,16 @@ function describeForm(document, content, input) {
   content["multipart/form-data"] = { schema: same ? schema : form };
 }
 
+// What goes over the wire of a stream is a line for each of its elements, or bytes. OpenAPI 3.1 has no word for lines, so the
+// schema of JSON is that of one of them. TypeSpec makes a map out of a list that has another name.
+function describeStream(content, pieces) {
+  const [[said, { schema }]] = Object.entries(content);
+  const element = schema.items ?? schema.additionalProperties;
+  const is = said === "application/json" ? { lines: "application/jsonl", texts: "text/plain", bytes: "application/octet-stream" }[pieces] : said;
+  delete content[said];
+  content[is] = { schema: pieces === "lines" ? element : pieces === "texts" ? { type: "string" } : { contentMediaType: is } };
+}
+
 // The answer that brings a cookie, or takes it away.
 const withCookie = (description) => ({
   description: "There is no content to send for this request, but the headers may be useful.",
@@ -154,7 +164,7 @@ export async function writeOpenApi(program, contract) {
     delete document.paths[step.path];
   }
 
-  for (const { pattern, verb: written, input, form, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
+  for (const { pattern, verb: written, input, form, streamsIn, streamsOut, pieces, maxSize, before, after, answer, status = 200, page, takes, login, gives, hears, limit } of contract.operations) {
     const [verb, path] = pattern.split(" ");
     const place = document.paths[path.replace(/:([^/]+)/g, "{$1}")];
     const operation = place[written];
@@ -173,6 +183,12 @@ export async function writeOpenApi(program, contract) {
     }
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
     if (form) describeForm(document, operation.requestBody.content, input);
+    if (streamsIn) {
+      describeStream(operation.requestBody.content, pieces);
+      operation.requestBody.required = false;
+    }
+    if (streamsOut) describeStream(responses[status].content, pieces);
+    if (maxSize !== undefined) responses["413"] = { description: `The body has more than ${maxSize.said}.` };
     // The client gets the page, and not the model that went into it.
     if (page !== undefined) responses[status].content = { "text/html": { schema: { type: "string" } } };
     if (verb === "GET" && status === 200 && answer?.fields.some(({ from, wire }) => from === "header" && ["etag", "last-modified"].includes(wire))) {

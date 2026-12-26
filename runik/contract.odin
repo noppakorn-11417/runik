@@ -65,6 +65,13 @@ Tell :: struct($What: typeid) {
 	_told: [0]What,
 }
 
+// Sent is what an answer that goes out piece by piece has come to, for the handler that makes the next piece of it.
+Sent :: struct($Row: typeid) {
+	count: i64, // of the rows that went out, or of the bytes
+	room:  int, // so many rows have room in the next piece, or so many bytes. The framework follows the size of the rows
+	last:  Row, // of them. The empty one before anything went out, and always when they are bytes
+}
+
 // No_Failure is the Error of an operation that has no way to fail.
 No_Failure :: union {}
 
@@ -134,12 +141,13 @@ At_Most :: struct {
 // `hears` a client can go on listening after the answer, and this is the type of all that comes behind it.
 // `before` and `after` are the steps around the handler, by their names in the contract and in the order in which they
 // run. What the client gets besides the body and is the same every time stands here too: the `status`, the headers in `says`,
-// and with `content` the type of a text or of bytes. With `form` it also takes what a form of HTML sends.
-route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, form := false, status := 0, says: [][2]string = nil, content := "", page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
+// and with `content` the type of a text or of bytes. With `form` it also takes what a form of HTML sends. `max_size` is how many
+// bytes a body may have, when it is not the usual number. See stream.odin for one that comes piece by piece.
+route :: proc(app: ^App, pattern: string, $H: typeid, handler: H, taken: []typeid = nil, form := false, max_size := 0, status := 0, says: [][2]string = nil, content := "", page := "", takes := Carriers{}, login := "", gives := Carrier.None, hears: []typeid = nil, before: []string = nil, after: []string = nil, at_most := At_Most{}, name := #caller_expression(handler), loc := #caller_location) where intrinsics.type_is_proc(H) {
 	r := route_of(H, handler, taken)
 	r.pattern, r.name, r.loc = pattern, name, loc
 	r.file, r.takes, r.login, r.gives, r.at_most = page, takes, login, gives, at_most
-	r.status, r.content, r.says, r.form = status, content, slice.clone(says), form
+	r.status, r.content, r.says, r.form, r.max_size = status, content, slice.clone(says), form, max_size
 	for type in hears {
 		r.hears = type // there is one at most
 	}
@@ -185,6 +193,14 @@ route_of :: proc($H: typeid, handler: H, taken: []typeid) -> Route {
 	when intrinsics.type_has_field(Caps, "operation") {
 		r.knows_operation = intrinsics.type_field_type(Caps, "operation") == string
 		r.operation_at = offset_of_by_string(Caps, "operation")
+	}
+	when intrinsics.type_has_field(Caps, "so_far") {
+		r.state = intrinsics.type_field_type(Caps, "so_far")
+		r.state_at = offset_of_by_string(Caps, "so_far")
+	} else when intrinsics.type_has_field(Caps, "sent") {
+		#assert(intrinsics.type_is_specialization_of(intrinsics.type_field_type(Caps, "sent"), Sent), "caps.sent is a runik.Sent, for an answer that goes out piece by piece")
+		r.state = intrinsics.type_field_type(Caps, "sent")
+		r.state_at = offset_of_by_string(Caps, "sent")
 	}
 	for type in taken {
 		append(&r.taken, type)
@@ -301,6 +317,13 @@ Route :: struct {
 	caps:     typeid,
 	caller:   typeid, // what its caps have as `caller`: who is calling. nil when everybody may call
 	caller_at: uintptr, // where that is in the caps
+	stream:   Stream, // whether its body comes piece by piece, or its answer goes out like that
+	pieces:   Pieces, // what the pieces are made of
+	piece:    ^runtime.Type_Info, // one of these
+	stream_at: uintptr, // where they go in the input
+	state:    typeid, // what its caps have as `so_far` or as `sent`: what the pieces before have come to. nil when they do not ask
+	state_at: uintptr, // where that is in the caps
+	max_size: int, // how many bytes a body may have, 0 for the usual number
 	takes:    Carriers, // where the token of the caller may be
 	login:    string, // the page where a browser without one is sent to, "" when there is none
 	gives:    Carrier, // how its answer goes out when that is a token
@@ -337,6 +360,20 @@ Route :: struct {
 	form:     bool, // it takes a form too
 	ruled:    bool, // something in the input has a rule
 	loc:      runtime.Source_Code_Location,
+}
+
+@(private)
+Stream :: enum u8 {
+	None,
+	In, // its body comes piece by piece, and each is a turn
+	Out, // it is asked again and again, and each answer is a piece of the body
+}
+
+@(private)
+Pieces :: enum u8 {
+	Lines, // of JSON
+	Texts, // a line each
+	Bytes,
 }
 
 // Gift is a field of the caps with what a step has returned.

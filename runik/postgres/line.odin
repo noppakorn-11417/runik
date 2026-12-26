@@ -1114,7 +1114,7 @@ not_mine :: proc(h: ^Held) -> bool {
 // answer gives the question what came back for it.
 answer :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 	if h.problem != "" {
-		q.problem = h.problem
+		q.problem, q.is_too_large = h.problem, h.size > LIMIT
 		return .Refused
 	}
 	#partial switch q.verb {

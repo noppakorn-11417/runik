@@ -47,6 +47,18 @@ const besides = (status, content, answer) => {
   return [`// The client gets ${[status === undefined ? "" : `a ${status}`, parts].filter((text) => text !== "").join(" with ")}.`];
 };
 
+// What an operation with a stream finds in its caps of the pieces before.
+const piecesBefore = ({ streamsIn, streamsOut, data }) => {
+  if (streamsIn && data !== "") return [{ name: "so_far", type: data }];
+  if (streamsOut) return [{ name: "sent", type: `runik.Sent(${data === "runik.Bytes" ? data : data.slice("[]".length)})` }];
+  return [];
+};
+const isInPieces = ({ streamsIn, streamsOut, data, maxSize }) => {
+  if (streamsIn) return [`// Its body comes piece by piece, up to ${maxSize?.said}, and each piece is a turn. The last one gets nothing${data === "" ? "." : ", and gives the answer."}`];
+  if (streamsOut) return ["// Its answer goes out piece by piece, and each piece is a turn, until one returns nothing."];
+  return [];
+};
+
 const RIGHTS = ["Read", "Create", "Update", "Delete"];
 const set = (rights) => `{${rights.map((right) => `.${right}`).join(", ")}}`;
 
@@ -70,7 +82,8 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
     blocks.push(failures.flatMap(({ name, status, docs }) => [...comment(docs), `${name} :: distinct runik.Failure(${status})`]));
   }
   const heardAt = (type) => operations.find(({ hears }) => hears === type).pattern.slice("GET ".length);
-  for (const { name, pattern, docs, step, every, caps, gifts, tells, before = [], after = [], input, data, answer, status, content, errors, taken, waits, hashes, takes, gives, hears } of [...steps, ...operations]) {
+  for (const operation of [...steps, ...operations]) {
+    const { name, pattern, docs, step, every, caps, gifts, tells, before = [], after = [], input, data, answer, status, content, errors, taken, waits, hashes, takes, gives, hears } = operation;
     const parameters = [`caps: ^${name}_Caps`, ...(input.length > 0 ? [`input: ${name}_Request`] : [])].join(", ");
     const results = [data, errors.length > 0 ? `${name}_Error` : ""].filter((result) => result !== "");
     const returns = results.length === 0 ? "" : results.length === 1 ? ` -> ${results[0]}` : ` -> (${results.join(", ")})`;
@@ -81,6 +94,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ? "// It says who is calling. Its input is from their token, and it runs before everything else."
         : `// It says who is calling, when their token is older than ${every}. Its input is from that token.`] : []),
       ...(before.length + after.length > 0 ? [`// ${[around("Before", before), around("After", after)].filter((text) => text !== "").join(" ")}`] : []),
+      ...isInPieces(operation),
       ...(taken.length > 0 ? [`// The framework itself answers ${taken.join(" and ")}, when the value is there already.`] : []),
       ...besides(status, content, answer),
       ...(gives !== undefined ? [`// ${GIVES[gives](data)}`] : []),
@@ -91,6 +105,7 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         { name: "now", type: "runik.Time" },
         ...(step !== undefined ? [{ name: "operation", type: "string" }] : []),
         ...(takes.length > 0 ? [{ name: "caller", type: token.model }] : []),
+        ...piecesBefore(operation),
         ...gifts,
         ...tells.map(({ name, type }) => ({ name, type: `runik.Tell(${type})` })),
         ...caps.map(({ table, row, rights }) => ({
@@ -127,11 +142,12 @@ export function writeOdin({ package: name, token, scalars, enums, models, failur
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(every !== undefined ? [`every = "${every}"`] : []),
       ].join(", ")})`),
-    ...operations.map(({ pattern, name, handler, taken, form, status, says, content, page, takes, login, gives, hears, before, after, limit }) =>
+    ...operations.map(({ pattern, name, handler, taken, form, maxSize, status, says, content, page, takes, login, gives, hears, before, after, limit }) =>
       `\trunik.route(${[
         "app", `"${pattern}"`, name, handler,
         ...(taken.length > 0 ? [`taken = {${taken.join(", ")}}`] : []),
         ...(form ? ["form = true"] : []),
+        ...(maxSize !== undefined ? [`max_size = ${String(maxSize.bytes).replace(/\B(?=(\d{3})+$)/g, "_")}`] : []),
         ...(status !== undefined ? [`status = ${status}`] : []),
         ...(says.length > 0 ? [`says = {${says.map(([header, value]) => `{"${header}", ${JSON.stringify(value)}}`).join(", ")}}`] : []),
         ...(content !== undefined && content !== "application/json" ? [`content = "${content}"`] : []),

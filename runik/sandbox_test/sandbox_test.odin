@@ -461,6 +461,78 @@ many_rows_cross :: proc(t: ^testing.T) {
 	}
 }
 
+// A stream comes to the same in the sandbox as natively, and also when each line of it asks too much, does too much or takes too
+// much memory for the first piece: nobody notices that it was made again in smaller ones. What it keeps between two pieces
+// crosses in both directions.
+@(test)
+a_stream_is_the_same_in_the_sandbox :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	lines_of :: proc(count: int, last := "") -> string {
+		b := strings.builder_make()
+		for i in 0 ..< count {
+			switch i % 3 {
+			case 0:
+				fmt.sbprintf(&b, "{{\"name\":\"line %d\",\"tags\":[\"a%d\",\"ข้าว\"],\"size\":%d.5}}\n", i, i, i)
+			case 1:
+				fmt.sbprintf(&b, "{{\"name\":\"line %d\",\"tags\":[]}}\n", i)
+			case:
+				fmt.sbprintf(&b, "{{\"name\":\"line %d\",\"tags\":[\"\"],\"size\":-1}}\n", i)
+			}
+		}
+		strings.write_string(&b, last)
+		return strings.to_string(b)
+	}
+	first: [3]string
+	for module, m in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		kept := (^Kept)(app.held)
+		said := strings.builder_make()
+		for c, i in ([]struct {target, body: string, loses: int} {
+				{"", "", 0},
+				{"", lines_of(1), 0},
+				{"", lines_of(1201), 0},
+				{"", lines_of(700), 3}, // others are in the way
+				{"?questions=3", lines_of(350), 0},
+				{"?questions=600", lines_of(2), 0},
+				{"?work=1000000", lines_of(120), 0},
+				{"?memory=100000", lines_of(200), 0},
+				{"", lines_of(1700, `{"name":"refused","tags":[]}`), 0},
+				{"", lines_of(1700, `{"name":"no tags"}`), 0},
+			}) {
+			before := len(kept.tables[0])
+			kept.loses = c.loses
+			out, _ := runik.call(&app, "POST", strings.concatenate({"/things/bring", c.target}), c.body)
+			fmt.sbprintln(&said, i, out.status, out.response, out.fault)
+			if count := strings.count(c.body, "\n"); i < 8 {
+				testing.expectf(t, out.status == 200 && strings.has_prefix(out.response, fmt.tprintf(`{{"count":%d,`, count)), "%s with %d lines: %d %s %s", c.target, count, out.status, out.response, out.fault)
+				testing.expect_value(t, len(kept.tables[0]) - before, count + c.loses) // each time one of the others adds a row
+			}
+		}
+		runik.call(&app, "GET", "/things/all", "")
+		all, _ := runik.call(&app, "GET", "/things/all", "")
+		whole, _ := runik.call(&app, "GET", "/things", "")
+		testing.expectf(t, all.status == 200 && all.content == "application/jsonl", "%d %s", all.status, all.fault)
+		list, _ := strings.replace_all(strings.trim_right(all.page, "\n"), "\n", ",")
+		testing.expect(t, strings.concatenate({"[", list, "]"}) == whole.response || whole.status == 500) // GET /things has no limit
+		// So many rows with a megabyte each do not fit into one turn.
+		megabyte := strings.repeat("m", 1 << 20)
+		for _ in 0 ..< 20 {
+			runik.call(&app, "POST", "/photos?name=large", megabyte)
+		}
+		photos, _ := runik.call(&app, "GET", "/all/photos", "")
+		testing.expectf(t, photos.status == 200 && strings.count(photos.page, "\n") == 20 && len(photos.page) > 20 << 20, "%d %s, %d bytes", photos.status, photos.fault, len(photos.page))
+		if m == 0 {
+			first = {strings.to_string(said), all.page, photos.page}
+		} else {
+			testing.expect_value(t, strings.to_string(said), first[0])
+			testing.expect(t, all.page == first[1])
+			testing.expect(t, photos.page == first[2])
+		}
+	}
+}
+
 @(private = "file")
 first_of :: proc(out: runik.Outcome, _: ^runik.Route) -> runik.Outcome {
 	return out
@@ -804,6 +876,7 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		{`(call $ask_for (i64.const 17) (i64.const 0) (i64.const 0))`, "list: it asks about a password, and its operation has no @hashes"},
 		// POST /rooms/:room may tell a Shout, and this one may not.
 		{fmt.aprintf(`(call $put (i32.const 16) (i64.const %d)) (call $ask_for (i64.const 18) (i64.const 0) (i64.const 512))`, transmute(i64)typeid_of(Shout)), "list: it tells something that its operation has no @tells for"},
+		{`(call $ask_for (i64.const 19) (i64.const 0) (i64.const 0))`, "list: it asks what came of the pieces before, and its operation has no stream"},
 		{`(call $put (i32.const 24) (i64.const 99)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 0))`, "list: it looks for a field that does not exist"},
 		{`(call $put (i32.const 24) (i64.const 1)) (call $put (i32.const 512) (i64.const 60000)) (call $put (i32.const 520) (i64.const 9000)) (call $ask_for (i64.const 1) (i64.const 0) (i64.const 512))`, "list: it points outside its memory"},
 		// The answer to Start is 16 bytes. It has to fit, on an address a number can have.

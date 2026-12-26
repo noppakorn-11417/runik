@@ -73,9 +73,9 @@ tell_when_saved :: proc(t: ^Turn, type: typeid, what: rawptr) -> (goes_on: bool)
 	case !is_text:
 		fail(t, "what it tells holds " + UNWRITABLE)
 	case t.asked + t.told >= MOST_QUESTIONS:
-		fail(t, fmt.aprintf("it asks and tells more than %d times", MOST_QUESTIONS))
+		fail_too_large(t, fmt.aprintf("it asks and tells more than %d times", MOST_QUESTIONS))
 	case size > MOST_TOLD:
-		fail(t, "it tells more than 1 MB")
+		fail_too_large(t, "it tells more than 1 MB")
 	}
 	if t.out.fault != "" {
 		t.stop = .Over

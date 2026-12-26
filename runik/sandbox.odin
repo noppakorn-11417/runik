@@ -784,6 +784,9 @@ why :: proc(v: ^Visit, trap: ^wasmtime.Trap) -> string {
 	#partial switch code {
 	case .Out_Of_Fuel:
 		what = "it does too much: a loop in it does not end, or it goes through far too many rows"
+		if v.turn != nil {
+			v.turn.is_too_large = true
+		}
 		if v.is_late {
 			what = "it does too much: after each answer of the database it starts again from its first line, and all its starts together take too long. Ask for more at once, or do the work after the last question"
 		}
@@ -919,9 +922,12 @@ trap_to_stop :: proc(v: ^Visit) -> (trap: ^wasmtime.Trap) {
 }
 
 @(private = "file")
-stop :: proc(v: ^Visit, problem: string) -> bool {
+stop :: proc(v: ^Visit, problem: string, is_too_large := false) -> bool {
 	if v.problem == "" {
 		v.problem = problem
+		if is_too_large && v.turn != nil {
+			v.turn.is_too_large = true
+		}
 	}
 	return false
 }
@@ -959,7 +965,9 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 		case .Passed:
 			bytes := reach(v, memory, q.value, 1, size_of(Passed)) or_return
 			if t.attempt.passed != nil {
-				mem.copy(t.attempt.passed, raw_data(bytes), len(bytes))
+				for &bits, i in t.attempt.passed {
+					bits |= ([^]u64)(raw_data(bytes))[i] // a stream comes by here once for each piece
+				}
 			}
 			return true
 		}
@@ -974,6 +982,11 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 			return stop(v, "it asks who is calling, and its caps have no caller")
 		}
 		return prepare(v, {type = type_info_of(r.caller), values = one_value(v, caller_of(t))})
+	case .State:
+		if r.state == nil || t.flow == nil {
+			return stop(v, "it asks what came of the pieces before, and its operation has no stream")
+		}
+		return prepare(v, {type = type_info_of(r.state), values = one_value(v, t.flow.state)})
 	case .Gift:
 		for gift in r.gifts {
 			if gift.step != q.limit {
@@ -1076,7 +1089,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	case .Crash:
 		crash: Crash
 		copy_out(v, memory, q.value, type_info_of(Crash), &crash, 0) or_return
-		return stop(v, fmt.aprintf("%s%s%s, at %s:%d", crash.prefix, ": " if crash.message != "" else "", crash.message, crash.file, crash.line))
+		return stop(v, fmt.aprintf("%s%s%s, at %s:%d", crash.prefix, ": " if crash.message != "" else "", crash.message, crash.file, crash.line), is_too_large = crash.prefix == OUT_OF_MEMORY)
 	case .Query:
 		return answer_sql(v, memory, q)
 	case .Read, .Find, .Create, .Update, .Drop:
@@ -1104,6 +1117,7 @@ answer_question :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 		.Hash     = {},
 		.Fits     = {},
 		.Tell     = {},
+		.State    = {},
 		.Mistake  = {},
 		.Passed   = {},
 	}
@@ -1262,7 +1276,7 @@ prepare :: proc(v: ^Visit, answer: Answer) -> bool {
 			size += size_behind(value, answer.type)
 		}
 		if v.given + size > MEMORY_LIMIT {
-			return stop(v, "it reads more than 16 MB: find by a field, or take a page with limit")
+			return stop(v, "it reads more than 16 MB: find by a field, or take a page with limit", is_too_large = true)
 		}
 	}
 	v.answer.size = size
@@ -1307,7 +1321,7 @@ add_texts :: proc(texts: ^Texts, type: ^runtime.Type_Info, at: uintptr, goes_in:
 }
 
 // size_behind is the room for everything a value points at.
-@(private = "file")
+@(private)
 size_behind :: proc(value: rawptr, type: ^runtime.Type_Info) -> (size: int) {
 	if type.id == Json {
 		return json_size_behind((^Json)(value))
@@ -1613,7 +1627,7 @@ reach :: proc(v: ^Visit, memory: []byte, address: u64, count, size: int) -> (byt
 		return nil, stop(v, "it points outside its memory")
 	}
 	if v.taken += count * size; v.taken > MEMORY_LIMIT {
-		return nil, stop(v, "it writes and returns more than 16 MB")
+		return nil, stop(v, "it writes and returns more than 16 MB", is_too_large = true)
 	}
 	return memory[address:][:count * size], true
 }

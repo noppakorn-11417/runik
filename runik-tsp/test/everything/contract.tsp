@@ -464,6 +464,65 @@ interface Files {
   bare(): File;
 }
 
+/** What came of all the lines. */
+model Taken {
+  count: int32;
+  largest?: Money;
+  last: OrderLine[];
+}
+
+@route("/rows")
+interface Rows {
+  /** Takes orders one behind the other, however many there are. */
+  @route("/{customer}/orders")
+  @useAuth(Bearer<Visitor>)
+  @before(inGoodStanding)
+  @post
+  @maxSize("1GB")
+  @atMost(100, "1h", "customer")
+  @reads(Customer)
+  @creates(Order)
+  take(
+    @path customer: Customer.id,
+    @query isTrial?: boolean = false,
+    @header("X-Program") program?: string,
+    @body orders: Stream<OrderLine[]>,
+  ): { @statusCode _: 201; @header etag: string; @body taken: Taken } | NotFound | OwesUs;
+
+  /** Counts the lines of a text. */
+  @route("/count")
+  @post
+  @maxSize("20MB")
+  count(@body lines: Stream<string>): int64;
+
+  /** Every order, and the numbers alone. */
+  @route("/orders")
+  @get
+  @reads(Order)
+  all(@query state?: OrderState): Stream<Order> | NotFound;
+
+  @route("/orders/numbers")
+  @get
+  @reads(Order)
+  numbers(): Stream<Order.id>;
+
+  /** All customers, for a spreadsheet. */
+  @route("/customers.csv")
+  @get
+  @reads(Customer)
+  sheet(): {
+    @header contentType: "text/csv; charset=utf-8";
+    @header contentDisposition: "attachment; filename=\"customers.csv\"";
+    @body lines: Stream<string>;
+  };
+
+  /** Asks for less than others may. */
+  @route("/little")
+  @post
+  @maxSize("4KB")
+  little(text: string): void;
+}
+
 @route("/talk")
 interface Talk {
   /** Finds orders while a customer types. The address comes once, and the rest with each message. */

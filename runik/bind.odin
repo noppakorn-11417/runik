@@ -16,12 +16,19 @@ import "core:unicode/utf8"
 // Something in any other place is refused, because ignoring it would hide a mistake of the client. A field with
 // `from:"header"` comes in the header that is called like it.
 @(private)
-bind :: proc(r: ^Route, path, query: string, sent: Sent, body: string) -> (input: rawptr, problem: string) {
+bind :: proc(r: ^Route, path, query: string, sent: Request_Headers, body: string) -> (input: rawptr, problem: string) {
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	input = new_value(type)
 	most: [32]bool
 	given := most[:fields.field_count] if int(fields.field_count) <= len(most) else make([]bool, fields.field_count)
+	body := body
+	if r.stream == .In {
+		for field, i in r.fields {
+			given[i] = field.place == "stream" // which nobody reads in here, see stream.odin
+		}
+		body = ""
+	}
 	reader: Reader
 	if read_parts(&reader, r, fields, input, given, path, query, sent, body) && nothing_missing(&reader, fields, input, given) {
 		return input, broken_rule({input, type.id}) if r.ruled else ""
@@ -49,7 +56,7 @@ request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 // wrong_address says what is wrong with the path, the query or the headers of a request that brings no body yet, because it
 // asks for a WebSocket. The rest of the input comes with each message.
 @(private)
-wrong_address :: proc(r: ^Route, target: string, sent: Sent) -> (problem: string) {
+wrong_address :: proc(r: ^Route, target: string, sent: Request_Headers) -> (problem: string) {
 	path, _, query := strings.partition(target, "?")
 	type := request_type(r)
 	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
@@ -76,7 +83,7 @@ wrong_address :: proc(r: ^Route, target: string, sent: Sent) -> (problem: string
 }
 
 @(private = "file")
-read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, sent: Sent, body: Maybe(string)) -> bool {
+read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, sent: Request_Headers, body: Maybe(string)) -> bool {
 	if r.params != 0 {
 		values := path
 		for name in r.parts {
@@ -150,7 +157,7 @@ Form :: enum {
 
 // form_in tells by the Content-Type how a body comes. Everything that is no form counts as JSON.
 @(private = "file")
-form_in :: proc(sent: Sent) -> Form {
+form_in :: proc(sent: Request_Headers) -> Form {
 	content_type, _ := header_of(sent, "content-type")
 	kind, _, _ := strings.partition(content_type, ";")
 	switch strings.to_lower(strings.trim_space(kind)) {
@@ -172,7 +179,7 @@ form_in :: proc(sent: Sent) -> Form {
 //	a file that nobody has picked comes with no name and no bytes              it is not there
 //	a list comes as one field for each, and an empty one not at all            it is there, and empty
 @(private = "file")
-read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Sent, body: string) -> bool {
+read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Request_Headers, body: string) -> bool {
 	parts: []Form_Part
 	if form_in(sent) == .Multipart {
 		content_type, _ := header_of(sent, "content-type")
@@ -303,7 +310,7 @@ read_query :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 // read_whole_body reads the one field that is the whole body: a text, a number, a bool or a time as it would
 // stand in a URL, bytes and a file as they are, and anything else as JSON.
 @(private = "file")
-read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Sent, body: string) -> bool {
+read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Request_Headers, body: string) -> bool {
 	i := r.whole
 	type, out := fields.types[i], rawptr(uintptr(input) + fields.offsets[i])
 	given[i] = true

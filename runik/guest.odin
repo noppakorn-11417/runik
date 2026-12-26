@@ -43,6 +43,8 @@ Operation :: struct {
 	data:            typeid,
 	caller:          typeid,
 	caller_at:       uintptr,
+	state:           typeid,
+	state_at:        uintptr,
 	operation_at:    uintptr,
 	gifts:           []Gift,
 	is_step:         bool,
@@ -184,6 +186,8 @@ add_route :: proc(app: ^App, route: Route) {
 		data            = r.data,
 		caller          = r.caller,
 		caller_at       = r.caller_at,
+		state           = r.state,
+		state_at        = r.state_at,
 		operation_at    = r.operation_at,
 		is_step         = r.is_step,
 		is_look_up      = r.is_look_up,
@@ -209,6 +213,9 @@ perform :: proc(r: ^Operation, start: ^Start) -> (next: ^Start) {
 	}
 	if r.caller != nil {
 		runtime.mem_copy_non_overlapping(&caps[r.caller_at], answer(byte, {verb = .Caller}), type_info_of(r.caller).size)
+	}
+	if r.state != nil {
+		runtime.mem_copy_non_overlapping(&caps[r.state_at], answer(byte, {verb = .State}), type_info_of(r.state).size)
 	}
 	if r.knows_operation {
 		(^string)(&caps[r.operation_at])^ = this_app.routes[start.whole].pattern

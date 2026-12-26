@@ -42,6 +42,7 @@ App :: struct {
 	busy:        bool,
 	waiting:     [dynamic]^Turn,
 	record:      ^os.File, // every request is written here in the form of a story. nil keeps no record
+	trail:       Trail, // what was done to the store, for a line with a stream, which is run twice from the same rows
 	hasher:      Hasher, // works out the hashes of passwords, see password.odin
 	opened:      time.Tick, // where the counters of limit.odin begin
 	quiet:       bool, // serve writes no line for each request
@@ -117,6 +118,8 @@ Turn :: struct {
 	told:     int, // so many of them in this run
 	told_size: int, // bytes in all of them
 	stays:    bool, // it only finds out whether somebody may go on listening. Nothing of it is saved
+	flow:     ^Flow, // that it is a piece of, for an operation with a stream, see stream.odin
+	is_too_large: bool, // it failed because it asked, read or did more than a turn may. With a smaller piece it may not
 	goes_on:  bool, // one of them in this program has returned, and the next one can run
 
 	// The rest is how it gets there.
@@ -316,6 +319,9 @@ call :: proc(app: ^App, method, target, body: string, caller: rawptr = nil, is_o
 	if r, input, fits = read_request(app, method, target, headers, body, {caller = caller}, &out); !fits {
 		return
 	}
+	if r.stream != .None {
+		return call_in_pieces(app, r, input, caller if r.caller != nil else nil, is_old, body), r
+	}
 	t := Turn {
 		app    = app,
 		route  = r,
@@ -353,7 +359,7 @@ play :: proc(t: ^Turn) {
 // read_request finds the operation for a request and puts its input together. When there is none, nobody knows who
 // asks, or the input does not fit, the answer is in `out`. admit may have found the operation and the caller before.
 @(private)
-read_request :: proc(app: ^App, method, target: string, sent: Sent, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
+read_request :: proc(app: ^App, method, target: string, sent: Request_Headers, body: string, admitted: Admitted, out: ^Outcome) -> (route: ^Route, input: rawptr, fits: bool) {
 	path, _, query := strings.partition(target, "?")
 	allow: string
 	if route = admitted.route; route == nil {
@@ -440,7 +446,7 @@ match :: proc(routes: []Route, method, path: string) -> (best: ^Route, allow: st
 //	(the rows, now, operation, input) -> (status, response, and in a store to try things in: writes)
 start :: proc(t: ^Turn) {
 	t.home = nbio.current_thread_event_loop()
-	if t.app.tries {
+	if t.app.tries && !(t.flow != nil && t.flow.has_store) {
 		// One at a time, so that a record can be played again and gives the same.
 		sync.guard(&t.app.line)
 		if t.app.busy {
@@ -455,6 +461,10 @@ start :: proc(t: ^Turn) {
 @(private)
 begin :: proc(t: ^Turn) {
 	context.allocator, context.temp_allocator = t.memory, t.memory
+	if t.flow != nil {
+		// Nobody else has a turn in there before the stream is over. Only the thread of run_native would wait for itself then.
+		t.flow.has_store = t.app.tries && t.at == "" && runs_here(t)
+	}
 	if t.order == nil {
 		t.order = t.route.to_stay if t.stays else t.route.when_old if t.is_old else t.route.order
 		if len(t.order) > 1 || t.stays { // the handler of one that stays keeps its answer for steps that do not come
@@ -572,7 +582,7 @@ run_handler :: proc(t: ^Turn) {
 // its first line.
 @(private)
 forget_run :: proc(t: ^Turn) {
-	t.asked, t.told, t.stop, t.place = 0, 0, .No, 0
+	t.asked, t.told, t.stop, t.place, t.is_too_large = 0, 0, .No, 0, false
 	t.failure, t.out = nil, {}
 	clear(&t.logged.buf)
 	t.chance = nil
@@ -680,37 +690,59 @@ ended :: proc(t: ^Turn) {
 finished :: proc(t: ^Turn) {
 	app := t.app
 	t.out.log = strings.to_string(t.logged)
-	report(t)
-	if app.record != nil && !t.stays {
+	if !is_made_again(t) {
+		report(t)
+	}
+	if app.record != nil && !t.stays && t.flow == nil {
 		write_record(t)
+	}
+	if t.kept && app.trail.is_kept {
+		append_to_trail(app, t.out.writes)
 	}
 	if succeeded(t) {
 		tell_others(t)
 	}
 	next: ^Turn
-	if app.tries {
-		sync.guard(&app.line)
-		if len(app.waiting) > 0 {
-			next = app.waiting[0]
-			ordered_remove(&app.waiting, 0)
-		} else {
-			app.busy = false
-		}
+	if app.tries && !(t.flow != nil && t.flow.has_store) {
+		next = next_in_line(app)
 	}
 	t.is_over = true
 	if t.over != nil {
 		t.over(t) // after this the turn may be gone
 	}
-	if next == nil {
-		return
+	begin_next(next)
+}
+
+// next_in_line is who may begin in a store where turns come one at a time, now that one is over.
+@(private)
+next_in_line :: proc(app: ^App) -> (next: ^Turn) {
+	sync.guard(&app.line)
+	if len(app.waiting) == 0 {
+		app.busy = false
+		return nil
 	}
-	if next.home == nbio.current_thread_event_loop() {
+	next = app.waiting[0]
+	ordered_remove(&app.waiting, 0)
+	return
+}
+
+@(private = "file")
+begin_next :: proc(next: ^Turn) {
+	switch {
+	case next == nil:
+	case next.home == nbio.current_thread_event_loop():
 		begin(next)
-	} else {
-		call_there(next.home, next, proc(_: ^nbio.Operation, next: ^Turn) {
-			begin(next)
-		})
+	case:
+		begin_later(next)
 	}
+}
+
+// begin_later is for a turn on another thread, or behind what this one does now.
+@(private)
+begin_later :: proc(next: ^Turn) {
+	call_there(next.home, next, proc(_: ^nbio.Operation, next: ^Turn) {
+		begin(next)
+	})
 }
 
 // How many threads are in call_there at this moment.
@@ -775,7 +807,7 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	case !t.begun:
 		fail(t, "it asks for rows, and this app has no database")
 	case n + t.told >= MOST_QUESTIONS:
-		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
+		fail_too_large(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
 	case q.verb == .Create || q.verb == .Update:
 		if !can_be_read_back(q.value, q.limit if q.verb == .Create else 1, q.table) {
 			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, q.table.name))
@@ -836,6 +868,7 @@ answered :: proc(t: ^Turn, step: Step) -> bool {
 		// What the database says about a query may name the file and the line already.
 		name := answer.table.name if answer.query == nil else about(answer.query)
 		fail(t, answer.problem if strings.has_prefix(answer.problem, name) else fmt.aprintf("%s: %s", name, answer.problem))
+		t.is_too_large = answer.is_too_large
 		t.stop = .Over
 	case .Lost:
 		say_lost(answer.problem)
@@ -1119,6 +1152,9 @@ caps_of :: proc(t: ^Turn) -> rawptr {
 	if r.caller != nil {
 		mem.copy(rawptr(uintptr(caps) + r.caller_at), caller_of(t), type_info_of(r.caller).size)
 	}
+	if r.state != nil {
+		mem.copy(rawptr(uintptr(caps) + r.state_at), t.flow.state, type_info_of(r.state).size)
+	}
 	if r.knows_operation {
 		(^string)(uintptr(caps) + r.operation_at)^ = t.route.pattern
 	}
@@ -1254,6 +1290,9 @@ answer :: proc(t: ^Turn, data: rawptr) {
 	if r.gives == .No_Cookie {
 		t.out.cookie = ""
 	}
+	if t.flow != nil && !take_piece(t, data) {
+		return
+	}
 	if data == nil {
 		return
 	}
@@ -1388,6 +1427,13 @@ fail :: proc(t: ^Turn, fault: string, handler := "") {
 	t.failure = nil
 	t.out = refuse(500, "fault", "the handler failed")
 	t.out.fault = fmt.aprintf("%s: %s", handler if handler != "" else runs_now(t).name, fault)
+}
+
+// fail_too_large is for a turn that went over what one may do. The piece of a stream is made again then, with fewer rows.
+@(private)
+fail_too_large :: proc(t: ^Turn, fault: string) {
+	fail(t, fault)
+	t.is_too_large = true
 }
 
 @(private)

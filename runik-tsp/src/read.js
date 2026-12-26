@@ -72,7 +72,7 @@ const KNOWN = {
   Interface: [...DOCS, "@route", "@tag", "@useAuth", "@before", "@after"],
   Operation: [
     ...DOCS, "@route", "@tag", "@returnsDoc", "@errorsDoc", "@get", "@put", "@post", "@patch", "@delete",
-    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@form", "@messages", "@tells", "@hashes", "@atMost", "@useAuth", "@before", "@after",
+    "@reads", "@creates", "@updates", "@deletes", "@page", "@waits", "@form", "@maxSize", "@messages", "@tells", "@hashes", "@atMost", "@useAuth", "@before", "@after",
   ],
   // An operation with @step, and its parameters.
   Step: [...DOCS, "@step", "@every", "@reads", "@creates", "@updates", "@deletes", "@tells", "@hashes", "@useAuth"],
@@ -89,7 +89,7 @@ const KNOWN = {
 const LATER = ["@owner", "@calls", "@secret"];
 
 // The fields that the caps of an operation have besides its tables and what its steps give.
-const OF_CAPS = ["now", "sql", "wait", "caller", "operation", "passwords"];
+const OF_CAPS = ["now", "sql", "wait", "caller", "operation", "passwords", "so_far", "sent"];
 
 // What PASETO keeps for itself in a token.
 const TAKEN_CLAIMS = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"];
@@ -142,6 +142,7 @@ export function readContract(program, lib) {
   const pages = program.stateMap(lib.stateKeys.pages);
   const waits = program.stateSet(lib.stateKeys.waits);
   const forms = program.stateSet(lib.stateKeys.forms);
+  const sizes = program.stateMap(lib.stateKeys.sizes);
   const messages = program.stateSet(lib.stateKeys.messages);
   const hears = program.stateMap(lib.stateKeys.hears);
   const tells = program.stateMap(lib.stateKeys.tells);
@@ -188,6 +189,10 @@ export function readContract(program, lib) {
 
   const isFile = (type) => type.kind === "Model" && type.name === "File" && type.namespace?.name === "Http" && type.namespace.namespace?.name === "TypeSpec";
 
+  // A stream is a list with another name. To the handler each piece of it is a list, or bytes.
+  const isStream = (type) => type.kind === "Model" && type.name === "Stream" && type.namespace?.name === "Runik";
+  const pieceOf = (type) => isBytes(type.indexer.value) ? type.indexer.value : type.sourceModel;
+
   // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
   const idOf = (property) => {
     for (let at = property; at; at = at.sourceProperty) {
@@ -220,6 +225,10 @@ export function readContract(program, lib) {
         if (enums.has(type)) return enums.get(type);
         break;
       case "Model":
+        if (isStream(type)) {
+          contradict(target, "a Stream is a whole body or a whole answer, and nothing to keep: write it behind @body, or as what the operation answers");
+          return "int";
+        }
         if (isArrayModelType(type)) return `[]${odinType(type.indexer.value, target)}`;
         if (isRecordModelType(type)) {
           refuse(target, "the framework has no maps: use a list of models that have a name and a value");
@@ -348,7 +357,7 @@ export function readContract(program, lib) {
     .map(({ type }) => type);
 
   // Names first, because models refer to each other in any order.
-  const bodies = new Set(operations.map(({ parameters }) => parameters.body?.type));
+  const bodies = new Set(operations.map(({ parameters }) => parameters.body?.type).map((type) => type !== undefined && isStream(type) ? type.indexer.value : type));
   const scalars = new Map();
   const enums = new Map();
   const models = new Map();
@@ -554,7 +563,7 @@ export function readContract(program, lib) {
   // rest: only the body when that is all, and otherwise a struct with these fields.
   function readParts(type) {
     if (parts.has(type)) return parts.get(type);
-    const found = { status: undefined, says: [], content: undefined, body: undefined, fields: undefined };
+    const found = { status: undefined, says: [], content: undefined, body: undefined, fields: undefined, streamsOut: undefined };
     parts.set(type, found);
     const own = [...type.properties.values()];
     const inBody = own.filter((property) => !isStatusCode(program, property) && !isHeader(program, property));
@@ -595,8 +604,10 @@ export function readContract(program, lib) {
         if (!isFile(property.type) && holds(property.type, isFile)) refuse(target, "a File is a whole answer: for a part of one take bytes");
         keepHash(property.type, target);
         if (!isVoidType(property.type)) {
-          found.body = odinType(property.type, property);
-          fields.push({ ...readField(property, { kind: "AnswerPart" }), from: "body" });
+          if (isStream(property.type)) found.streamsOut = property.type.indexer.value;
+          const plain = isStream(property.type) ? { ...property, type: pieceOf(property.type) } : property;
+          found.body = odinType(plain.type, property);
+          fields.push({ ...readField(plain, { kind: "AnswerPart" }), from: "body" });
         }
       } else if (whole !== undefined) contradict(target, `${property.name} is not in the body, which is ${whole.name}, and no header either`);
       else {
@@ -955,6 +966,10 @@ export function readContract(program, lib) {
       if (!contract.models.some((model) => model.name === (answers.body ?? answers.data))) contradict(op, "what goes into a page is a model, so that its values have names");
     }
     checkAnswer(op, verb, takes, page, answers);
+    const { streamsOut } = answers;
+    const streamsIn = isStream(http.parameters.body?.type ?? {}) ? http.parameters.body.type.indexer.value : undefined;
+    const maxSize = readSize(op, verb, streamsIn !== undefined);
+    if (streamsIn !== undefined || streamsOut !== undefined) checkStream(op, verb, streamsIn !== undefined, answers);
     if (messages.has(op)) checkMessages(op, answers);
     if (answers.hears !== undefined) checkLive(op, verb, input, answers);
     const gifts = before.filter((step) => step.data !== "" && step !== lookUp).map((step) => ({ name: step.field, type: step.data }));
@@ -975,12 +990,16 @@ export function readContract(program, lib) {
       page,
       waits: waits.has(op),
       form: forms.has(op),
+      maxSize,
       hashes: hashes.has(op),
       limit: readLimit(op, input),
       takes,
       login: carriersOf(op).map(loginPageOf).find((page) => page !== ""),
       ...answers,
       hears: models.get(answers.hears),
+      streamsIn: streamsIn !== undefined,
+      streamsOut: streamsOut !== undefined,
+      pieces: streamsIn === undefined && streamsOut === undefined ? undefined : isBytes(streamsIn ?? streamsOut) ? "bytes" : isBare(streamsIn ?? streamsOut) ? "texts" : "lines",
     };
   }
 
@@ -998,7 +1017,7 @@ export function readContract(program, lib) {
   }
 
   // Whether the status and the headers of an answer go together with the rest of the operation.
-  function checkAnswer(op, verb, takes, page, { status, says, content, answer, body, hasBody, gives, data }) {
+  function checkAnswer(op, verb, takes, page, { status, says, content, answer, body, hasBody, streamsOut }) {
     if (status === undefined && says.length === 0 && content === undefined && answer === undefined) return;
     if (messages.has(op)) contradict(op, "a message has an answer, and that has no status and no headers");
     const names = [...says.map(([name]) => name), ...(answer?.fields ?? []).filter(({ from }) => from === "header").map(({ wire }) => wire)];
@@ -1006,7 +1025,7 @@ export function readContract(program, lib) {
     if (hasBody && (REDIRECTS.includes(status) || status === 204 || status === 205)) contradict(op, `an answer with a ${status} has no body`);
     if (body === "runik.File" && (content !== undefined || names.includes("content-disposition"))) contradict(op, "a File says itself of what type it is, and what it is called");
     else if (page !== undefined && content !== undefined) contradict(op, "a page is always text/html");
-    else if (content !== undefined && !(content === "application/json" ? body !== "string" && body !== SCALARS.bytes : ["string", SCALARS.bytes].includes(body))) {
+    else if (streamsOut === undefined && content !== undefined && !(content === "application/json" ? body !== "string" && body !== SCALARS.bytes : ["string", SCALARS.bytes].includes(body))) {
       contradict(op, `the framework writes this body as JSON: only a string or bytes can be ${content.split(";")[0]}`);
     }
     // Without a word a cache that many people share may keep what one of them got with a cookie.
@@ -1037,6 +1056,46 @@ export function readContract(program, lib) {
         else contradict(property, "a form has fields with names, so the body cannot be one value");
       }
     }
+  }
+
+  // How large a body may be. TypeSpec has no numbers with a unit.
+  function readSize(op, verb, isStreamed) {
+    const said = sizes.get(op);
+    if (said === undefined) {
+      if (isStreamed) contradict(op, 'a body that comes piece by piece needs a limit, so say how much it may be: @maxSize("1GB")');
+      return undefined;
+    }
+    const [, number, unit] = /^([1-9][0-9]{0,3})(KB|MB|GB)$/.exec(said) ?? [];
+    const bytes = Number(number) * 1024 ** (["KB", "MB", "GB"].indexOf(unit) + 1);
+    if (number === undefined) contradict(op, `${JSON.stringify(said)} is no size, which looks like 4KB, 20MB or 1GB`);
+    else if (messages.has(op)) contradict(op, "a message has 1 MB at most, and no @maxSize");
+    else if (BODILESS.includes(verb)) contradict(op, `a ${verb.toUpperCase()} has no body, so it has no @maxSize`);
+    else if (!isStreamed && bytes > 10 * 1024 ** 2) contradict(op, `a body that is read at once has 10 MB at most, and not ${said}: take a Stream for more`);
+    return { said, bytes };
+  }
+
+  // A stream is the body of an ordinary request, or the answer to one.
+  function checkStream(op, verb, isIn, { streamsOut, status, says, content, answer, gives, hears: then }) {
+    const isOut = streamsOut !== undefined;
+    const what = isIn ? "a body that comes piece by piece" : "an answer that goes out piece by piece";
+    if (isIn && isOut) return contradict(op, "a request has a stream in or one out, and not both");
+    if (messages.has(op)) return contradict(op, "a message is there at once, and so is its answer: leave out the Stream, or @messages");
+    if (isIn && forms.has(op)) contradict(op, "a form has fields, and a stream is all of the body: leave out the Stream, or @form");
+    if (pages.has(op)) contradict(op, `a page is made of all that goes into it, so it does not go with ${what}`);
+    if (then !== undefined) contradict(op, `somebody goes on listening after an answer that is there at once, so a Live does not go with ${what}`);
+    if (gives !== undefined) contradict(op, `a token does not go with ${what}`);
+    if (!isOut) return;
+    if (verb !== "get") contradict(op, `an answer goes out piece by piece only for a GET, which changes nothing, and this is a ${verb.toUpperCase()}`);
+    if (status !== undefined && status !== 200) contradict(op, `${what} has the status 200, and not ${status}`);
+    const header = answer?.fields.find(({ from }) => from === "header")?.wire ?? says.map(([name]) => name).find((name) => ["etag", "last-modified"].includes(name));
+    if (header !== undefined) contradict(op, `${what} has gone before the handler knows all of it, so it has no header like ${header}: only those that are always the same`);
+    if (content !== undefined && !isBare(streamsOut)) contradict(op, `each row of this stream is a line of JSON, so its type is application/jsonl, and not ${content.split(";")[0]}`);
+  }
+
+  // Whether a stream is made of texts or bytes, and not of JSON.
+  function isBare(type) {
+    const isText = (type) => type?.kind === "Scalar" && (type.name === "string" && type.namespace?.name === "TypeSpec" || isText(type.baseScalar));
+    return isBytes(type) || isText(type);
   }
 
   // What an operation cannot have when its turns come from messages.
@@ -1168,6 +1227,10 @@ export function readContract(program, lib) {
           }
           if (models.has(property.type)) {
             for (const inner of property.type.properties.values()) add(inner, inner.name, property);
+          } else if (isStream(property.type)) {
+            const limits = [getMinItemsAsNumeric, getMaxItemsAsNumeric].some((limit) => limit(program, property) !== undefined);
+            if (limits) contradict(property, "how much of a stream may come is a number of bytes: @maxSize on the operation");
+            add({ ...property, type: pieceOf(property.type) }, property.name, property, "stream");
           } else {
             // A text, a number, a list: the body is that one value, as TypeSpec sends it.
             if (property.defaultValue !== undefined) refuse(property, "a body is always there, so it has no default");
@@ -1240,6 +1303,7 @@ export function readContract(program, lib) {
     }
     keepHash(succeeds, op);
     // A text, a number, a bool or a time goes out as text/plain, as TypeSpec says. Everything else is JSON.
-    return { data: isVoidType(succeeds) ? "" : odinType(succeeds, op), says: [], errors, taken, failures: named, gives, hears: hearsThen };
+    const streamsOut = isStream(succeeds) ? succeeds.indexer.value : undefined;
+    return { data: isVoidType(succeeds) ? "" : odinType(isStream(succeeds) ? pieceOf(succeeds) : succeeds, op), says: [], errors, taken, failures: named, gives, hears: hearsThen, streamsOut };
   }
 }

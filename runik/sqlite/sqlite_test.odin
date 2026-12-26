@@ -99,6 +99,14 @@ many_rows_at_once :: proc(t: ^testing.T) {
 }
 
 @(test)
+streams :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("streams")
+	defer remove_files(path)
+	suite.streams(t, path)
+}
+
+@(test)
 many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("logins")

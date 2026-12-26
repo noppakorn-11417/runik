@@ -116,7 +116,18 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 			return
 		}
 	}
-	line := [?]http.Handler{http.handler(&front, admit), http.body_parser, http.handler(&front, answer)}
+	line := make([dynamic]http.Handler, 0, 4) // what a request goes through
+	defer delete(line)
+	if app.token.type != nil || len(app.origins) > 0 {
+		append(&line, http.handler(&front, admit))
+	}
+	for r in app.routes {
+		if r.stream != .None || r.max_size > 0 {
+			append(&line, http.handler(&front, before_body))
+			break
+		}
+	}
+	append(&line, http.body_parser, http.handler(&front, answer))
 	certificate: tls.Certificate
 	defer tls.close(&certificate) // after the server is gone
 	if _, ok := https.port.?; ok {
@@ -138,7 +149,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 
 		let_go_of_the_heaviest = live.let_go_of_the_heaviest,
 		request_limits       = {max_size = 16 * mem.Kilobyte},
-		handlers             = line[:] if app.token.type != nil || len(app.origins) > 0 else line[1:],
+		handlers             = line[:],
 		thread_initializer   = gather,
 		thread_closing       = live.leave_all,
 		thread_deinitializer = proc() {
@@ -287,6 +298,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		admit(front, ctx, back[:])
 		return
 	}
+	assert(turn.route == nil || turn.route.stream == .None, "a stream has its answer before its body is read")
 	if turn.route != nil && turn.route.varies != "" {
 		http.headers_add(&ctx.res.headers, .Vary, turn.route.varies) // whatever the answer is
 	}
@@ -361,7 +373,7 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 // read_turn gives a turn what a request says: its operation, its input and who sends it. A message is the body of the same
 // request again and again. When this is no turn, it has its answer already.
 @(private)
-read_turn :: proc(t: ^Turn, who: Admitted, method, target: string, sent: Sent, body: string) -> (fits: bool) {
+read_turn :: proc(t: ^Turn, who: Admitted, method, target: string, sent: Request_Headers, body: string) -> (fits: bool) {
 	t.caller, t.is_old, t.by, t.ends = who.caller, who.is_old, who.by, who.ends
 	t.route, t.input, fits = read_request(t.app, method, target, sent, body, who, &t.out)
 	return
@@ -457,7 +469,7 @@ run_native :: proc(front: ^Front) {
 
 // set_headers is for what an answer says besides its body: what became of the login of the caller, with a page the headers
 // of --header, and those that the contract has and the handler has returned.
-@(private = "file")
+@(private)
 set_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	if t.app.token.type != nil {
 		finish_login(ctx, t)

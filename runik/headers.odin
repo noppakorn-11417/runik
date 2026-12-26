@@ -20,10 +20,10 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 
-// Sent is where the headers of a request are: in the request itself, or in a list of names and values. A WebSocket keeps
-// those that its messages need, because the request is over by then.
+// Request_Headers is where they are: in the request itself, or in a list of names and values. A WebSocket keeps those that
+// its messages need, because the request is over by then.
 @(private)
-Sent :: union {
+Request_Headers :: union {
 	^http.Headers,
 	[][2]string,
 }
@@ -63,7 +63,7 @@ NOT_WRITTEN := [?]string{
 // read_headers puts the headers of a request into the fields of the input that come from there. A text that comes twice is
 // one text with both, as RFC 9110 says (5.3). One that the contract does not name is no mistake: every browser sends some.
 @(private)
-read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Sent) -> bool {
+read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Request_Headers) -> bool {
 	for field, i in r.fields {
 		if field.place != "header" {
 			continue
@@ -96,7 +96,7 @@ read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Stru
 }
 
 @(private)
-header_of :: proc(sent: Sent, name: string) -> (text: string, count: int) {
+header_of :: proc(sent: Request_Headers, name: string) -> (text: string, count: int) {
 	add :: proc(text: ^string, count: ^int, value: string) {
 		text^ = value if count^ == 0 else strings.concatenate({text^, ", ", value})
 		count^ += 1
@@ -334,7 +334,7 @@ note_answer :: proc(r: ^Route) -> (problem: string) {
 		return fmt.aprintf("an answer with a %d has no body", r.status)
 	case body == .File && (r.content != "" || slice.contains(names[:], "content-disposition")):
 		return "a runik.File says itself of what type it is, and what it is called"
-	case r.content != "" && (r.file != "" || r.shape.body == nil || body == .Json || body == .Text && !is_text(r.shape.body)):
+	case r.content != "" && (r.file != "" || r.shape.body == nil || body == .Json && !(r.stream == .Out && r.pieces == .Texts) || body == .Text && !is_text(r.shape.body)):
 		return fmt.aprintf("only a text or bytes can be %s", r.content)
 	case strings.has_prefix(r.content, "text/html") || strings.has_prefix(r.content, "application/xhtml+xml"):
 		return "HTML comes out of a page, where every value is escaped"

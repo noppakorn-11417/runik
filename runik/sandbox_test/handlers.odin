@@ -476,6 +476,84 @@ make_lots :: proc(caps: ^Make_Lots_Caps, input: Make_Lots_Request) -> (lots: Lot
 	return
 }
 
+// bring makes a thing of each line that comes, and all_things gives them back. Between two pieces it keeps something of every
+// kind. The query says what it wastes for each line: questions, work or memory.
+New_Thing :: struct {
+	name: string,
+	tags: []string,
+	size: Maybe(f64),
+}
+Brought :: struct {
+	count:   int,
+	tags:    [][]string, // of the last two
+	largest: Maybe(f64),
+	last:    New_Thing,
+}
+Bring_Caps :: struct {
+	now:    runik.Time,
+	so_far: Brought,
+	things: runik.Cap(Thing, runik.Id, {.Read, .Create}, Go_Wrong_Error),
+}
+Bring_Request :: struct {
+	questions: int `from:"query" default:"0"`,
+	work:      int `from:"query" default:"0"`,
+	memory:    int `from:"query" default:"0"`,
+	lines:     []New_Thing `from:"stream"`,
+}
+
+bring :: proc(caps: ^Bring_Caps, input: Bring_Request) -> (brought: Brought, err: Go_Wrong_Error) {
+	brought = caps.so_far
+	things := make([]Thing, len(input.lines))
+	tags := slice.clone_to_dynamic(brought.tags)
+	for line, i in input.lines {
+		if line.name == "refused" {
+			return {}, Refused{"not this one"}
+		}
+		things[i] = {name = line.name, tags = line.tags, size = line.size}
+		append(&tags, line.tags)
+		if size, is_there := line.size.?; is_there {
+			brought.largest = max(size, brought.largest.? or_else size)
+		}
+		brought.last = line
+		wasted := make([]u8, max(input.memory, 1))
+		for k in 0 ..< input.work {
+			wasted[k % len(wasted)] ~= u8(k)
+		}
+		if input.work > 0 && wasted[0] == 1 {
+			brought.count += 1000
+		}
+	}
+	brought.tags = tags[max(0, len(tags) - 2):]
+	brought.count += len(things)
+	if input.questions == 0 {
+		runik.create_many(&caps.things, things)
+		return
+	}
+	for thing in things {
+		made := runik.create(&caps.things, thing)
+		for _ in 1 ..< input.questions {
+			_ = runik.exists(&caps.things, made.id)
+		}
+	}
+	return
+}
+
+All_Things_Caps :: struct {
+	sent:   runik.Sent(Thing),
+	things: runik.Cap(Thing, runik.Id, {.Read}, runik.No_Failure),
+}
+all_things :: proc(caps: ^All_Things_Caps) -> []Thing {
+	return runik.find(&caps.things, after = caps.sent.last.id, limit = caps.sent.room)
+}
+
+All_Photos_Caps :: struct {
+	sent:   runik.Sent(Photo),
+	photos: runik.Cap(Photo, Photo_Id, {.Read}, runik.No_Failure),
+}
+all_photos :: proc(caps: ^All_Photos_Caps) -> []Photo {
+	return runik.find(&caps.photos, after = caps.sent.last.id, limit = caps.sent.room)
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
@@ -506,6 +584,9 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /photos", type_of(keep_photo), keep_photo)
 	runik.route(app, "GET /photos/:id", type_of(show_photo), show_photo)
 	runik.route(app, "GET /photos", type_of(photos_named), photos_named)
+	runik.route(app, "POST /things/bring", type_of(bring), bring, max_size = 1 << 30)
+	runik.route(app, "GET /things/all", type_of(all_things), all_things)
+	runik.route(app, "GET /all/photos", type_of(all_photos), all_photos)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

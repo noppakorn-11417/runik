@@ -864,3 +864,40 @@ model Heard7 { text: string; }
 model Outer {
   inner: Inner; //! a form has no models inside: each field is one value, a File, or a list of these
 }
+
+model Counted { count: int64; }
+model WithStream { rows: Stream<Inner>; } //! a Stream is a whole body or a whole answer, and nothing to keep: write it behind @body, or as what the operation answers
+model WithPassword { password: Password; } //! a Password stays in its table, and WithPassword is none
+
+@route("/streams")
+interface Streams {
+  @post @route("/a") unlimited(@body lines: Stream<Inner>): Counted; //! a body that comes piece by piece needs a limit, so say how much it may be: @maxSize("1GB")
+  @post @maxSize("1 GB") @route("/b") size(@body lines: Stream<Inner>): Counted; //! "1 GB" is no size, which looks like 4KB, 20MB or 1GB
+  @post @maxSize("0KB") @route("/c") nothing(text: string): void; //! "0KB" is no size, which looks like 4KB, 20MB or 1GB
+  @post @maxSize("11MB") @route("/d") atOnce(text: string): void; //! a body that is read at once has 10 MB at most, and not 11MB: take a Stream for more
+  @get @maxSize("4KB") @route("/e") asked(@query text: string): void; //! a GET has no body, so it has no @maxSize
+  @messages @maxSize("4KB") @route("/f") said(text: string): void; //! a message has 1 MB at most, and no @maxSize
+  @post @maxSize("1GB") @route("/g") both(@body lines: Stream<Inner>): Stream<Inner>; //! a request has a stream in or one out, and not both
+  @form @post @maxSize("1GB") @route("/h") form(@body lines: Stream<Inner>): Counted; //! a form has fields with names, so the body cannot be one value | a form has fields, and a stream is all of the body: leave out the Stream, or @form
+  @page("pages/a.html") @post @maxSize("1GB") @route("/i") page(@body lines: Stream<Inner>): Counted; //! a page is made of all that goes into it, so it does not go with a body that comes piece by piece
+  @messages @route("/j") message(@body lines: Stream<Inner>): Counted; //! a body that comes piece by piece needs a limit, so say how much it may be: @maxSize("1GB") | a message is there at once, and so is its answer: leave out the Stream, or @messages
+  @messages @route("/k") answer(text: string): Stream<Inner>; //! a message is there at once, and so is its answer: leave out the Stream, or @messages
+  @get @route("/l") live(): Live<Stream<Inner>, Heard8>; //! somebody goes on listening after an answer that is there at once, so a Live does not go with an answer that goes out piece by piece
+  @post @maxSize("1GB") @route("/m") token(@body lines: Stream<Inner>): Bearer<Pass>; //! a token does not go with a body that comes piece by piece
+  @post @route("/n") written(text: string): Stream<Inner>; //! an answer goes out piece by piece only for a GET, which changes nothing, and this is a POST
+  @get @page("pages/a.html") @route("/o") rows(): Stream<Inner>; //! what goes into a page is a model, so that its values have names | a page is made of all that goes into it, so it does not go with an answer that goes out piece by piece
+  @get @route("/p") other(): { @statusCode _: 203; @body lines: Stream<Inner> }; //! an answer that goes out piece by piece has the status 200, and not 203
+  @get @route("/q") tagged(): { @header etag: string; @body lines: Stream<Inner> }; //! an answer that goes out piece by piece has gone before the handler knows all of it, so it has no header like etag: only those that are always the same
+  @get @route("/r") always(): { @header etag: "\"a\""; @body lines: Stream<Inner> }; //! an answer that goes out piece by piece has gone before the handler knows all of it, so it has no header like etag: only those that are always the same
+  @get @route("/s") json(): { @header contentType: "text/csv"; @body lines: Stream<Inner> }; //! each row of this stream is a line of JSON, so its type is application/jsonl, and not text/csv
+  @get @route("/t") csv(): { @header contentType: "text/csv"; @header contentDisposition: "attachment; filename=\"a.csv\""; @body lines: Stream<string> };
+  @get @route("/u") streams(): Stream<Stream<Inner>>; //! a Stream is a whole body or a whole answer, and nothing to keep: write it behind @body, or as what the operation answers
+  @get @route("/v") files(): Stream<File>; //! a File is a whole answer: for a part of one take bytes
+  @get @route("/w") hashes(): Stream<Password>; //! the hash of a password stays in its table, and Stream<Password> holds one
+  @post @maxSize("1GB") @route("/x") maybe(@body lines?: Stream<Inner>): Counted; //! a body is always there
+  @get @route("/y") body(@body lines: Stream<Inner>): Counted; //! a GET has no body: use @query | a body that comes piece by piece needs a limit, so say how much it may be: @maxSize("1GB")
+  @post @maxSize("1GB") @route("/z") count(@body @minItems(1) lines: Stream<Inner>): Counted; //! how much of a stream may come is a number of bytes: @maxSize on the operation
+  @post @maxSize("1MB") @route("/a2") field(lines: Stream<Inner>): Counted; //! a Stream is a whole body or a whole answer, and nothing to keep: write it behind @body, or as what the operation answers
+}
+model Heard8 { text: string; }
+@table("sent") model SentRow { id: Id; } //! sent cannot be the name of a table

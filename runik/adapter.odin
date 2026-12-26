@@ -92,6 +92,7 @@ Ask :: struct {
 	changed: i64, // rows that SQL changed, when it counts
 	taken:   ^Index, // for Taken
 	problem: string, // for Refused and Lost
+	is_too_large: bool, // for Refused: only because there are too many rows, or too much in them. Fewer could be all right
 }
 
 // Query is the SQL of one file in the folder queries of the app.

@@ -24,6 +24,7 @@ export const $lib = createTypeSpecLibrary({
     pages: { description: "operation to the file of the page that its answer goes into" },
     waits: { description: "operations that may let time pass" },
     forms: { description: "operations that also take what a form of HTML sends" },
+    sizes: { description: "operation to how large its body may be" },
     messages: { description: "operations that have their turns from the messages of a WebSocket" },
     hears: { description: "answer for whoever goes on listening to the model that comes behind it" },
     tells: { description: "operation to the models that it may tell to whoever listens" },
@@ -77,6 +78,7 @@ export const $decorators = {
     page: (context, operation, file) => context.program.stateMap($lib.stateKeys.pages).set(operation, file),
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
     form: (context, operation) => context.program.stateSet($lib.stateKeys.forms).add(operation),
+    maxSize: (context, operation, size) => context.program.stateMap($lib.stateKeys.sizes).set(operation, size),
     messages: (context, operation) => context.program.stateSet($lib.stateKeys.messages).add(operation),
     hears: (context, model, then) => context.program.stateMap($lib.stateKeys.hears).set(model, then),
     tells: (context, operation, ...models) => {
