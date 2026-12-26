@@ -135,7 +135,7 @@ jobs:
           done
           [ -n "$port" ] || { cat build/probe_server.log; exit 1; }
           python3 -I tools/probe.py "$port"
-      - name: libFuzzer (http and json, 1 minute each)
+      - name: libFuzzer (http, json, ws and form, 1 minute each)
         if: steps.changed.outputs.framework == 'yes'
         run: |
           tools/fuzz/build.sh http
@@ -144,6 +144,8 @@ jobs:
           tools/fuzz/go.sh json 60
           tools/fuzz/build.sh ws
           tools/fuzz/go.sh ws 60
+          tools/fuzz/build.sh form
+          tools/fuzz/go.sh form 60
 
   gate:
     needs: check

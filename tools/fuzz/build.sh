@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh <json|http|ws>: builds a libFuzzer + AddressSanitizer target into build/fuzz/ without modifying runik/.
+# build.sh <json|http|ws|form>: builds a libFuzzer + AddressSanitizer target into build/fuzz/ without modifying runik/.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 name=$1
@@ -15,6 +15,8 @@ ln -sfn "$root/.odin" "$work/.odin"
 cp "$here/connection.odin" "$work/runik/http/fuzz.odin"
 # The hook calls the two procedures that fill in the defaults of a server. They are private to their file.
 perl -0pi -e 's/\@\(private="file"\)\n(_options_apply_defaults|_limits_apply_defaults)/\@(private)\n$1/g' "$work/runik/http/server.odin"
+# The reader of forms is private to the core, and its target calls it alone.
+perl -0pi -e 's/\@\(private\)\n(Form_Part|read_multipart|read_urlencoded)/$1/g' "$work/runik/form.odin"
 
 "$root/.odin/odin" build "$here/$name" \
 	-collection:fuzz_root="$work" \
