@@ -98,7 +98,7 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
 	if text, is_there := body.?; is_there {
 		if r.whole >= 0 {
-			read_whole_body(reader, fields, input, given, r.whole, text) or_return
+			read_whole_body(reader, r, fields, input, given, text) or_return
 		} else if strings.trim_space(text) != "" {
 			read_object(reader, r, fields, input, given, text) or_return
 		}
@@ -146,10 +146,11 @@ read_query :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 // read_whole_body reads the one field that is the whole body: a text, a number, a bool or a time as it would
 // stand in a URL, and anything else as JSON.
 @(private = "file")
-read_whole_body :: proc(reader: ^Reader, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, i: int, body: string) -> bool {
+read_whole_body :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, body: string) -> bool {
+	i := r.whole
 	type, out := fields.types[i], rawptr(uintptr(input) + fields.offsets[i])
 	given[i] = true
-	append(&reader.path, json_name(fields, i))
+	append(&reader.path, r.fields[i].name)
 	kind := body_kind(type)
 	if body == "" && kind != .Bytes && !(kind == .Text && is_text(type)) {
 		return wrong(reader, "missing")

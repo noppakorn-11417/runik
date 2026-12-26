@@ -1,0 +1,17 @@
+Who goes on after an answer gets no place in the round for what is still in TLS. When the others have taken all of it, there is none.
+
+expect: test FAILED
+first: runik/live
+shows: Invalid slice indices
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -131,7 +131,7 @@
+ 			}
+ 			// Who goes on after an answer may have something in TLS that nothing tells of. It needs its place now as well: later
+ 			// there may be none left. If that is nothing yet, it stays in the round, because it may have been told to leave.
+-			if has_come || .Unread in c.flags && c.codec.buf == nil {
++			if has_come {
+ 				if !fill(c) && has_come {
+ 					got_nothing(c)
+ 					continue

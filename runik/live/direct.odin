@@ -1,9 +1,11 @@
 package live
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:mem"
 import "core:nbio"
 import "core:net"
+import "core:sys/posix"
 import "core:time"
 
 import http "../http"
@@ -24,9 +26,17 @@ import "../ws"
 @(private)
 SHARED :: 128 * mem.Kilobyte
 
+// now is read for every message. On Linux time.tick_now makes a call to the kernel for it, and the C library reads the same
+// clock without one.
 @(private)
-now :: #force_inline proc "contextless" () -> i64 {
-	return time.tick_now()._nsec
+now :: proc "contextless" () -> i64 {
+	when ODIN_OS == .Linux {
+		at: posix.timespec
+		posix.clock_gettime(.MONOTONIC, &at)
+		return i64(at.tv_sec) * 1e9 + i64(at.tv_nsec)
+	} else {
+		return time.tick_now()._nsec
+	}
 }
 
 // wait asks to be called when more comes, unless nothing of this connection may be read now. For the rest of a message
@@ -62,22 +72,114 @@ wait :: proc(c: ^Connection) {
 		switch {
 		case .Leaving in c.flags:
 		case op.poll.result == .Timeout: wait(c)
-		case:                            receive(c)
+		case:                            came(c)
 		}
 	}, timeout = left)
 }
 
+MANY :: #config(LIVE_MANY, 4) // when something comes for so many at once, they go through it in a round
+
+@(private)
+AT_A_TIME :: 64 // so many of a round receive before the first of them is answered, and fewer when half of `shared` is taken
+
+@(private)
+ANSWERS_WAIT :: 100_000 // so many nanoseconds the first answer of a round waits for the others
+
+// came is for a connection for which something came. When that is one of a few, it is read and answered at once. When there are
+// many, they all have their turn in a round.
+@(private)
+came :: proc(c: ^Connection) {
+	w := &worker
+	if tick := nbio.now(); tick != w.tick {
+		w.tick, w.before, w.came = tick, w.came, 0
+	}
+	w.came += 1
+	if w.before < MANY && w.came < MANY {
+		w.now = now()
+		receive(c)
+		return
+	}
+	c.flags += {.Came}
+	go_on_later(c)
+}
+
+// round is where many go on at once: first all of them receive, then everything is read and answered, and then all of it is
+// sent. The other way, one after the other through all three, each of them finds in the processor what the last step of the
+// one before has left there: the kernel, the sandbox and the kernel again. An answer that took 3 microseconds there takes 1
+// here.
+@(private)
+round :: proc() {
+	w := &worker
+	w.is_due = false
+	w.line, w.passed = w.passed, w.line
+	for at := 0; at < len(w.passed); {
+		batch: [AT_A_TIME]^Connection = ---
+		n := 0
+		w.now = now()
+		for w.used = 0; at < len(w.passed) && n < AT_A_TIME && w.used < SHARED / 2; at += 1 {
+			c := w.passed[at]
+			has_come := .Came in c.flags
+			c.flags -= {.Due, .Came}
+			if .Over in c.flags {
+				if .Busy not_in c.flags {
+					end(c)
+				}
+				continue
+			}
+			// Who goes on after an answer may have something in TLS that nothing tells of. It needs its place now as well: later
+			// there may be none left. If that is nothing yet, it stays in the round, because it may have been told to leave.
+			if has_come || .Unread in c.flags && c.codec.buf == nil {
+				if !fill(c) && has_come {
+					got_nothing(c)
+					continue
+				}
+			}
+			if is_shared(c.codec.buf) {
+				if .Unread in c.flags {
+					w.used = SHARED // it reads on into the same place, so nobody else may receive behind it
+				} else {
+					c.codec.cap = c.codec.tail
+					w.used += (c.codec.tail + 63) & ~u32(63)
+				}
+			}
+			batch[n] = c
+			n += 1
+		}
+		since, sent := w.now, 0
+		for c, i in batch[:n] {
+			answer_all(c)
+			if w.now = now(); i == n - 1 || w.now - since > ANSWERS_WAIT {
+				for done in batch[sent:i + 1] {
+					flush(done)
+					wait(done)
+				}
+				since, sent = w.now, i + 1
+			}
+		}
+	}
+	w.used = 0
+	clear(&w.passed)
+}
+
 @(private)
 receive :: proc(c: ^Connection) {
-	switch {
-	case fill(c):
+	if fill(c) {
 		read(c)
-	case .Over in c.flags:
-	case .Leaving in c.flags:
-		put_away(c)
+	} else {
+		got_nothing(c)
+	}
+}
+
+// got_nothing is for a connection that was to receive, and there was nothing or it is over.
+@(private)
+got_nothing :: proc(c: ^Connection) {
+	if .Over in c.flags {
+		return
+	}
+	put_away(c)
+	if .Leaving in c.flags {
 		flush(c)
-	case:
-		put_away(c)
+	} else {
 		wait(c)
 	}
 }
@@ -94,7 +196,7 @@ fill :: proc(c: ^Connection) -> bool {
 	switch how {
 	case .Done:
 		c.codec.tail += u32(n)
-		c.heard = now()
+		c.heard = worker.now
 		c.flags -= {.Asked}
 		return true
 	case .Later:
@@ -184,7 +286,7 @@ make_room_to_receive :: proc(c: ^Connection) -> (space: []u8, ok: bool) {
 			}
 			w.shared = raw_data(memory)
 		}
-		d.buf, d.cap = w.shared, SHARED
+		d.buf, d.cap = w.shared[w.used:], SHARED - w.used
 		d.head, d.tail, d.msg_start, d.msg_end = 0, 0, 0, 0
 		return d.buf[:d.cap], true
 	}
@@ -200,6 +302,12 @@ make_room_to_receive :: proc(c: ^Connection) -> (space: []u8, ok: bool) {
 		move_to_own(c, max(2 * int(d.cap), int(min(4 * u64(kept), needed)))) or_return
 	}
 	return d.buf[d.tail:d.cap], true
+}
+
+// is_shared says whether a buffer is a part of what everybody receives into.
+@(private)
+is_shared :: proc(buf: [^]u8) -> bool {
+	return uintptr(buf) - uintptr(worker.shared) < SHARED && buf != nil
 }
 
 // unread is what a buffer holds that is still needed: the message so far, and what comes behind it.
@@ -220,7 +328,7 @@ move_to_own :: proc(c: ^Connection, size: int) -> (ok: bool) {
 	}
 	old := d.buf
 	ws.move_to(d, raw_data(memory), u32(len(memory)))
-	if old != worker.shared {
+	if !is_shared(old) {
 		http.take_back(old)
 	}
 	return true
@@ -237,7 +345,7 @@ put_away :: proc(c: ^Connection) {
 	if ws.drained(d) || c.flags & {.Leaving, .Over} != {} {
 		give_back(c)
 		c.began = 0
-	} else if d.buf == worker.shared && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
+	} else if is_shared(d.buf) && !move_to_own(c, int(min(4 * u64(unread(d)), ws.wanted(d)))) {
 		give_back(c)
 		say_goodbye(c, NO_ROOM)
 	}
@@ -246,10 +354,54 @@ put_away :: proc(c: ^Connection) {
 @(private)
 give_back :: proc(c: ^Connection) {
 	d := &c.codec
-	if d.buf != worker.shared {
+	if !is_shared(d.buf) {
 		http.take_back(d.buf)
 	}
 	d.buf, d.cap = nil, 0
+}
+
+LARGE :: #config(LIVE_LARGE, 4 * mem.Kilobyte) // from here on a message is not copied before it is sent
+
+// send_large sends a message from where it is, when nothing waits in front of it. What the client does not take now waits as
+// anything else.
+@(private)
+send_large :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+	header: [ws.MAX_HEADER]u8 = ---
+	size := ws.put_header(raw_data(header[:]), opcode, len(payload))
+	parts := [2]posix.iovec{{raw_data(header[:]), uint(size)}, {raw_data(payload), len(payload)}}
+	message := posix.msghdr {
+		msg_iov    = raw_data(parts[:]),
+		msg_iovlen = len(parts),
+	}
+	went := int(posix.sendmsg(posix.FD(c.socket), &message, {.NOSIGNAL}))
+	if went < 0 {
+		if e := posix.errno(); e != .EAGAIN && e != .EWOULDBLOCK && e != .EINTR {
+			close(c)
+			return
+		}
+		went = 0
+	}
+	has_taken(c, went)
+	left := size + len(payload) - went
+	if left == 0 {
+		return
+	}
+	space, ok := make_room_to_send(c, left)
+	if !ok {
+		close(c) // half of a frame may have gone, so no other can come behind it
+		return
+	}
+	if went < size {
+		copy(space[:size - went], header[went:size])
+		space, went = space[size - went:], size
+	}
+	intrinsics.mem_copy_non_overlapping(space, raw_data(payload[went - size:]), len(payload) - (went - size))
+	c.out.end += u32(left)
+}
+
+@(private)
+has_taken :: proc(c: ^Connection, n: int) {
+	c.taken = max(c.taken, c.taken + u32(n)) // it stays where it is before it gets too large
 }
 
 // flush sends what waits. What the client does not take now goes when it has taken some.
@@ -262,7 +414,7 @@ flush :: proc(c: ^Connection) {
 	if o.start < o.end {
 		n, how := give_bytes(c, o.data[o.start:o.end])
 		o.start += u32(n)
-		c.taken += n
+		has_taken(c, n)
 		if how == .Broken {
 			close(c)
 			return

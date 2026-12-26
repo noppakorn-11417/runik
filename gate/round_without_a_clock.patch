@@ -1,0 +1,17 @@
+Many go on in the same round, and none of them is sent an answer before the last one is worked out, however long that takes.
+
+expect: test FAILED
+first: runik/live
+shows: :a_slow_answer_keeps_no_other_waiting()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -146,7 +146,7 @@
+ 		since, sent := w.now, 0
+ 		for c, i in batch[:n] {
+ 			answer_all(c)
+-			if w.now = now(); i == n - 1 || w.now - since > ANSWERS_WAIT {
++			if w.now = now(); i == n - 1 || w.now < since {
+ 				for done in batch[sent:i + 1] {
+ 					flush(done)
+ 					wait(done)

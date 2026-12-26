@@ -88,6 +88,22 @@ read_from :: proc(l: Line, buf: []u8) -> (n: int, is_fine: bool) {
 	return max(n, 0), n >= 0
 }
 
+// sealed is what write_to would send for these bytes. It goes nowhere, so a test can send a part of it.
+sealed :: proc(l: ^Line, bytes: []u8) -> []u8 {
+	if l.tls == nil {
+		return bytes
+	}
+	pair: [2]posix.FD
+	posix.socketpair(.UNIX, .STREAM, .IP, &pair)
+	defer posix.close(pair[0])
+	defer posix.close(pair[1])
+	lib.SSL_set_fd(l.tls.ssl, c.int(pair[0]))
+	lib.SSL_write(l.tls.ssl, raw_data(bytes), c.int(len(bytes)))
+	lib.SSL_set_fd(l.tls.ssl, c.int(l.socket))
+	out := make([]u8, len(bytes) + 100, context.temp_allocator)
+	return out[:max(posix.read(pair[1], raw_data(out), len(out)), 0)]
+}
+
 // patiently is an SSL_read or an SSL_write that waits. 0 is the end that the server has said, and -1 any other.
 patiently :: proc(l: Line, at: rawptr, size: int, step: proc "c" (s: rawptr, buf: rawptr, n: c.int) -> c.int) -> int {
 	WANT_READ, WANT_WRITE, ZERO_RETURN :: 2, 3, 6

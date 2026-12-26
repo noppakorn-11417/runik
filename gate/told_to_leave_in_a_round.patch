@@ -1,0 +1,17 @@
+Who goes on after an answer looks whether TLS has more of it. Half a record is nothing yet, and then nobody sees that it was told to leave.
+
+expect: test FAILED
+first: runik/live
+shows: :who_goes_on_in_a_round_misses_nothing()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -132,7 +132,7 @@
+ 			// Who goes on after an answer may have something in TLS that nothing tells of. It needs its place now as well: later
+ 			// there may be none left. If that is nothing yet, it stays in the round, because it may have been told to leave.
+ 			if has_come || .Unread in c.flags && c.codec.buf == nil {
+-				if !fill(c) && has_come {
++				if !fill(c) {
+ 					got_nothing(c)
+ 					continue
+ 				}

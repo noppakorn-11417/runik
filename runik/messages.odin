@@ -14,6 +14,7 @@ package runik
 import "base:runtime"
 import http "http"
 import "core:strings"
+import "core:time"
 import "core:unicode/utf8"
 import "live"
 import "ws"
@@ -160,9 +161,14 @@ on_message :: proc(c: ^live.Connection, opcode: ws.Opcode, payload: []u8) {
 		live.go_on(c)
 		return
 	}
-	// The buffer is for the next connection as soon as this returns, and the turn may wait for the database.
-	talk.message = strings.clone(string(payload), http.arena_allocator(&talk.turn))
+	// The buffer is for the next connection as soon as this returns, and a turn that has to wait comes back later.
+	comes_back := DEV || may_wait(talk.front.app, talk.who.route)
+	talk.message = string(payload)
+	if comes_back {
+		talk.message = strings.clone(talk.message, http.arena_allocator(&talk.turn))
+	}
 	answer_message(c)
+	assert(comes_back || .Busy not_in c.flags, "a turn waits that should not, and its message is no longer there")
 
 	takes_bytes :: proc(r: ^Route) -> bool {
 		if r.whole < 0 {
@@ -184,7 +190,11 @@ answer_message :: proc(c: ^live.Connection) {
 			return
 		}
 	}
-	since, now, id := tick_now(), time_now(), next_request()
+	now, id := time_now(), next_request()
+	since: time.Tick // which is for the log, and for @atMost
+	if !front.app.quiet || who.route.limit.times > 0 {
+		since = tick_now()
+	}
 	context.allocator = http.arena_allocator(&talk.turn)
 	context.temp_allocator = context.allocator
 	if who.caller != nil {
