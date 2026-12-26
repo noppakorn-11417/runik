@@ -1,0 +1,18 @@
+For ./dev an open WebSocket is a request that has no answer yet. So a change waits until everybody has left.
+
+expect: test FAILED
+shows: an open WebSocket keeps ./dev from taking over a change
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -214,9 +214,7 @@
+ 			refused(app, ctx, out, now, id, method, admitted.route, since)
+ 			return
+ 		}
+-		when DEV {
+-			dev_leave() // the app can change while a WebSocket is open, but not while a message of it is answered
+-		}
++
+ 		if !app.quiet {
+ 			request_line(now, id, method, admitted.route, 101, since, 0)
+ 		}

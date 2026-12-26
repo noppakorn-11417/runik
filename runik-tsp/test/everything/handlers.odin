@@ -123,6 +123,22 @@ everything_keep :: proc(caps: ^Everything_Keep_Caps, input: Everything_Keep_Requ
 	return input.document
 }
 
+talk_find :: proc(caps: ^Talk_Find_Caps, input: Talk_Find_Request) -> []Order {
+	found: [dynamic]Order
+	for order in runik.find(&caps.orders, "state", Order_State.paid) {
+		if len(found) < int(input.most) && order.customer == caps.in_good_standing.id && order.lines[0].item == input.item {
+			append(&found, order)
+		}
+	}
+	return found[:]
+}
+
+talk_echo :: proc(caps: ^Talk_Echo_Caps, input: Talk_Echo_Request) -> runik.Bytes {
+	return input.message
+}
+
+talk_tick :: proc(caps: ^Talk_Tick_Caps) {}
+
 admin_ping :: proc(caps: ^Admin_Ping_Caps) -> Empty {
 	runik.wait(&caps.wait, runik.MILLISECOND)
 	return {}

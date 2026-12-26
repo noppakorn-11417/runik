@@ -14,6 +14,7 @@ import "core:sys/info"
 import "core:thread"
 import "core:time"
 import tls "https"
+import "live"
 
 // Https is a second port of `serve`, with the files of its certificate.
 @(private)
@@ -61,8 +62,10 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
+		hub     = live.make_hub(),
 	}
 	defer delete(front.waiting)
+	front.talks = address_of_talks(&front)
 	key_file := Key_File {
 		app  = app,
 		path = token_keys,
@@ -93,7 +96,9 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		request_limits       = {max_size = 16 * mem.Kilobyte},
 		handlers             = line[:] if app.token.type != nil || len(app.origins) > 0 else line[1:],
 		thread_initializer   = gather,
+		thread_closing       = live.leave_all,
 		thread_deinitializer = proc() {
+			live.forget_all()
 			write_gathered()
 			forget_encoders()
 			leave_thread((^App)(context.user_ptr))
@@ -162,15 +167,17 @@ Front :: struct {
 	arrived: sync.Cond,
 	waiting: [dynamic]^Job, // for run_native
 	is_over: bool,
+	hub:     live.Hub, // of all WebSockets
+	talks:   live.Address, // of those with @messages, see messages.odin
 }
 
 // Job is a turn whose handler runs in this program, on the thread of run_native.
 @(private)
 Job :: struct {
 	turn:   Turn,
-	ctx:    ^http.Ctx,
 	loop:   ^nbio.Event_Loop, // of the thread that answers
-	memory: Memory,
+	memory: Memory, // of the turn. `over` frees it
+	over:   proc(job: ^Job), // is called on that thread
 }
 
 @(private)
@@ -181,7 +188,10 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	front := (^Front)(data)
 	app := front.app
 	when DEV {
-		if !dev_enter(front, ctx) {
+		if !dev_enter(front, ctx, proc(front: ^Front, ctx: rawptr) {
+			context.temp_allocator = http.temp_allocator((^http.Ctx)(ctx))
+			answer(front, (^http.Ctx)(ctx))
+		}) {
 			return // it is answered when the app has taken over a change
 		}
 	}
@@ -199,9 +209,39 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 	if known := http.context_get(ctx, Admitted); known != nil {
 		admitted = known^
 	}
-	route, input, out, fits := read_request(app, method, ctx.req.line.target, string(body), admitted)
-	if !fits {
-		if out.status == 404 && answer_with_file(app, ctx) {
+	if admitted.route != nil && admitted.route.messages {
+		if out := connect(front, ctx, admitted, id); out.status != 101 {
+			refused(app, ctx, out, now, id, method, admitted.route, since)
+			return
+		}
+		when DEV {
+			dev_leave() // the app can change while a WebSocket is open, but not while a message of it is answered
+		}
+		if !app.quiet {
+			request_line(now, id, method, admitted.route, 101, since, 0)
+		}
+		return
+	}
+	turn := Turn {
+		app    = app,
+		now    = now,
+		id     = id,
+		since  = since,
+		memory = context.allocator,
+		ctx    = ctx,
+		over   = answered,
+	}
+	if seconds, fits := read_turn(&turn, admitted, method, ctx.req.line.target, string(body)); !fits {
+		if turn.route != nil && turn.route.messages {
+			// Nobody stands in front of an app without logins. Who wants a WebSocket goes there now, and comes back.
+			when DEV {
+				dev_leave()
+			}
+			back := [1]http.Handler{http.handler(front, answer)}
+			admit(front, ctx, back[:])
+			return
+		}
+		if turn.out.status == 404 && answer_with_file(app, ctx) {
 			when DEV {
 				dev_leave()
 			}
@@ -210,46 +250,73 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			}
 			return
 		}
-		refused(app, ctx, out, now, id, method, route, since)
+		if seconds > 0 {
+			http.set_header(ctx, .Retry_After, fmt.tprint(seconds))
+		}
+		refused(app, ctx, turn.out, now, id, method, turn.route, since)
 		return
 	}
-	if route.limit.times > 0 {
-		if seconds, is_over := one_too_many(&route.limit, input, time.tick_diff(app.opened, since)); is_over {
-			http.set_header(ctx, .Retry_After, fmt.tprint(seconds))
-			refused(app, ctx, refuse(429, "too_many", "too many requests like this one, try again later"), now, id, method, route, since)
-			return
+	if runs_here(&turn) {
+		start(http.context_add(ctx, turn))
+	} else {
+		run_elsewhere(front, http.context_add(ctx, Job{turn = turn, over = proc(job: ^Job) {
+			t := &job.turn
+			ctx := (^http.Ctx)(t.ctx)
+			context.allocator, context.temp_allocator = http.temp_allocator(ctx), http.temp_allocator(ctx)
+			set_headers(ctx, t)
+			// The copy is made here, on the thread of the server. It keeps the memory of a request for the next one on its
+			// own thread, and what another thread added there would never be used again.
+			t.out.response = strings.clone(t.out.response)
+			t.out.page = strings.clone(t.out.page)
+			free_memory(&job.memory)
+			send_answer(ctx, t)
+		}}))
+	}
+
+	answered :: proc(t: ^Turn) {
+		ctx := (^http.Ctx)(t.ctx)
+		context.temp_allocator = http.temp_allocator(ctx)
+		set_headers(ctx, t)
+		send_answer(ctx, t)
+	}
+
+	// After this the turn may be gone.
+	send_answer :: proc(ctx: ^http.Ctx, t: ^Turn) {
+		if !t.app.quiet {
+			request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
+		}
+		send(ctx, t.out, t.id)
+	}
+}
+
+// read_turn gives a turn what a request says: its operation, its input and who sends it. A message is the body of the same
+// request again and again. When this is no turn, it has its answer already, and `seconds` says when to come back if that is
+// because of @atMost.
+@(private)
+read_turn :: proc(t: ^Turn, who: Admitted, method, target, body: string) -> (seconds: int, fits: bool) {
+	t.caller, t.is_old, t.by, t.ends = who.caller, who.is_old, who.by, who.ends
+	t.route, t.input, t.out, fits = read_request(t.app, method, target, body, who)
+	if fits && t.route.limit.times > 0 {
+		is_over: bool
+		if seconds, is_over = one_too_many(&t.route.limit, t.input, time.tick_diff(t.app.opened, t.since)); is_over {
+			t.out, fits = refuse(429, "too_many", "too many requests like this one, try again later"), false
 		}
 	}
-	turn := Turn {
-		app    = app,
-		route  = route,
-		now    = now,
-		id     = id,
-		since  = since,
-		input  = input,
-		caller = admitted.caller,
-		is_old = admitted.is_old,
-		by     = admitted.by,
-		ends   = admitted.ends,
-		memory = context.allocator,
-		ctx    = ctx,
-		over = proc(t: ^Turn) {
-			ctx := (^http.Ctx)(t.ctx)
-			context.temp_allocator = http.temp_allocator(ctx)
-			set_headers(ctx, t)
-			if !t.app.quiet {
-				request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
-			}
-			send(ctx, t.out, t.id) // after this the turn may be gone
-		},
-	}
-	if app.sandbox.ready != nil || !(route.waits || hashes(route) || stores(&turn) && app.adapter != nil) {
-		start(http.context_add(ctx, turn))
-		return
-	}
-	// This thread also carries the connections of other clients, so it must not wait inside a handler.
-	turn.over = nil // run_native answers on this thread
-	job := http.context_add(ctx, Job{turn = turn, ctx = ctx, loop = nbio.current_thread_event_loop()})
+	return
+}
+
+// runs_here says whether the thread of the server can start this turn itself. It also carries the connections of other
+// clients, so it must not wait inside a handler that runs in this program.
+@(private)
+runs_here :: proc(t: ^Turn) -> bool {
+	return t.app.sandbox.ready != nil || !(t.route.waits || hashes(t.route) || stores(t) && t.app.adapter != nil)
+}
+
+// run_elsewhere gives a turn to the thread of run_native. It stays where it is until `over`.
+@(private)
+run_elsewhere :: proc(front: ^Front, job: ^Job) {
+	job.turn.over = nil // run_native calls the one of the job, on this thread
+	job.loop = nbio.current_thread_event_loop()
 	sync.guard(&front.lock)
 	append(&front.waiting, job)
 	sync.cond_signal(&front.arrived)
@@ -265,8 +332,7 @@ method_of :: proc(ctx: ^http.Ctx) -> string {
 // answer inside its question, and the thread of the server has other clients to look after meanwhile. The
 // turns go one after the other: this is for finding mistakes, not for speed.
 //
-// A turn does not use the memory of its request. The server keeps that for the next request on its own
-// thread, and what this thread added would never be used again.
+// A turn has memory of its own here, and does not use that of its request.
 @(private)
 run_native :: proc(front: ^Front) {
 	if err := nbio.acquire_thread_event_loop(); err != nil {
@@ -293,22 +359,7 @@ run_native :: proc(front: ^Front) {
 			job.turn.memory = allocator_of(&job.memory)
 			play(&job.turn)
 			call_there(job.loop, job, proc(_: ^nbio.Operation, job: ^Job) {
-				context.temp_allocator = http.temp_allocator(job.ctx)
-				set_headers(job.ctx, &job.turn)
-				// The copy is made here, on the thread of the server, for the same reason.
-				out := Outcome {
-					status    = job.turn.out.status,
-					response  = strings.clone(job.turn.out.response, context.temp_allocator),
-					page      = strings.clone(job.turn.out.page, context.temp_allocator),
-					content   = job.turn.out.content,
-					is_secret = job.turn.out.is_secret,
-				}
-				free_memory(&job.memory)
-				t := &job.turn
-				if !t.app.quiet {
-					request_line(t.now, t.id, "", t.route, t.out.status, t.since, t.tries)
-				}
-				send(job.ctx, out, t.id)
+				job.over(job)
 			})
 		}
 	}

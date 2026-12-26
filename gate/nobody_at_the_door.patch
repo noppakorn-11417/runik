@@ -1,0 +1,19 @@
+An app without logins puts nobody in front of its WebSockets.
+
+expect: test FAILED
+first: runik
+shows: :a_page_of_another_site_gets_no_websocket()]
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -237,8 +237,8 @@
+ 			when DEV {
+ 				dev_leave()
+ 			}
+-			back := [1]http.Handler{http.handler(front, answer)}
+-			admit(front, ctx, back[:])
++			http.context_add(ctx, Admitted{route = turn.route})
++			answer(front, ctx)
+ 			return
+ 		}
+ 		if turn.out.status == 404 && answer_with_file(app, ctx) {

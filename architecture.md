@@ -4,7 +4,7 @@ Each connection belongs to one thread, and so does every request that comes in o
 
 An app is a contract, handlers and stories. The contract, `contract.tsp`, says what every operation takes, what it answers and what it may touch. A handler is the procedure behind one operation. A story is a file with requests and what has to come back, and it is how an app is tested.
 
-[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it. [websockets.md](websockets.md) is a design for WebSockets, which are not built yet.
+[SPEC.md](SPEC.md) says what a turn guarantees, and [AGENTS.md](AGENTS.md) how to write an app. This page says how the code does it. [websockets.md](websockets.md) is the design for WebSockets, of which the part about telling others is not built yet.
 
 ## Follow a request
 
@@ -42,11 +42,11 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
 | HTTP/1.1 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
-| WebSockets: who is connected and what waits for them, and their frames. No contract can ask for one yet | [runik/live/](runik/live), [runik/ws/](runik/ws) |
+| WebSockets: who is connected and what waits for them, and their frames | [runik/live/](runik/live), [runik/ws/](runik/ws) |
 | Event loops, timers and sockets | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 
-An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](runik/serve.odin) makes a turn of a request, and [turn.odin](runik/turn.odin) takes it through the handler and the adapter.
+An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](runik/serve.odin) makes a turn of a request, [messages.odin](runik/messages.odin) makes one of each message of a WebSocket, and [turn.odin](runik/turn.odin) takes it through the handler and the adapter.
 
 `words.odin`, `question.odin` and `contract.odin` are compiled twice: into the program, and into the module that runs in the sandbox. `guest.odin` is only in the module, and every other file only in the program.
 
@@ -63,6 +63,7 @@ No client can keep what the others need. A message has 1 MB, and as long to arri
 ```
 
 - **One way in.** HTTP, the tests, the stories and `replay`, which plays recorded requests again, all go through `start` in [turn.odin](runik/turn.odin). Whoever brings a turn gives it an operation, an input, a time and memory, and hears how it ended. So what a story shows is what a request does.
+- **A message is the body of a request.** For each WebSocket [messages.odin](runik/messages.odin) keeps what its request said: the path and the query as text, and who sends it. Every message goes through `read_turn` with those, as the body of a request does, so an input is put together in one way and not in two. Before that `still_holds` compares the login with the time and the keys of now, and what the step with `@every` finds takes its place. The turn has an arena of the connection, which is empty between two messages. `Route.messages` is all that says what an operation is: to `match` it is a `GET`, and to `bind` it has a body.
 - **The contract is data.** When an app opens, the generated `contract` tells the core every table, index and operation. The rest is in the types of a handler: its `caps` say what the operation may do, its input what a request has to bring, and its results what it can answer.
 - **A step is an operation without an address.** It is a `Route` like the others, so an adapter gives it rights of its own, and stories find it by its name. `Route.order` says what a turn of an operation runs: the steps before the handler, the handler, the steps after it. `runs_now` is the one that the turn has come to, and only its rights, its SQL and its failures count. What one returns for another stays in the turn (`Turn.given`). A run that starts again gives the same, so the first one is kept.
 - **An old token makes a turn longer, and no operation.** Whether the step with `@every` runs is known before the turn begins, from the time in the token (`open_token`). Then the turn runs `Route.when_old`, which has that step in front, and what it returns is who is calling (`Turn.renewed`). Such a turn needs the database also when its operation does not, and in Postgres a snapshot, which its operation does not get from then on.

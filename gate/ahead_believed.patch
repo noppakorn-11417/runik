@@ -5,12 +5,12 @@ shows: an_old_token_is_looked_up_again()] ahead: 0 times
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -390,7 +390,7 @@
- 	}
- 	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more. With
- 	// @every("0s") none is fresh, whenever it was made.
--	is_old = look_up != nil && (!fits || app.token.every == 0 || now - claims.made > app.token.every || claims.made - now > MINUTE)
-+	is_old = look_up != nil && (!fits || app.token.every == 0 || now - claims.made > app.token.every)
- 	return claims, is_old, .None
+@@ -414,7 +414,7 @@
+ // from a server whose clock is wrong. That may be a minute, and no more. With @every("0s") none is fresh, whenever it was made.
+ @(private = "file")
+ is_stale :: proc(app: ^App, made, now: Time) -> bool {
+-	return app.token.every == 0 || now - made > app.token.every || made - now > MINUTE
++	return app.token.every == 0 || now - made > app.token.every
  }
  
+ // still_holds is for somebody who stays after their token was opened: whether it is good by now, and whether what it says

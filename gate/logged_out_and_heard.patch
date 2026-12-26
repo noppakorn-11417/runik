@@ -1,0 +1,18 @@
+Somebody has logged out, and their WebSocket stays open.
+
+expect: test FAILED
+first: runik
+shows: to be closed 4401, got text {"error":"nobody_left","message":"log in again"}
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -207,8 +207,7 @@
+ 		kind = body_kind(type_info_of(t.route.data))
+ 	}
+ 	switch {
+-	case login_is_over(t):
+-		live.leave(c, LOGIN_IS_OVER)
++
+ 	case kind == .Json || out.status == 204:
+ 		live.send(c, .Text, transmute([]u8)out.response)
+ 	case out.status != 200:

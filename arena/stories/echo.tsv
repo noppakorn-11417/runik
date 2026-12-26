@@ -1,2 +1,4 @@
 # Bytes come back as they are. In a story they are base64: these are three that are no text.
 2026-12-24T09:00:00Z	-	POST /echo	{"data":"AP8Q"}	200	"AP8Q"	-
+# A message over a WebSocket is the same.
+2026-12-24T09:00:01Z	-	WS /ws	{"message":"AP8Q"}	200	"AP8Q"	-

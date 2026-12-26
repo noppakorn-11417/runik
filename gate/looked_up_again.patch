@@ -1,0 +1,17 @@
+A login that is older than @every says is looked up before every message from then on, and not once.
+
+expect: test FAILED
+first: runik
+shows: to be text {"user":2,"name":"looked up 1"}, got text {"user":2,"name":"looked up 2"}
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -188,7 +188,7 @@
+ 		talk := (^Talk)(c.data)
+ 		if t.renewed != nil && !login_is_over(t) {
+ 			keep_login(talk, t.renewed)
+-			talk.who.made, talk.who.is_old = t.now, false
++
+ 		}
+ 		tell(t, c)
+ 	}

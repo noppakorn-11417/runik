@@ -1,0 +1,17 @@
+An address has a GET and a WebSocket, and a request for the one finds the other.
+
+expect: test FAILED
+first: emitter
+shows: a WebSocket begins with a GET, and reads answers that at this address
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -441,7 +441,7 @@
+   const anyNames = (path) => path.replace(/\{[^}]*\}/g, "{}");
+   for (const http of callable.filter(({ operation }) => messages.has(operation))) {
+     const other = callable.find((other) => other !== http && isGet(other) && anyNames(other.path) === anyNames(http.path));
+-    if (other !== undefined) contradict(http.operation, `a WebSocket begins with a GET, and ${other.operation.name} answers that at this address`);
++
+   }
+   return contract;
+ 

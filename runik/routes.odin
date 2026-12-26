@@ -125,6 +125,9 @@ add_route :: proc(app: ^App, route: Route) {
 		}
 		r.method = r.pattern[:space]
 		r.path = r.pattern[space + 1:]
+		if r.method == "WS" {
+			r.method, r.messages = "GET", true
+		}
 	}
 	if lost := find_gifts(&r, app.routes[:]); lost != "" {
 		complain(app, r.loc, "%s: the contract has no step %s above it, or its caps have no field for what that step returns", r.pattern, lost)
@@ -163,6 +166,10 @@ add_route :: proc(app: ^App, route: Route) {
 		complain(app, r.loc, "%s: who has no login is sent to %s, and only an operation that takes a cookie does that", r.pattern, r.login)
 	case gives_token(&r) && (r.data == nil || r.data != app.token.type):
 		complain(app, r.loc, "%s: it gives out a token, so it has to return what one holds", r.pattern)
+	case r.messages && (r.file != "" || r.gives != .None):
+		complain(app, r.loc, "%s: the answer to a message is no page and no token", r.pattern)
+	case r.messages && r.data != nil && has_error(r.data):
+		complain(app, r.loc, "%s: a client knows by the field `error` that a message has failed, and here the answer has one too", r.pattern)
 	case r.gives == .No_Cookie && (r.data != nil || app.token.type == nil):
 		complain(app, r.loc, "%s: it takes the cookie of the caller away, so it returns nothing, and the app has tokens", r.pattern)
 	}
@@ -248,6 +255,9 @@ add_route :: proc(app: ^App, route: Route) {
 			complain(app, r.loc, "%s: %v: %s", r.pattern, type, problem)
 		}
 	}
+	if r.messages && r.waits {
+		complain(app, r.loc, "%s: an operation with messages cannot wait", r.pattern)
+	}
 	if app.problem == "" {
 		if problem := bad_input(&r); problem != "" {
 			complain(app, r.loc, "%s: %s", r.pattern, problem)
@@ -272,6 +282,13 @@ add_route :: proc(app: ^App, route: Route) {
 			complain(app, r.loc, "%s matches the same requests as %s", r.pattern, earlier.pattern)
 		}
 	}
+}
+
+// has_error tells whether an answer has a field that is called `error`, as a failure has.
+@(private = "file")
+has_error :: proc(data: typeid) -> bool {
+	fields, is_struct := runtime.type_info_base(type_info_of(data)).variant.(^runtime.Type_Info_Struct)
+	return is_struct && field_named(fields, "error") >= 0
 }
 
 // order_parts writes down what a turn of every operation runs, and where each step gets its input from. It points at
@@ -395,7 +412,7 @@ bad_input :: proc(r: ^Route) -> (problem: string) {
 
 @(private)
 has_body :: proc(r: ^Route) -> bool {
-	return r.method != "GET" && r.method != "DELETE" && r.method != "HEAD"
+	return r.messages || r.method != "GET" && r.method != "DELETE" && r.method != "HEAD"
 }
 
 @(private)

@@ -5,14 +5,13 @@ shows: an_old_cookie_is_made_new()]
 
 --- a/runik/cookie.odin
 +++ b/runik/cookie.odin
-@@ -42,9 +42,7 @@
+@@ -42,9 +42,6 @@
  	context.allocator = context.temp_allocator
  	app := t.app
- 	if t.failure != nil && t.order[t.place].keeps == AS_CALLER {
+ 	if login_is_over(t) {
 -		if t.by == .Cookie {
 -			set_cookie(app, ctx, "", 0)
 -		}
-+
  		if is_sent_to_login(ctx, t.route, t.by) {
  			t.out = {status = 303}
  		}

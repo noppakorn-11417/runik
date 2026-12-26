@@ -42,6 +42,7 @@ Claims :: struct {
 	caller: rawptr,
 	made:   Time, // "iat"
 	ends:   Time, // "exp"
+	footer: string, // of its token, which names the key. It lasts as long as the app is open
 }
 
 // PASETO gives these names a meaning of its own.
@@ -404,10 +405,31 @@ open_token :: proc(app: ^App, token: string, now: Time) -> (claims: Claims, is_o
 			}
 		}
 	}
-	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more. With
-	// @every("0s") none is fresh, whenever it was made.
-	is_old = look_up != nil && (!fits || app.token.every == 0 || now - claims.made > app.token.every || claims.made - now > MINUTE)
+	is_old = look_up != nil && (!fits || is_stale(app, claims.made, now))
+	claims.footer = key.footer
 	return claims, is_old, .None
+}
+
+// is_stale says whether it is time to look up again what a token says that was made then. One that was made ahead of now comes
+// from a server whose clock is wrong. That may be a minute, and no more. With @every("0s") none is fresh, whenever it was made.
+@(private = "file")
+is_stale :: proc(app: ^App, made, now: Time) -> bool {
+	return app.token.every == 0 || now - made > app.token.every || made - now > MINUTE
+}
+
+// still_holds is for somebody who stays after their token was opened: whether it is good by now, and whether what it says
+// has to be looked up again. The key can be gone from the file meanwhile.
+@(private)
+still_holds :: proc(app: ^App, who: ^Admitted, now: Time) -> (is_old, holds: bool) {
+	if who.ends <= now {
+		return
+	}
+	for &k in sync.atomic_load_explicit(&app.keys, .Acquire).list {
+		if k.footer == who.footer {
+			return who.is_old || app.token.look_up != nil && is_stale(app, who.made, now), true
+		}
+	}
+	return
 }
 
 // token_in finds the token of a request, where the contract says that it comes.
@@ -434,11 +456,14 @@ Admitted :: struct {
 	caller: rawptr, // nil when everybody may call
 	is_old: bool, // what the token says of them has to be looked up again
 	by:     Carrier,
+	made:   Time,
 	ends:   Time,
+	footer: string, // see Claims
 }
 
 // admit looks at a request before its body is read, so that nobody can make the app take one without a login. Only an
-// app that has tokens, or that pages of other sites may call, puts it in front.
+// app that has tokens, or that pages of other sites may call, puts it in front. In any other, `answer` sends those here
+// who ask for a WebSocket.
 @(private)
 admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	context.allocator = context.temp_allocator
@@ -458,14 +483,16 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 		route = route,
 	}
 	stranger: Stranger
-	if app.has_cookies && method != "GET" && !is_friend && is_from_elsewhere(ctx) {
+	// A page can read what comes from a WebSocket at another site, which it cannot with a request. So there it counts for
+	// a GET too, and in every app.
+	if (app.has_cookies && method != "GET" || route.messages) && !is_friend && is_from_elsewhere(ctx) {
 		stranger = .Elsewhere
 	} else if route.caller != nil {
 		token: string
 		claims: Claims
 		token, admitted.by = token_in(app, route, ctx)
 		claims, admitted.is_old, stranger = open_token(app, token, now)
-		admitted.caller, admitted.ends = claims.caller, claims.ends
+		admitted.caller, admitted.made, admitted.ends, admitted.footer = claims.caller, claims.made, claims.ends, claims.footer
 	}
 	if stranger != .None {
 		out: Outcome
@@ -478,7 +505,11 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 		}
 		id := next_request()
 		@(static) said: [Stranger]Last_Said
-		say_once(&said[stranger], now, id, route, out.status, WHY[stranger])
+		why := WHY[stranger]
+		if stranger == .Elsewhere && route.messages {
+			why = fmt.tprintf("%s. Its Origin is %q, and the Host %q: a proxy in front has to pass on the Host", why, http.headers_get(ctx.req.headers, .Origin), http.headers_get(ctx.req.headers, .Host))
+		}
+		say_once(&said[stranger], now, id, route, out.status, why)
 		if !app.quiet {
 			request_line(now, id, method, route, out.status, since, 0)
 		}
@@ -508,7 +539,7 @@ gives_token :: proc(r: ^Route) -> bool {
 claims_of :: proc(t: ^Turn, caller: rawptr) -> (claims: string, fits: bool) {
 	token := &t.app.token
 	written: bool
-	if claims, written = write_claims(token, {caller, t.now, t.now + token.life}); !written {
+	if claims, written = write_claims(token, {caller = caller, made = t.now, ends = t.now + token.life}); !written {
 		fail(t, "the response holds " + UNWRITABLE)
 		return
 	}

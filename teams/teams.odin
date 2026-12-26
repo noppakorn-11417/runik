@@ -42,3 +42,7 @@ team_notes_list :: proc(caps: ^Team_Notes_List_Caps, input: Team_Notes_List_Requ
 team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Create_Request) -> Note {
 	return runik.create(&caps.notes, Note{team = input.team, title = input.title})
 }
+
+team_notes_search :: proc(caps: ^Team_Notes_Search_Caps, input: Team_Notes_Search_Request) -> []Note {
+	return runik.query(&caps.sql, #load("queries/search.sql", string), Note, input.team, input.title)
+}
