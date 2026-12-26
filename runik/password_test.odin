@@ -3,6 +3,7 @@ package runik
 
 import "core:fmt"
 import http "http"
+import "core:log"
 import "core:nbio"
 import "core:slice"
 import "core:strings"
@@ -173,6 +174,34 @@ only_a_story_has_plain_hashes :: proc(t: ^testing.T) {
 	testing.expect_value(t, asks_about(&story, "plain:eggs", "eggs").status, 204)
 	made, _ := call(&story, "POST", "/make", `{"hash":"","text":"eggs"}`)
 	testing.expect_value(t, made.page, "plain:eggs")
+}
+
+// A handler that writes a row to the log with %v writes the hash that is in it too.
+@(test)
+a_hash_stays_out_of_the_log :: proc(t: ^testing.T) {
+	// Not the memory of context.temp_allocator, because core:log gives back what it takes there.
+	memory: Memory
+	defer free_memory(&memory)
+	context.allocator = allocator_of(&memory)
+	app: App
+	testing.expect_value(t, open(&app, proc(app: ^App) {
+		tell :: proc(caps: ^Look_Caps, input: Pair) {
+			log.infof("%v, %s\nand %s of %s", input, Password(input.hash), input.hash, input.text)
+		}
+		route(app, "POST /tell", type_of(tell), tell)
+	}), "")
+	defer close(&app)
+	HASH :: "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc"
+	for c in ([][2]string {
+		{HASH, `Pair{hash = "$argon2id$...", text = "eggs"}, $argon2id$...\nand $argon2id$... of eggs`},
+		{HASH[:30], `Pair{hash = "$argon2id$...", text = "eggs"}, $argon2id$...\nand $argon2id$... of eggs`},
+		{"$argon2id", `Pair{hash = "$argon2id", text = "eggs"}, $argon2id\nand $argon2id of eggs`},
+		{"", `Pair{hash = "", text = "eggs"}, \nand  of eggs`},
+	}) {
+		out, _ := call(&app, "POST", "/tell", fmt.aprintf(`{{"hash":%q,"text":"eggs"}}`, c[0]))
+		_, _, said := strings.partition(out.log, ": ")
+		testing.expect_value(t, said, strings.concatenate({c[1], "\n"}))
+	}
 }
 
 // A turn that starts from nothing has let its time pass already, and does not wait for it again.

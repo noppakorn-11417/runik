@@ -1,0 +1,17 @@
+A handler writes a row to the log with %v, and the hash of a password that is in it stands there for everybody who reads
+the log.
+
+expect: test FAILED
+shows: a_hash_stays_out_of_the_log()
+
+--- a/runik/log.odin
++++ b/runik/log.odin
+@@ -88,7 +88,7 @@
+ 		strings.write_string(b, `\n` if rest[at] == '\n' else `\r`)
+ 		rest = rest[at + 1:]
+ 	}
+-	write_without_hashes(b, rest)
++	strings.write_string(b, rest)
+ }
+ 
+ // write_without_hashes leaves out what comes behind the beginning of the hash of a password. A handler that writes a row

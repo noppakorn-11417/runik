@@ -49,6 +49,10 @@ MOST_MEMORY :: 256 * 1024 // in KB
 @(private = "file")
 MOST_PASSES :: 32
 
+// Every hash of Argon2id begins with this.
+@(private)
+HASH_BEGINS :: "$argon2id$"
+
 // In a store to try things in a hash is this in front of the password, so whoever writes a story can read it. An app that
 // serves takes no such hash.
 @(private = "file")
@@ -260,7 +264,7 @@ work_out :: proc(one: ^Hashed, memory: runtime.Allocator) {
 		salt_text, tag_text: [64]byte
 		in_salt, _ := base64.encode_into_buf(salt_text[:], salt[:], options = {.No_Padding})
 		in_tag, _ := base64.encode_into_buf(tag_text[:], tag[:], options = {.No_Padding})
-		one.made = fmt.bprintf(one.room[:], "$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", SETTINGS.memory_size, SETTINGS.passes, SETTINGS.parallelism, in_salt, in_tag)
+		one.made = fmt.bprintf(one.room[:], HASH_BEGINS + "v=19$m=%d,t=%d,p=%d$%s$%s", SETTINGS.memory_size, SETTINGS.passes, SETTINGS.parallelism, in_salt, in_tag)
 		return
 	}
 	known: Known
@@ -305,10 +309,10 @@ read_hash :: proc(known: ^Known, text: string) -> bool {
 		whole, _ := strconv.parse_uint(digits, 10)
 		return u32(whole), u32(whole) >= least && u32(whole) <= most
 	}
-	if !strings.has_prefix(rest, "$argon2id$v=19$") {
+	if !strings.has_prefix(rest, HASH_BEGINS + "v=19$") {
 		return false
 	}
-	rest = rest[len("$argon2id$v=19$"):]
+	rest = rest[len(HASH_BEGINS + "v=19$"):]
 	settings := &known.settings
 	settings.memory_size = number(&rest, "m=", ",", 8, MOST_MEMORY) or_return
 	settings.passes = number(&rest, "t=", ",", 1, MOST_PASSES) or_return
