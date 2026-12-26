@@ -1,0 +1,17 @@
+The file of the keys is looked at while it is empty. What is written into it in the same tick of the clock is never seen.
+
+expect: test FAILED
+first: runik
+shows: :keys_that_are_gone_are_missed()]
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -273,7 +273,7 @@
+ @(private = "file")
+ version_of :: proc(path: string) -> Version {
+ 	info, err := os.stat(path, context.temp_allocator)
+-	return {true, info.modification_time, info.size, info.mode} if err == nil else {}
++	return {true, info.modification_time, 0, info.mode} if err == nil else {}
+ }
+ 
+ // watch_keys looks at the file once a second, on the event loop of this thread, and takes over new keys without a

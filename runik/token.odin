@@ -258,6 +258,7 @@ Key_File :: struct {
 Version :: struct {
 	is_there: bool,
 	written:  time.Time,
+	size:     i64, // a file is empty before it is written, maybe in the same tick of the clock
 	mode:     os.Permissions,
 }
 
@@ -272,7 +273,7 @@ open_keys :: proc(f: ^Key_File) -> (problem: string) {
 @(private = "file")
 version_of :: proc(path: string) -> Version {
 	info, err := os.stat(path, context.temp_allocator)
-	return {true, info.modification_time, info.mode} if err == nil else {}
+	return {true, info.modification_time, info.size, info.mode} if err == nil else {}
 }
 
 // watch_keys looks at the file once a second, on the event loop of this thread, and takes over new keys without a
