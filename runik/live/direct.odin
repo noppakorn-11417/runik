@@ -362,18 +362,20 @@ give_back :: proc(c: ^Connection) {
 
 LARGE :: #config(LIVE_LARGE, 4 * mem.Kilobyte) // from here on a message is not copied before it is sent
 
-// send_large sends a message from where it is, when nothing waits in front of it. What the client does not take now waits as
-// anything else.
+// send_now sends pieces from where they lie, when nothing waits in front of them and there is no TLS. What the client does
+// not take now is copied, and waits as anything else.
 @(private)
-send_large :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
-	header: [ws.MAX_HEADER]u8 = ---
-	size := ws.put_header(raw_data(header[:]), opcode, len(payload))
-	parts := [2]posix.iovec{{raw_data(header[:]), uint(size)}, {raw_data(payload), len(payload)}}
-	message := posix.msghdr {
-		msg_iov    = raw_data(parts[:]),
-		msg_iovlen = len(parts),
+send_now :: proc(c: ^Connection, pieces: []posix.iovec) {
+	went: int
+	if len(pieces) == 1 {
+		went = posix.send(posix.FD(c.socket), pieces[0].iov_base, pieces[0].iov_len, {.NOSIGNAL})
+	} else {
+		message := posix.msghdr {
+			msg_iov    = raw_data(pieces),
+			msg_iovlen = type_of(posix.msghdr{}.msg_iovlen)(len(pieces)),
+		}
+		went = posix.sendmsg(posix.FD(c.socket), &message, {.NOSIGNAL})
 	}
-	went := int(posix.sendmsg(posix.FD(c.socket), &message, {.NOSIGNAL}))
 	if went < 0 {
 		if e := posix.errno(); e != .EAGAIN && e != .EWOULDBLOCK && e != .EINTR {
 			close(c)
@@ -382,7 +384,10 @@ send_large :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 		went = 0
 	}
 	has_taken(c, went)
-	left := size + len(payload) - went
+	left := -went
+	for piece in pieces {
+		left += int(piece.iov_len)
+	}
 	if left == 0 {
 		return
 	}
@@ -391,11 +396,14 @@ send_large :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 		close(c) // half of a frame may have gone, so no other can come behind it
 		return
 	}
-	if went < size {
-		copy(space[:size - went], header[went:size])
-		space, went = space[size - went:], size
+	at := 0
+	for piece in pieces {
+		has_gone := min(went, int(piece.iov_len))
+		went -= has_gone
+		rest := int(piece.iov_len) - has_gone
+		intrinsics.mem_copy_non_overlapping(space[at:], ([^]u8)(piece.iov_base)[has_gone:], rest)
+		at += rest
 	}
-	intrinsics.mem_copy_non_overlapping(space, raw_data(payload[went - size:]), len(payload) - (went - size))
 	c.out.end += u32(left)
 }
 

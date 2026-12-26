@@ -279,8 +279,10 @@ send :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	if c.flags & {.Leaving, .Over} != {} {
 		return
 	}
-	if len(payload) >= LARGE && c.tls == nil && c.writing == nil && waiting(c) == 0 {
-		send_large(c, opcode, payload)
+	if len(payload) >= LARGE && can_send_now(c) {
+		header: [ws.MAX_HEADER]u8 = ---
+		size := ws.put_header(raw_data(header[:]), opcode, len(payload))
+		send_now(c, {{raw_data(header[:]), uint(size)}, {raw_data(payload), len(payload)}})
 	} else {
 		put(c, opcode, payload)
 	}
@@ -288,6 +290,11 @@ send :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	if worker.current != c {
 		flush(c)
 	}
+}
+
+@(private)
+can_send_now :: proc(c: ^Connection) -> bool {
+	return c.tls == nil && c.writing == nil && waiting(c) == 0 && c.flags & {.Must_Leave, .Leaving, .Over} == {}
 }
 
 // waiting is what the client has not taken yet, in bytes.
