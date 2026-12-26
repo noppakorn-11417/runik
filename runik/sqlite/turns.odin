@@ -830,6 +830,9 @@ ask_conn :: proc(conn: ^Conn, route: ^runik.Route, q: ^runik.Ask) -> runik.Step 
 		statement, values, query = {q.query.key, q.query.text}, q.values, q.query
 		// Nothing goes into the file that could not be read back, as for a row that a word writes.
 		for value, i in values {
+			if runik.plain_type(type_info_of(value.id)).id == runik.Bytes {
+				continue // any bytes can be read back
+			}
 			if _, ok := runik.to_json(value); !ok {
 				q.problem = fmt.aprintf("$%d holds %s", i + 1, UNWRITABLE)
 				return .Refused

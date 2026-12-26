@@ -454,7 +454,7 @@ export function readContract(program, lib) {
     }
     for (const property of type.properties.values()) {
       if (holds(property.type, isUnknown)) refuse(property, "a table cannot hold unknown yet: give the field a type");
-      if (holds(property.type, isBytes)) refuse(property, "a table cannot keep bytes yet");
+      if (!isBytes(property.type) && holds(property.type, isBytes)) refuse(property, "a table keeps bytes in a field of their own: a list or a model inside of it is JSON");
     }
     tables.set(type, table);
   }
@@ -710,12 +710,13 @@ export function readContract(program, lib) {
     const fields = contract.models.find((model) => model.name === models.get(type)).fields;
     const odinName = (property) => fields[[...type.properties.values()].indexOf(property)].name;
     const found = { indexes: [], uniques: [] };
-    const isOneValue = (property) => ["Scalar", "Enum", "ModelProperty"].includes(property.type.kind);
+    const isOneValue = (property) => ["Scalar", "Enum", "ModelProperty"].includes(property.type.kind) && !isBytes(property.type);
     for (const names of indexes.get(type) ?? []) {
       const properties = names.map((name) => type.properties.get(name));
       if (names.length === 0) contradict(type, "@index on a model names the fields that rows are looked for by");
       for (const [i, property] of properties.entries()) {
         if (!property) contradict(type, `@index: ${models.get(type)} has no field ${names[i]}`);
+        else if (isBytes(property.type)) contradict(type, `@index: nobody looks for a row by bytes, and ${names[i]} holds some`);
         else if (!isOneValue(property)) contradict(type, `@index: ${names[i]} holds more than one value`);
       }
       if (properties.every((property) => property)) found.indexes.push(properties.map(odinName));

@@ -10,6 +10,7 @@ import "core:reflect"
 import "core:strings"
 
 BOOL :: 16
+BYTEA :: 17
 NAME :: 19
 INT8 :: 20
 INT2 :: 21
@@ -32,6 +33,8 @@ type_name_of :: proc(oid: u32) -> string {
 	switch oid {
 	case BOOL:
 		return "boolean"
+	case BYTEA:
+		return "bytea"
 	case INT8:
 		return "bigint"
 	case INT2:
@@ -68,8 +71,11 @@ type_name_of :: proc(oid: u32) -> string {
 
 // column_type is what a field of a row is stored as.
 column_type :: proc(type: ^runtime.Type_Info) -> string {
-	if runik.plain_type(type).id == runik.Time {
+	switch runik.plain_type(type).id {
+	case runik.Time:
 		return "timestamp with time zone"
+	case runik.Bytes:
+		return "bytea"
 	}
 	#partial switch _ in runtime.type_info_base(runik.plain_type(type)).variant {
 	case ^runtime.Type_Info_Integer:
@@ -98,6 +104,9 @@ encode :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (bytes: []b
 			return nil, true, ""
 		}
 		return encode(value, runik.plain_type(type), oid)
+	}
+	if type.id == runik.Bytes {
+		return ([]byte)((^runik.Bytes)(value)^), false, "" if oid == BYTEA else no_place(oid, type)
 	}
 	if oid == JSONB || oid == JSON {
 		text, ok := runik.to_json({value, type.id})
@@ -177,7 +186,12 @@ encode :: proc(value: rawptr, type: ^runtime.Type_Info, oid: u32) -> (bytes: []b
 			return b.buf[:], false, ""
 		}
 	}
-	return nil, false, fmt.aprintf("the SQL wants a %s there, and the handler gives a %s", type_name_of(oid), runik.type_text(type))
+	return nil, false, no_place(oid, type)
+}
+
+@(private = "file")
+no_place :: proc(oid: u32, type: ^runtime.Type_Info) -> string {
+	return fmt.aprintf("the SQL wants a %s there, and the handler gives a %s", type_name_of(oid), runik.type_text(type))
 }
 
 // element_of is the type of the elements of a list of Postgres, or 0 for another type.
@@ -217,6 +231,13 @@ decode :: proc(data: []byte, oid: u32, type: ^runtime.Type_Info, at: rawptr) -> 
 		if problem = decode(data, oid, runik.plain_type(type), at); problem == "" {
 			reflect.set_union_variant_raw_tag({at, type.id}, 1)
 		}
+		return
+	}
+	if type.id == runik.Bytes {
+		if oid != BYTEA {
+			return no_fit(oid, type)
+		}
+		(^runik.Bytes)(at)^ = runik.Bytes(data) // the result lives as long as the turn
 		return
 	}
 	if oid == JSONB || oid == JSON {

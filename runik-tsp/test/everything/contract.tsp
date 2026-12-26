@@ -57,6 +57,7 @@ model Customer {
   @unique(NameTaken) name: string;
   @unique code?: string;
   password?: Password;
+  photo?: bytes;
 }
 
 /** Who has looked at which order. */
@@ -65,6 +66,9 @@ model Look {
   id: Id;
   order: Order.id;
   @unique(SeenAlready) line: string;
+
+  /** What it looked like. */
+  picture: bytes;
 }
 
 /** What the shop knows of whoever asks. */

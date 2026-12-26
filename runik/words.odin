@@ -37,7 +37,7 @@ Json_Member :: struct {
 #assert(size_of(Json) == 24 && align_of(Json) == 8 && size_of(Json_Member) == 40 && offset_of(Json_Member, value) == 16)
 
 // Bytes are bytes that mean nothing to the framework, such as a file. In JSON they are base64. A list of small
-// numbers is []u8, and this is not one.
+// numbers is []u8, and this is not one. A table can keep them in a field, and nobody finds a row by them.
 Bytes :: distinct []byte
 
 // File is what somebody has picked in a form, or sends as it is. Its name and its type are what the client says: the name

@@ -4,7 +4,7 @@
 //
 //	the tables of the contract   strict tables. An id is `integer primary key autoincrement`, so the id of a
 //	                             row that is gone is not given again. A time is an integer of microseconds
-//	                             since 1970, a list or a model is JSON in text
+//	                             since 1970, a list or a model is JSON in text, bytes are a blob
 //	rights                       rights.odin: SQLite asks about everything that a statement touches while
 //	                             it reads it, and the program that it makes of a query is looked at
 //	turns                        turns.odin: one thread writes, every thread reads on its own connections
@@ -344,6 +344,9 @@ close :: proc(app: ^runik.App) {
 
 // column_type is what a field of a row is stored as.
 column_type :: proc(type: ^runtime.Type_Info) -> string {
+	if runik.plain_type(type).id == runik.Bytes {
+		return "BLOB"
+	}
 	#partial switch _ in runtime.type_info_base(runik.plain_type(type)).variant {
 	case ^runtime.Type_Info_Integer, ^runtime.Type_Info_Boolean:
 		return "INTEGER"
@@ -377,6 +380,10 @@ affinity_of :: proc(declared: string) -> string {
 fits :: proc(field: ^runtime.Type_Info, declared: string) -> (reads, writes: bool) {
 	type := runik.plain_type(field)
 	affinity := affinity_of(declared)
+	if type.id == runik.Bytes {
+		// A column without a type takes bytes too, and may hold anything else.
+		return strings.contains(strings.to_upper(declared), "BLOB"), affinity == "BLOB"
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
 		ok := affinity == "INTEGER"
@@ -729,6 +736,9 @@ write_words :: proc(store: ^Store) {
 		}
 		w.find = make([]Statement, 3 * (int(fields.field_count) + 1))
 		for field in -1 ..< int(fields.field_count) {
+			if field >= 0 && runik.plain_type(fields.types[field]).id == runik.Bytes {
+				continue // nobody looks for a row by those
+			}
 			for kind in 0 ..< 3 {
 				// `is` finds an empty field as well, where `=` finds nothing.
 				that := fmt.aprintf(` and "%s" is ?3`, runik.json_name(fields, field)) if field >= 0 else ""

@@ -1,0 +1,18 @@
+A field with no bytes in it is written as if it were missing.
+
+expect: test FAILED
+first: runik/sqlite
+shows: NOT NULL constraint failed: photos.data
+
+--- a/runik/sqlite/values.odin
++++ b/runik/sqlite/values.odin
+@@ -179,7 +179,7 @@
+ 			return fmt.aprintf("the SQL compares it with %s, and the handler gives a %s", "text" if want == .Text else "a number", runik.type_text(type))
+ 		}
+ 		bytes := (^runik.Bytes)(value)^
+-		return took(sq.bind_blob(st, at, raw_data(bytes) if len(bytes) > 0 else raw_data(nothing), c.int(len(bytes)), sq.STATIC))
++		return took(sq.bind_blob(st, at, raw_data(bytes), c.int(len(bytes)), sq.STATIC))
+ 	}
+ 	#partial switch t in runtime.type_info_base(type).variant {
+ 	case ^runtime.Type_Info_Integer:
+

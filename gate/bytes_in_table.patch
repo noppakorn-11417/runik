@@ -1,17 +1,16 @@
-A table is to keep bytes, which it cannot do yet.
+A table is to keep a list of bytes, which would be JSON in the database.
 
 expect: contract FAILED, accepted WAITS
-shows: apps/notes/contract.tsp:19: runik-tsp/unsupported: a table cannot keep bytes yet
+shows: apps/notes/contract.tsp:19: runik-tsp/unsupported: a table keeps bytes in a field of their own
 
-diff --git a/notes/contract.tsp b/notes/contract.tsp
-index b9e6e26..35fa05c 100644
 --- a/apps/notes/contract.tsp
 +++ b/apps/notes/contract.tsp
-@@ -16,6 +16,7 @@ model Note {
+@@ -16,6 +16,7 @@
    id: Id;
    @unique(TitleTaken) title: string;
    body: string;
-+  picture: bytes;
++  pictures: bytes[];
  }
  
  @route("/notes")
+

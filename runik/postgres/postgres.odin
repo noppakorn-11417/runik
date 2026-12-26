@@ -1,7 +1,7 @@
 // Postgres as the database of an app. The framework itself knows nothing of what is in here: an app gets
 // it by naming it in its contract, @database("postgres").
 //
-//	the tables of the contract   a column for each field; lists and models are jsonb, a time is timestamptz
+//	the tables of the contract   a column for each field; lists and models are jsonb, a time is timestamptz, bytes are bytea
 //	a role for each set of rights  an operation runs as the role of what its contract lets it do
 //	runik_turns              an empty table that turns lock, so that one which keeps losing gets its way.
 //	                             An app that only reads makes none, and changes no table
@@ -654,17 +654,14 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 				return
 			}
 		}
-		for statement in w.find {
-			if problem = learn(store, statement); problem != "" {
-				return
-			}
-		}
-		for statement in w.find_empty {
-			if statement.text == "" {
-				continue // no field that may be empty
-			}
-			if problem = learn(store, statement); problem != "" {
-				return
+		for list in ([][]Statement{w.find, w.find_empty}) {
+			for statement in list {
+				if statement.text == "" {
+					continue // nobody looks by this field, or it cannot be empty
+				}
+				if problem = learn(store, statement); problem != "" {
+					return
+				}
 			}
 		}
 	}
@@ -696,6 +693,7 @@ shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape:
 	shape^ = {
 		name   = name,
 		text   = statement.text,
+		chunk  = CHUNK,
 		params = make([]u32, pq.nparams(about)),
 		types  = make([]u32, pq.nfields(about)),
 		names  = make([]string, pq.nfields(about)),
@@ -706,6 +704,9 @@ shape_of :: proc(store: ^Store, statement: Statement, follow: ^Shape) -> (shape:
 	for &t, i in shape.types {
 		t = pq.ftype(about, c.int(i))
 		shape.names[i] = strings.clone_from_cstring(pq.fname(about, c.int(i)))
+		if t == BYTEA {
+			shape.chunk = 1 // such a row may have 10 MB, and what a turn may read is counted when a piece is there
+		}
 	}
 	return
 }
@@ -1116,8 +1117,8 @@ count_ids :: proc(store: ^Store, table: ^runik.Table) -> (problem: string) {
 @(private = "file")
 fits :: proc(field: ^runtime.Type_Info, column: string, length: int) -> (reads, writes: bool) {
 	type := runik.plain_type(field)
-	if type.id == runik.Time {
-		ok := column == "timestamp with time zone"
+	if type.id == runik.Time || type.id == runik.Bytes {
+		ok := column == column_type(type)
 		return ok, ok
 	}
 	if column_type(type) == "jsonb" {
@@ -1205,6 +1206,9 @@ write_words :: proc(store: ^Store) {
 				if field < 0 {
 					w.find[at] = page(all, table.name, kind, "")
 					continue
+				}
+				if runik.plain_type(fields.types[field]).id == runik.Bytes {
+					continue // nobody looks for a row by those
 				}
 				name := runik.json_name(fields, field)
 				w.find[at] = page(all, table.name, kind, fmt.aprintf(` and "%s" = $3`, name))
@@ -1480,7 +1484,8 @@ cut_off :: proc(app: ^runik.App) -> (problem: string) {
 
 // ---- a store to try things in
 
-// What a turn changed is noted by triggers, which only a store to try things in has.
+// What a turn changed is noted by triggers, which only a store to try things in has. They write a row as JSON, where bytes are
+// base64.
 GONE :: "with gone as (delete from runik_written returning n, what) select what from gone order by n"
 
 @(private = "file")
@@ -1488,16 +1493,28 @@ watch_writes :: proc(store: ^Store) -> (problem: string) {
 	b := strings.builder_make()
 	strings.write_string(&b, `
 		create table runik_written (n bigint generated always as identity, what text not null);
-		create function runik_note() returns trigger language plpgsql security definer as $$
+`)
+	for table, n in store.app.tables {
+		row := strings.builder_make()
+		fields := runik.fields_of(table)
+		for i in 0 ..< fields.field_count {
+			name := runik.json_name(fields, i)
+			if runik.plain_type(fields.types[i]).id == runik.Bytes {
+				// Postgres breaks base64 into lines.
+				fmt.sbprintf(&row, `%stranslate(encode("%s", 'base64'), chr(10), '') as "%s"`, ", " if i > 0 else "", name, name)
+			} else {
+				fmt.sbprintf(&row, `%s"%s"`, ", " if i > 0 else "", name)
+			}
+		}
+		fmt.sbprintf(&b, `
+		create function runik_note_%d() returns trigger language plpgsql security definer set search_path = "%s" as $$
 		begin
 			if tg_op = 'DELETE' then insert into runik_written (what) select json_build_array('drop', tg_table_name, id) from old_rows order by id;
-			else insert into runik_written (what) select json_build_array('put', tg_table_name, json_strip_nulls(to_json(n))) from new_rows n order by id; end if;
+			else insert into runik_written (what) select json_build_array('put', tg_table_name, json_strip_nulls(to_json(n))) from (select %s from new_rows) n order by id; end if;
 			return null;
-		end $$;`)
-	fmt.sbprintf(&b, `alter function runik_note() set search_path = "%s";`, store.schema)
-	for table in store.app.tables {
+		end $$;`, n, store.schema, strings.to_string(row))
 		for event in ([][2]string{{"insert", "new"}, {"update", "new"}, {"delete", "old"}}) {
-			fmt.sbprintf(&b, `create trigger runik_%s after %s on "%s" referencing %s table as %s_rows for each statement execute function runik_note();`, event[0], event[0], table.name, event[1], event[1])
+			fmt.sbprintf(&b, `create trigger runik_%s after %s on "%s" referencing %s table as %s_rows for each statement execute function runik_note_%d();`, event[0], event[0], table.name, event[1], event[1], n)
 		}
 	}
 	_, err := sql(&store.owner, strings.to_string(b))
@@ -1651,12 +1668,22 @@ apply :: proc(app: ^runik.App, writes: []runik.Write) -> (problem: string) {
 			fmt.sbprintf(&b, `delete from "%s" where "id" = %d;`, name, i64(write.id))
 		} else {
 			json, _ := runik.to_json({write.row, write.table.type})
-			fmt.sbprintf(&b, `insert into "%s" select * from jsonb_populate_record(null::"%s", %s) on conflict ("id") do update set `, name, name, literal(db, json))
 			fields := runik.fields_of(write.table)
+			columns, values, without, sets := strings.builder_make(), strings.builder_make(), strings.builder_make(), strings.builder_make()
 			for i in 0 ..< fields.field_count {
-				column := runik.json_name(fields, i)
-				fmt.sbprintf(&b, `%s"%s" = excluded."%s"`, ", " if i > 0 else "", column, column)
+				column, comma := runik.json_name(fields, i), ", " if i > 0 else ""
+				fmt.sbprintf(&columns, `%s"%s"`, comma, column)
+				fmt.sbprintf(&sets, `%s"%s" = excluded."%s"`, comma, column, column)
+				if runik.plain_type(fields.types[i]).id == runik.Bytes {
+					// Postgres itself would take the base64 for the bytes.
+					fmt.sbprintf(&values, `%sdecode(j ->> '%s', 'base64')`, comma, column)
+					fmt.sbprintf(&without, ` - '%s'`, column)
+				} else {
+					fmt.sbprintf(&values, `%sr."%s"`, comma, column)
+				}
 			}
+			fmt.sbprintf(&b, `insert into "%s" (%s) select %s from (select %s::jsonb) w(j), jsonb_populate_record(null::"%s", j%s) r on conflict ("id") do update set %s`,
+				name, strings.to_string(columns), strings.to_string(values), literal(db, json), name, strings.to_string(without), strings.to_string(sets))
 			strings.write_byte(&b, ';')
 		}
 		// The next id is past every id that was ever written.

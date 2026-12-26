@@ -380,6 +380,46 @@ single_bytes_cross :: proc(t: ^testing.T) {
 	testing.expectf(t, lost.status == 500 && strings.contains(lost.fault, "a slice of the handler's own stack"), "%d %s %s", lost.status, lost.fault, lost.response)
 }
 
+// Bytes in a row are the same in the sandbox, also when a row fills most of what a turn has. What is too much is the usual
+// failure, and the next one is fine.
+@(test)
+bytes_in_a_row_cross :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	data := make([]byte, 17 * 1024 * 1024)
+	for &b, i in data {
+		b = byte(i ~ i >> 8)
+	}
+	for module in ([][]byte{nil, HANDLERS}) {
+		app: runik.App
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		defer runik.close(&app)
+		for size, i in ([]int{0, 1, 256, 10 * 1024 * 1024}) {
+			kept, _ := runik.call(&app, "POST", "/photos?name=a", string(data[:size]))
+			testing.expectf(t, kept.response == fmt.tprintf(`{{"id":%d,"size":%d}}`, i + 1, size), "%d %s %s", kept.status, kept.response, kept.fault)
+			shown, _ := runik.call(&app, "GET", fmt.tprintf("/photos/%d", i + 1), "")
+			testing.expectf(t, shown.status == 200 && shown.page == string(data[:size]), "%d bytes came back as %d: %d %s", size, len(shown.page), shown.status, shown.fault)
+		}
+		runik.call(&app, "POST", "/photos?name=b", string(data[:3]))
+		runik.call(&app, "POST", "/photos?name=b", "")
+		found, _ := runik.call(&app, "GET", "/photos?name=b", "")
+		testing.expect_value(t, found.response, `[{"id":5,"name":"b","data":"AAEC","small":"AA=="},{"id":6,"name":"b","data":""}]`)
+		if module == nil {
+			continue
+		}
+		runik.call(&app, "POST", "/photos?name=a", string(data[:10 * 1024 * 1024]))
+		for more in ([]runik.Outcome{first_of(runik.call(&app, "GET", "/photos?name=a", "")), first_of(runik.call(&app, "POST", "/photos?name=c", string(data)))}) {
+			testing.expectf(t, more.status == 500 && strings.contains(more.fault, ": it reads more than 16 MB"), "%d %s", more.status, more.fault)
+		}
+		shown, _ := runik.call(&app, "GET", "/photos/3", "")
+		testing.expect_value(t, len(shown.page), 256)
+	}
+}
+
+@(private = "file")
+first_of :: proc(out: runik.Outcome, _: ^runik.Route) -> runik.Outcome {
+	return out
+}
+
 // A turn runs in the memory of the one before. It cannot tell.
 @(test)
 memory_is_new_for_every_turn :: proc(t: ^testing.T) {
@@ -757,6 +797,16 @@ a_module_is_not_trusted :: proc(t: ^testing.T) {
 		testing.expect_value(t, runik.open(&app, contract, module = module), "")
 		out, _ := runik.call(&app, "GET", "/things", "")
 		testing.expect_value(t, out.response, "[]")
+		runik.close(&app)
+	}
+
+	// What GET /photos may ask of photos, which is table 1. A Photo has its data in the field 2.
+	{
+		app: runik.App
+		module := assemble(t, fmt.aprintf(MODULE, IMPORTS, i64(print), `(call $put (i32.const 24) (i64.const 2)) (call $ask_for (i64.const 1) (i64.const 1) (i64.const 512))`))
+		testing.expect_value(t, runik.open(&app, contract, module = module), "")
+		out, _ := runik.call(&app, "GET", "/photos?name=a", "")
+		testing.expect_value(t, out.fault, "photos_named: it looks for rows of photos by bytes")
 		runik.close(&app)
 	}
 

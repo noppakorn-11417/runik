@@ -1,0 +1,17 @@
+A row that was made comes back into the sandbox whole, so one of 10 MB does not fit.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: {"error":"fault","message":"the handler failed"} keep_photo: it reads more than 16 MB
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -1160,6 +1160,7 @@
+ 	case !goes_on:
+ 		return stop(v, STOPPED)
+ 	case q.verb == .Create:
++		prepare(v, {type = type, values = one_value(v, answer.value)}) or_return
+ 		return prepare(v, {type = type_info_of(Id), values = one_value(v, rawptr(uintptr(answer.value) + table.id_at))})
+ 	case len(answer.rows) == 0:
+ 		return true
+

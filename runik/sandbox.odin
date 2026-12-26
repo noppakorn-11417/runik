@@ -1180,13 +1180,13 @@ answer_sql :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 	if about.wants > max(Wants) {
 		return stop(v, "it wants something of SQL that does not exist")
 	}
-	row := crossing_type(about.row)
+	row := crossing_type(about.row, .Row)
 	if row == nil || (about.wants == .Count) != (row.id == Changed) {
 		return stop(v, "it wants the rows of SQL in a type that cannot cross")
 	}
 	values := make([]any, len(about.values))
 	for value, i in about.values {
-		type := crossing_type(value.type)
+		type := crossing_type(value.type, .Column)
 		if type == nil {
 			return stop(v, fmt.aprintf("it gives SQL a value $%d of a type that cannot cross", i + 1))
 		}
@@ -1207,9 +1207,9 @@ answer_sql :: proc(v: ^Visit, memory: []byte, q: ^Question) -> bool {
 // crossing_type is the type that a typeid of the module names, when this program has it and its values can
 // be copied in and out as they are.
 @(private = "file")
-crossing_type :: proc(id: u64) -> ^runtime.Type_Info {
+crossing_type :: proc(id: u64, kept: Kept) -> ^runtime.Type_Info {
 	type := type_info_of(transmute(typeid)id)
-	if type == nil || transmute(u64)type.id != id || not_plain_alone(type) != "" {
+	if type == nil || transmute(u64)type.id != id || not_plain_alone(type, kept) != "" {
 		return nil
 	}
 	return type

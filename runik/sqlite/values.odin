@@ -1,13 +1,14 @@
 package sqlite
 
 // How values of a handler and values of SQLite become each other. A table of the app is strict, so a column
-// holds its own type only: an integer, a real or text. A time is an integer of microseconds since 1970, a bool
+// holds its own type only: an integer, a real, text or a blob, which is what bytes are. A time is an integer of microseconds since 1970, a bool
 // is 0 or 1, an enum the text of its name, and a list or a struct is JSON in text.
 
 import runik ".."
 import sq "c"
 import "base:runtime"
 import "core:c"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:mem"
 import "core:reflect"
@@ -154,7 +155,7 @@ wants_of :: proc(st: ^sq.Stmt) -> []Want {
 // What a value of a handler may not hold, as the framework says it of a row that a handler writes.
 UNWRITABLE :: "something that could not be read back: a number or a time that JSON does not have, an enum value without a name, or a text that is not UTF-8 or has a zero in it"
 
-// bind gives a statement one value of a handler. Text is not copied, so the value has to live until the
+// bind gives a statement one value of a handler. Text and bytes are not copied, so the value has to live until the
 // statement is reset.
 bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want := Want.Any) -> (problem: string) {
 	type := type
@@ -169,8 +170,17 @@ bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want
 		}
 		type = runik.plain_type(type)
 	}
+	// Without an address SQLite takes a text or bytes for null, and empty ones have none.
+	@(static) nothing := "x"
 	text: string
 	is_number := false
+	if type.id == runik.Bytes {
+		if want != .Any {
+			return fmt.aprintf("the SQL compares it with %s, and the handler gives a %s", "text" if want == .Text else "a number", runik.type_text(type))
+		}
+		bytes := (^runik.Bytes)(value)^
+		return took(sq.bind_blob(st, at, raw_data(bytes) if len(bytes) > 0 else raw_data(nothing), c.int(len(bytes)), sq.STATIC))
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
 		result = sq.bind_int64(st, at, runik.whole(value, type))
@@ -202,12 +212,10 @@ bind :: proc(st: ^sq.Stmt, n: int, value: rawptr, type: ^runtime.Type_Info, want
 	case is_number:
 		return took(result)
 	}
-	// Without an address SQLite takes a text for null, and an empty text has none.
-	@(static) nothing := "x"
 	return took(sq.bind_text(st, at, raw_data(text) if len(text) > 0 else raw_data(nothing), c.int(len(text)), sq.STATIC))
 }
 
-// read_column puts one column of the row that a statement is on into a field. Text is copied to
+// read_column puts one column of the row that a statement is on into a field. Text and bytes are copied to
 // context.allocator. It says how many bytes the value had.
 read_column :: proc(st: ^sq.Stmt, i: int, type: ^runtime.Type_Info, at: rawptr) -> (size: int, problem: string) {
 	type := type
@@ -221,6 +229,13 @@ read_column :: proc(st: ^sq.Stmt, i: int, type: ^runtime.Type_Info, at: rawptr) 
 		type = runik.plain_type(type)
 	} else if kind == .NULL {
 		return 0, fmt.aprintf("is null, and its field is a %s, which cannot be empty", runik.type_text(type))
+	}
+	if type.id == runik.Bytes && kind == .BLOB {
+		size = int(sq.column_bytes(st, n))
+		bytes, _ := mem.alloc_bytes_non_zeroed(size, 1)
+		copy(bytes, ([^]byte)(sq.column_blob(st, n))[:size])
+		(^runik.Bytes)(at)^ = runik.Bytes(bytes)
+		return
 	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
@@ -266,7 +281,7 @@ read_column :: proc(st: ^sq.Stmt, i: int, type: ^runtime.Type_Info, at: rawptr) 
 			return len(text), fmt.aprintf("is %q, which is not one of the values of %s", text, runik.type_text(type))
 		}
 	case:
-		if kind == .TEXT {
+		if kind == .TEXT && type.id != runik.Bytes {
 			text := sq.column_string(st, i)
 			value, wrong := runik.from_json(strings.clone(text), type)
 			if wrong != "" {
@@ -288,6 +303,9 @@ read_column :: proc(st: ^sq.Stmt, i: int, type: ^runtime.Type_Info, at: rawptr) 
 
 // literal writes a value of a field as SQL, for a default.
 literal :: proc(type: ^runtime.Type_Info, value: rawptr) -> string {
+	if type.id == runik.Bytes {
+		return fmt.aprintf("x'%s'", string(hex.encode(([]byte)((^runik.Bytes)(value)^))))
+	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
 		return fmt.aprint(runik.whole(value, type))

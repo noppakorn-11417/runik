@@ -293,7 +293,13 @@ count(@maxLength(2000) text?: string = "", files: File[], isLong?: boolean = fal
 
 An operation that answers with one text, number, bool or time (`sum(...): int64`) answers `text/plain; charset=utf-8`, written as in a URL: `55`, `true`, `2026-12-23T09:00:02.000Z`, a text as it is. One that answers with `bytes` answers `application/octet-stream`, with the bytes as they are. Anything else is JSON. In a story, a record and `replay` the column `response` is JSON in every case: `55`, `"a text"`, and base64 for bytes.
 
-`bytes` is `runik.Bytes` in Odin, because `[]u8` is a list of small numbers. In JSON it is base64, as TypeSpec says. A table cannot keep bytes yet, and they cannot be a part of the URL.
+`bytes` is `runik.Bytes` in Odin, because `[]u8` is a list of small numbers. In JSON it is base64, as TypeSpec says. They cannot be a part of the URL.
+
+**In a table** `bytes` are a field like any other, such as `data: bytes` or `data?: bytes`: a `bytea` in Postgres, and a blob in SQLite. They go to the database and back as they are, also as `$1` of a query and as a column of its rows. A story, a record and a file of `@data` have them in base64.
+
+- They cannot be `@unique` or in an `@index`, and `find` cannot look for them.
+- Only the field itself can be `bytes`. A list or a model inside of a row is JSON, so `./generate` refuses `bytes` in there.
+- A row comes with all of its bytes, and a turn reads 16 MB at most. So large ones belong in a table of their own, and not in the one that is shown as a list. A turn can make a row of 10 MB, or read one and answer with it, and has no room for a second one.
 
 ## HTML pages
 
@@ -437,7 +443,7 @@ PgBouncer works in session mode only. Each connection of the app has statements 
 
 **Tables**
 
-- Each `@table` is one table and each field one column, with the same names as in the JSON. A list or a model inside is `jsonb`, a time is `timestamptz`, and Postgres counts the `id`.
+- Each `@table` is one table and each field one column, with the same names as in the JSON. A list or a model inside is `jsonb`, a time is `timestamptz`, `bytes` are `bytea`, and Postgres counts the `id`.
 - A new field that is optional (`?`) gets its column by itself, when an operation writes that table. For anything that could lose data, such as another type, or a new required field in a table that has rows, the app does not open. It names every column that does not fit, until a human has dealt with it.
 - A table that was there before can be used, when each column fits its field. Columns that the contract does not know are left alone.
 - When `@unique` is added and the table already has a value twice, the app does not open.
@@ -459,7 +465,7 @@ A turn that finds no free connection waits in line, and who comes first is serve
 
 SQLite is inside the program of the app, so there is nothing to install and no server to start. `DATABASE_URL` is the path of the file, such as `data/notes.db`. What is said above about tables, about tables of somebody else and about rights holds here too. This is different:
 
-- **SQL** is that of SQLite. A time is a number of microseconds: `date(placed / 1000000, 'unixepoch', '+7 hours')` is the day in Thailand. A list or a model inside is text, for `json_each`.
+- **SQL** is that of SQLite. A time is a number of microseconds: `date(placed / 1000000, 'unixepoch', '+7 hours')` is the day in Thailand. A list or a model inside is text, for `json_each`, and `bytes` are a blob.
 - **Rights.** SQLite has no roles. While it reads a query, it asks the adapter about every table and column that the query touches, and the adapter answers from the contract. What it does not ask about, such as an id that a query writes by itself, the adapter finds in the program that SQLite makes of the query. That program can look different in another version, so an app uses the one that `./setup` builds.
 - **Writing** is one turn at a time. One thread takes the turns that wait, saves what they wrote with one write to the disk, and then all of them get their answers. So no turn is in the way of another, but a slow one makes the others wait. That is why a turn has the writer for 1 second, from when it gets it until its handler is done. In a story and with `--record`, where nobody else waits, it is as long as the app waits for the database. A statement that is still running then is stopped, and the answer is 500. When the handler itself took that long, what it wrote is not saved, and the answer is 503. No more than 4,096 turns wait, and none longer than the app waits for the database (5 seconds). Beyond that the answer is 503.
 - **Reading** goes on in every thread at once, and does not wait for writing. A query that reads for long moves to one of two threads for slow work, and is stopped after 5 seconds.

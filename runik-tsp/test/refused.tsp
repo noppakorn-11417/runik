@@ -132,10 +132,16 @@ model MaybeId {
   id?: Id; //! the rows of maybe_ids need a field `id: Id`
 }
 @table("files")
-model StoredFile {
+@index("name", "data")
+model StoredFile { //! @index: nobody looks for a row by bytes, and data holds some
   id: Id;
-  data: bytes; //! a table cannot keep bytes yet
-  parts: Attachment[]; //! a table cannot keep bytes yet
+  name: string;
+  data: bytes;
+  pieces: bytes[]; //! a table keeps bytes in a field of their own: a list or a model inside of it is JSON
+  part: Attachment; //! a table keeps bytes in a field of their own: a list or a model inside of it is JSON
+  parts?: Attachment[]; //! a table keeps bytes in a field of their own: a list or a model inside of it is JSON
+  @index head: bytes; //! only one number, text, bool, enum or time can be in an index
+  @unique sum?: bytes; //! only one number, text, bool, enum or time can be unique
 }
 model Attachment {
   data: bytes;

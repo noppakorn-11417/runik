@@ -36,6 +36,7 @@ Shape :: struct {
 	params: []u32,
 	names:  []string,
 	types:  []u32,
+	chunk:  int, // so many of its rows come in one piece at most
 }
 
 Fault :: struct {
@@ -691,7 +692,7 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 	send_statement(line, shape, bytes, nulls)
 	if many && CHUNK > 0 {
 		if pq.setChunkedRowsMode != nil {
-			pq.setChunkedRowsMode(line.conn, c.int(CHUNK))
+			pq.setChunkedRowsMode(line.conn, c.int(shape.chunk))
 		} else {
 			pq.setSingleRowMode(line.conn)
 		}

@@ -757,6 +757,12 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 		}
 		return answer, true
 	}
+	if q.verb == .Find && q.field != EVERY_ROW && plain_type(fields_of(q.table).types[q.field]).id == Bytes {
+		// runik.find does not compile for this, so only a module that somebody made asks it.
+		fail(t, fmt.aprintf("it looks for rows of %s by bytes", q.table.name))
+		t.stop = .Over
+		return nil, false
+	}
 	if q.table != nil && q.table.is_data && n < MOST_QUESTIONS {
 		// No database has these rows, and nothing waits for them.
 		answer = new_clone(q, t.memory)
@@ -770,8 +776,7 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 	case n + t.told >= MOST_QUESTIONS:
 		fail(t, fmt.aprintf("it asks more than %d questions", MOST_QUESTIONS))
 	case q.verb == .Create || q.verb == .Update:
-		// Nothing is stored that could not be read back.
-		if _, ok := to_json({q.value, q.table.type}); !ok {
+		if !can_be_read_back(q.value, q.table) {
 			fail(t, fmt.aprintf("a row of %s holds " + UNWRITABLE, q.table.name))
 		}
 	}
@@ -791,6 +796,23 @@ ask_adapter :: proc(t: ^Turn, question: Ask) -> (answer: ^Ask, goes_on: bool) {
 		step = t.step
 	}
 	return answer, answered(t, step)
+}
+
+// can_be_read_back says whether a row holds only what can be stored: what JSON can hold. Bytes always can, so nobody makes
+// a text of them for this.
+@(private)
+can_be_read_back :: proc(row: rawptr, table: ^Table) -> bool {
+	fields := fields_of(table)
+	b := strings.builder_make(0, 512)
+	for i in 0 ..< fields.field_count {
+		value, type := rawptr(uintptr(row) + fields.offsets[i]), fields.types[i]
+		if plain_type(type).id == Bytes || is_maybe(type) && !has_value(value, type) {
+			continue
+		}
+		clear(&b.buf)
+		write_json(&b, value, type) or_return
+	}
+	return true
 }
 
 // answered says whether the handler can go on after its last question.
@@ -835,14 +857,14 @@ ask_with_sql :: proc(t: ^Turn, key: u64, row: ^runtime.Type_Info, wants: Wants, 
 		fail(t, fmt.aprintf("it runs %s, and its operation has no SQL", about(query)))
 	case wants == .Count && runs_now(t).sql & {.Create, .Update, .Delete} == {}:
 		fail(t, fmt.aprintf("it changes rows with %s, and its operation may only read", about(query)))
-	case not_plain_alone(row) != "":
-		fail(t, fmt.aprintf("it wants the rows of %s as %s", about(query), not_plain_alone(row)))
+	case not_plain_alone(row, .Row) != "":
+		fail(t, fmt.aprintf("it wants the rows of %s as %s", about(query), not_plain_alone(row, .Row)))
 	}
 	for value, i in values {
 		if t.out.fault != "" {
 			break
 		}
-		if problem := not_plain_alone(type_info_of(value.id)); problem != "" {
+		if problem := not_plain_alone(type_info_of(value.id), .Column); problem != "" {
 			fail(t, fmt.aprintf("$%d of %s: %s", i + 1, about(query), problem))
 		}
 	}

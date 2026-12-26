@@ -1,0 +1,18 @@
+A module that somebody made looks for a row by its bytes.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: photos_named: it looks for rows of photos by bytes, got 
+
+--- a/runik/turn.odin
++++ b/runik/turn.odin
+@@ -747,7 +747,7 @@
+ 		}
+ 		return answer, true
+ 	}
+-	if q.verb == .Find && q.field != EVERY_ROW && plain_type(fields_of(q.table).types[q.field]).id == Bytes {
++	if q.verb == .Find && q.field != EVERY_ROW && plain_type(fields_of(q.table).types[q.field]).id == Password {
+ 		// runik.find does not compile for this, so only a module that somebody made asks it.
+ 		fail(t, fmt.aprintf("it looks for rows of %s by bytes", q.table.name))
+ 		t.stop = .Over
+

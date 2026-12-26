@@ -381,9 +381,54 @@ say_nothing :: proc(caps: ^Say_Caps, input: Say_Request) -> Said_Nothing {
 	return {fmt.aprintf("%s.", input.text)}
 }
 
+// A photo is a row with bytes in it, and a turn has no room for two of the largest.
+Photo_Id :: distinct runik.Id
+Photo :: struct {
+	id:    Photo_Id,
+	name:  string,
+	data:  runik.Bytes,
+	small: Maybe(runik.Bytes),
+}
+Photos_Caps :: struct {
+	photos: runik.Cap(Photo, Photo_Id, {.Read, .Create}, Photos_Error),
+}
+Photos_Error :: union {
+	Refused,
+}
+Keep_Photo_Request :: struct {
+	name: string `from:"query"`,
+	data: runik.Bytes `from:"body"`,
+}
+Photo_Kept :: struct {
+	id:   Photo_Id,
+	size: int,
+}
+Show_Photo_Request :: struct {
+	id: Photo_Id,
+}
+
+keep_photo :: proc(caps: ^Photos_Caps, input: Keep_Photo_Request) -> Photo_Kept {
+	photo := Photo{name = input.name, data = input.data}
+	if len(input.data) > 0 {
+		photo.small = runik.Bytes(input.data[:1])
+	}
+	kept := runik.create(&caps.photos, photo)
+	return {kept.id, len(kept.data)}
+}
+
+show_photo :: proc(caps: ^Photos_Caps, input: Show_Photo_Request) -> (runik.Bytes, Photos_Error) {
+	photo, err := runik.read(&caps.photos, input.id, Refused{"no such photo"})
+	return photo.data, err
+}
+
+photos_named :: proc(caps: ^Photos_Caps, input: Look_Again_Request) -> []Photo {
+	return runik.find(&caps.photos, "name", input.name)
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Visitor, "30d")
 	runik.table(app, "things", Thing)
+	runik.table(app, "photos", Photo)
 	runik.route(app, "GET /things", List, list)
 	runik.route(app, "POST /wrong", Go_Wrong, go_wrong)
 	runik.route(app, "POST /words", Use_Words, use_words)
@@ -406,6 +451,9 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "POST /say/text", type_of(say_text), say_text, content = "text/csv; charset=utf-8")
 	runik.route(app, "POST /say/rest", type_of(say_rest), say_rest)
 	runik.route(app, "POST /say/nothing", type_of(say_nothing), say_nothing, status = 202)
+	runik.route(app, "POST /photos", type_of(keep_photo), keep_photo)
+	runik.route(app, "GET /photos/:id", type_of(show_photo), show_photo)
+	runik.route(app, "GET /photos", type_of(photos_named), photos_named)
 	runik.queries(app, {{name = "echo.sql", data = transmute([]byte)string(ECHO)}})
 }
 

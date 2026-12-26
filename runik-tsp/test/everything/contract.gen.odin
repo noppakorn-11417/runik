@@ -46,13 +46,16 @@ Customer :: struct {
 	name:     string,
 	code:     Maybe(string),
 	password: Maybe(runik.Password),
+	photo:    Maybe(runik.Bytes),
 }
 
 // Who has looked at which order.
 Look :: struct {
-	id:    Look_Id,
-	order: Order_Id,
-	line:  string,
+	id:      Look_Id,
+	order:   Order_Id,
+	line:    string,
+	// What it looked like.
+	picture: runik.Bytes,
 }
 
 // What the shop knows of whoever asks.

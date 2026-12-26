@@ -705,6 +705,181 @@ passwords :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, ask(&app, "POST /people", With_Password{"ann@example.com", "milk"}).status, 409)
 }
 
+// ---- bytes
+
+Photo_Id :: distinct runik.Id
+Photo :: struct {
+	id:    Photo_Id,
+	name:  string,
+	data:  runik.Bytes,
+	small: Maybe(runik.Bytes) `json:"thumbNail"`,
+}
+Photos_Caps :: struct {
+	now:    runik.Time,
+	photos: runik.Cap(Photo, Photo_Id, ALL, Photos_Error),
+	sql:    runik.Sql(ALL, Photos_Error),
+}
+Photos_Error :: union {
+	Not_Found,
+}
+Photo_By_Id :: struct {
+	id: Photo_Id,
+}
+Photo_Size :: struct {
+	size: int,
+}
+Photo_Same :: struct {
+	size: int,
+	same: bool,
+}
+
+photos_create :: proc(caps: ^Photos_Caps, input: Photo) -> Photo {
+	return runik.create(&caps.photos, input)
+}
+photos_read :: proc(caps: ^Photos_Caps, input: Photo_By_Id) -> (Photo, Photos_Error) {
+	return runik.read(&caps.photos, input.id, Not_Found{"no such photo"})
+}
+photos_update :: proc(caps: ^Photos_Caps, input: Photo) {
+	runik.update(&caps.photos, input)
+}
+photos_drop :: proc(caps: ^Photos_Caps, input: Photo_By_Id) {
+	runik.drop(&caps.photos, input.id)
+}
+photos_named :: proc(caps: ^Photos_Caps, input: By_Name) -> []Photo {
+	return runik.find(&caps.photos, "name", input.name)
+}
+
+// made_of gives so many bytes, of every kind.
+made_of :: proc(size: int) -> runik.Bytes {
+	data := make([]byte, size)
+	for &b, i in data {
+		b = byte(i ~ i >> 8)
+	}
+	return runik.Bytes(data)
+}
+is_same :: proc(a, b: runik.Bytes) -> bool {
+	return string(a) == string(b)
+}
+
+// bytes_in_a_table: bytes are a column like any other, whatever is in them, and nobody finds a row by them. The texts:
+//
+//	ECHO     $1 as it came, and nothing else
+//	DATA     the data of every photo named $1, in the order of their ids
+//	SMALL    the thumbNail of every photo, in the order of their ids
+//	SET      gives the photo $2 the data $1
+//	MISFIT   the photos whose name is $1
+bytes_in_a_table :: proc(t: ^testing.T, address: string, $ECHO, $DATA, $SMALL, $SET, $MISFIT: string) {
+	context.allocator = context.temp_allocator
+
+	echo :: proc(caps: ^Photos_Caps, input: Photo) -> (runik.Bytes, Photos_Error) {
+		return runik.query_one(&caps.sql, ECHO, runik.Bytes, nil, input.data)
+	}
+	small :: proc(caps: ^Photos_Caps) -> []string {
+		said: [dynamic]string
+		for one in runik.query(&caps.sql, SMALL, Maybe(runik.Bytes)) {
+			append(&said, fmt.aprintf("%d bytes", len(one.?)) if one != nil else "none")
+		}
+		return said[:]
+	}
+	set :: proc(caps: ^Photos_Caps, input: Photo) -> (Photo, Photos_Error) {
+		_ = runik.execute(&caps.sql, SET, input.data, input.id)
+		return runik.read(&caps.photos, input.id, Not_Found{"no such photo"})
+	}
+	misfit :: proc(caps: ^Photos_Caps, input: Misfit) -> []Photo_Id {
+		if input.column {
+			return runik.query(&caps.sql, DATA, Photo_Id, "all")
+		}
+		return runik.query(&caps.sql, MISFIT, Photo_Id, runik.Bytes{'a'})
+	}
+	// keep_large keeps so many bytes, and gets them back in every way.
+	keep_large :: proc(caps: ^Photos_Caps, input: Photo_Size) -> (answer: Photo_Same, err: Photos_Error) {
+		data := made_of(input.size)
+		made := runik.create(&caps.photos, Photo{name = "large", data = data})
+		read := runik.read(&caps.photos, made.id, Not_Found{"it is not there"}) or_return
+		answer = {len(read.data), is_same(made.data, data) && is_same(read.data, data)}
+		found := runik.find(&caps.photos, "name", "large")
+		answer.same &&= len(found) == 1 && is_same(found[0].data, data)
+		bare := runik.query(&caps.sql, DATA, runik.Bytes, "large")
+		answer.same &&= len(bare) == 1 && is_same(bare[0], data)
+		runik.drop(&caps.photos, made.id)
+		return
+	}
+	contract :: proc(app: ^runik.App) {
+		runik.table(app, "photos", Photo)
+		runik.route(app, "POST /photos", type_of(photos_create), photos_create)
+		runik.route(app, "GET /photos/:id", type_of(photos_read), photos_read)
+		runik.route(app, "PUT /photos/:id", type_of(photos_update), photos_update)
+		runik.route(app, "DELETE /photos/:id", type_of(photos_drop), photos_drop)
+		runik.route(app, "POST /photos/named", type_of(photos_named), photos_named)
+		runik.route(app, "POST /photos/echo", type_of(echo), echo)
+		runik.route(app, "GET /photos/small", type_of(small), small)
+		runik.route(app, "POST /photos/set", type_of(set), set)
+		runik.route(app, "POST /photos/misfit", type_of(misfit), misfit)
+		runik.route(app, "POST /photos/large", type_of(keep_large), keep_large)
+		runik.queries(app, {
+			{name = "echo.sql", data = transmute([]byte)string(ECHO)},
+			{name = "data.sql", data = transmute([]byte)string(DATA)},
+			{name = "small.sql", data = transmute([]byte)string(SMALL)},
+			{name = "set.sql", data = transmute([]byte)string(SET)},
+			{name = "misfit.sql", data = transmute([]byte)string(MISFIT)},
+		})
+	}
+	app: runik.App
+	if !open_to_try(t, &app, address, contract) {
+		return
+	}
+	defer runik.close(&app)
+
+	// Every byte, none and one, and a second field with none, with one and without any.
+	every := made_of(256)
+	inputs := []Photo{{name = "all", data = every, small = runik.Bytes{0}}, {name = "empty", data = {}, small = runik.Bytes{}}, {name = "one", data = {0xff}}}
+	for &input, i in inputs {
+		made := ask(&app, "POST /photos", input)
+		input.id = Photo_Id(i + 1)
+		text, _ := runik.to_json(input)
+		testing.expect_value(t, show(made), fmt.tprintf("200 %s", text))
+		testing.expect_value(t, made.writes, fmt.tprintf(`[["put","photos",%s]]`, text))
+		testing.expect_value(t, show(ask(&app, "GET /photos/:id", Photo_By_Id{input.id})), fmt.tprintf("200 %s", text))
+		testing.expect_value(t, show(ask(&app, "POST /photos/named", By_Name{name = input.name})), fmt.tprintf("200 [%s]", text))
+		testing.expect_value(t, ask(&app, "POST /photos/echo", input).response, string(input.data))
+	}
+	testing.expect_value(t, show(ask(&app, "GET /photos/small")), `200 ["1 bytes","0 bytes","none"]`)
+
+	changed := ask(&app, "PUT /photos/:id", Photo{id = 3, name = "one", data = runik.Bytes(every[:100])})
+	testing.expect_value(t, changed.status, 204)
+	text, _ := runik.to_json(Photo{id = 3, name = "one", data = runik.Bytes(every[:100])})
+	testing.expect_value(t, changed.writes, fmt.tprintf(`[["put","photos",%s]]`, text))
+	changed = ask(&app, "POST /photos/set", Photo{id = 2, data = every})
+	text, _ = runik.to_json(Photo{id = 2, name = "empty", data = every, small = runik.Bytes{}})
+	testing.expect_value(t, show(changed), fmt.tprintf("200 %s", text))
+	testing.expect_value(t, changed.writes, fmt.tprintf(`[["put","photos",%s]]`, text))
+	testing.expect_value(t, ask(&app, "DELETE /photos/:id", Photo_By_Id{2}).writes, `[["drop","photos",2]]`)
+
+	// What does not fit is a fault, and bytes do not become text.
+	for column in ([]bool{false, true}) {
+		wrong := ask(&app, "POST /photos/misfit", Misfit{column})
+		testing.expectf(t, wrong.status == 500 && strings.contains(wrong.fault, "gives a Bytes" if !column else "Photo_Id"), "%s", wrong.fault)
+	}
+
+	// A record brings rows with bytes, and without.
+	writes := []runik.Write {
+		{table = app.tables[0], id = 20, row = &Photo{id = 20, name = "new", data = every, small = runik.Bytes(every[:3])}},
+		{table = app.tables[0], id = 1, row = &Photo{id = 1, name = "other", data = {}}},
+	}
+	testing.expect_value(t, app.adapter.trying.apply(&app, writes), "")
+	for write in writes {
+		text, _ = runik.to_json((^Photo)(write.row)^)
+		testing.expect_value(t, show(ask(&app, "GET /photos/:id", Photo_By_Id{Photo_Id(write.id)})), fmt.tprintf("200 %s", text))
+	}
+
+	// A file can have 10 MB. What is more than a turn may read or write is the usual failure, and the next one is fine.
+	LARGE :: 10 * 1024 * 1024
+	testing.expect_value(t, show(ask(&app, "POST /photos/large", Photo_Size{LARGE})), fmt.tprintf(`200 {{"size":%d,"same":true}}`, LARGE))
+	more := ask(&app, "POST /photos/large", Photo_Size{17 * 1024 * 1024})
+	testing.expect_value(t, show(more), "500 fault")
+	testing.expect_value(t, show(ask(&app, "POST /photos/large", Photo_Size{1})), `200 {"size":1,"same":true}`)
+}
+
 // many_logins: many who log in at once wait for the hashes of their passwords, and nobody else waits for them, not even
 // who writes. `address` is a database of its own, which keeps its rows. Each of the `logins` has a thread of its own here,
 // and with that a connection to the database, so there can be no more than it allows.

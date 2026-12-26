@@ -1394,6 +1394,30 @@ replay_finds_the_line :: proc(t: ^testing.T) {
 	}
 }
 
+// Rows of @data can have bytes, which their file has in base64.
+@(test)
+bytes_in_a_file_of_data :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Stamp :: struct {id: Id, data: Bytes, small: Maybe(Bytes)}
+	Stamps :: struct {stamps: Cap(Stamp, Id, {.Read}, No_Failure)}
+	stamps :: proc($TEXT: string) -> proc(app: ^App) {
+		return proc(app: ^App) {
+			list :: proc(caps: ^Stamps) -> []Stamp {return find(&caps.stamps)}
+			data(app, "stamps", Stamp)
+			data_rows(app, Stamp, TEXT)
+			route(app, "GET /stamps", type_of(list), list)
+		}
+	}
+	ROWS :: `[{"id":1,"data":"AP9h"},{"id":7,"data":"","small":"AA=="}]`
+	app, wrong: App
+	testing.expect_value(t, open(&app, stamps(ROWS)), "")
+	defer close(&app)
+	out, _ := call(&app, "GET", "/stamps", "")
+	testing.expect_value(t, out.response, ROWS)
+	testing.expect_value(t, open(&wrong, stamps(`[{"id":1,"data":"\\x00ff"}]`)), "data/stamps.json: 0.data: not base64")
+	close(&wrong)
+}
+
 @(test)
 bad_contracts_are_named :: proc(t: ^testing.T) {
 	No_Id :: struct {name: string}
@@ -1411,6 +1435,9 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 	Adds :: struct {now: Time, items: Cap(Item, Item_Id, {.Create}, No_Failure)}
 	Taken :: distinct Failure(409)
 	Any_Row :: struct {id: Id, extra: Json}
+	Stored :: struct {id: Id, name: string, data: Bytes, small: Maybe(Bytes)}
+	Pieces :: struct {id: Id, pieces: []Bytes}
+	Wrapped :: struct {id: Id, top: struct {data: Bytes}}
 	Known :: struct {now: Time, caller: Who}
 	Who :: struct {user: i64}
 	Waits :: struct {now: Time, wait: Wait}
@@ -1440,6 +1467,10 @@ bad_contracts_are_named :: proc(t: ^testing.T) {
 		{proc(app: ^App) {index(app, Item, "name")}, "no table holds Item, so it cannot have an index"},
 		{proc(app: ^App) {table(app, "a", Item); index(app, Item, "colour")}, "table a: Item has no field colour to put in an index"},
 		{proc(app: ^App) {table(app, "a", Item); index(app, Item, "tags")}, "table a: tags holds more than one value, so it cannot be in an index"},
+		{proc(app: ^App) {table(app, "a", Stored); index(app, Stored, "name", "data")}, "table a: data holds bytes, and nobody looks for a row by those, so it cannot be unique or in an index"},
+		{proc(app: ^App) {table(app, "a", Stored); unique(app, Stored, "small")}, "table a: small holds bytes, and nobody looks for a row by those, so it cannot be unique or in an index"},
+		{proc(app: ^App) {table(app, "a", Pieces)}, "table a: pieces: a database keeps runik.Bytes in a column of their own, and not inside of a list or a struct, which it keeps as JSON"},
+		{proc(app: ^App) {table(app, "a", Wrapped)}, "table a: top: data: a database keeps runik.Bytes in a column of their own, and not inside of a list or a struct, which it keeps as JSON"},
 		{proc(app: ^App) {
 			h :: proc(caps: ^Adds) {}
 			table(app, "items", Item)

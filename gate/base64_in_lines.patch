@@ -1,0 +1,18 @@
+What a story says of a row with bytes is taken as Postgres writes base64, which is in lines.
+
+expect: test FAILED
+first: runik/postgres
+shows: a row of photos cannot be read: data: not base64
+
+--- a/runik/postgres/postgres.odin
++++ b/runik/postgres/postgres.odin
+@@ -1501,7 +1501,7 @@
+ 			name := runik.json_name(fields, i)
+ 			if runik.plain_type(fields.types[i]).id == runik.Bytes {
+ 				// Postgres breaks base64 into lines.
+-				fmt.sbprintf(&row, `%stranslate(encode("%s", 'base64'), chr(10), '') as "%s"`, ", " if i > 0 else "", name, name)
++				fmt.sbprintf(&row, `%sencode("%s", 'base64') as "%s"`, ", " if i > 0 else "", name, name)
+ 			} else {
+ 				fmt.sbprintf(&row, `%s"%s"`, ", " if i > 0 else "", name)
+ 			}
+

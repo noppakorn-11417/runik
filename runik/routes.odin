@@ -31,7 +31,7 @@ add_table :: proc(app: ^App, name: string, row_type: typeid, loc: runtime.Source
 			complain(app, loc, "table %s: its name or row type is taken by table %s", name, table.name)
 		}
 	}
-	if problem := not_plain(type, is_stored = true); problem != "" {
+	if problem := not_plain(type, .Row); problem != "" {
 		complain(app, loc, "table %s: %s", name, problem)
 	}
 	if fields, is_struct := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct); is_struct {
@@ -92,7 +92,11 @@ add_index :: proc(app: ^App, row_type: typeid, names: []string, is_unique: bool,
 			delete(index.fields)
 			return
 		}
-		#partial switch _ in runtime.type_info_base(plain_type(fields.types[index.fields[i]])).variant {
+		type := plain_type(fields.types[index.fields[i]])
+		if type.id == Bytes {
+			complain(app, loc, "table %s: %s holds bytes, and nobody looks for a row by those, so it cannot be unique or in an index", table.name, name)
+		}
+		#partial switch _ in runtime.type_info_base(type).variant {
 		case ^runtime.Type_Info_Struct, ^runtime.Type_Info_Slice:
 			complain(app, loc, "table %s: %s holds more than one value, so it cannot be in an index", table.name, name)
 		}
@@ -528,14 +532,27 @@ collide :: proc(a, b: Route) -> bool {
 	return true
 }
 
-// not_plain says why values of a type cannot be copied and written as JSON, or stored when `is_stored`.
+// Kept says where a database has a value.
 @(private)
-not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: string) {
+Kept :: enum u8 {
+	Nowhere,
+	Row, // of a table or of SQL: each of its fields is a column
+	Column,
+	Json, // inside of a column with a list or a struct
+}
+
+// not_plain says why values of a type cannot be copied and written as JSON, or why a database cannot have them there.
+@(private)
+not_plain :: proc(type: ^runtime.Type_Info, kept := Kept.Nowhere) -> (problem: string) {
+	is_stored := kept != .Nowhere
 	if type.id == Json {
 		return "runik.Json cannot be in a table or go to SQL yet" if is_stored else ""
 	}
 	if type.id == Password {
 		return "" if is_stored else "the hash of a password stays in its table"
+	}
+	if type.id == Bytes {
+		return "a database keeps runik.Bytes in a column of their own, and not inside of a list or a struct, which it keeps as JSON" if kept == .Json else ""
 	}
 	#partial switch t in runtime.type_info_base(type).variant {
 	case ^runtime.Type_Info_Integer:
@@ -554,9 +571,10 @@ not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: str
 			return ""
 		}
 	case ^runtime.Type_Info_Slice:
-		return not_plain(t.elem, is_stored)
+		return not_plain(t.elem, .Json if is_stored else .Nowhere)
 	case ^runtime.Type_Info_Struct:
 		if .raw_union not_in t.flags {
+			inside := Kept.Column if kept == .Row else .Json if is_stored else .Nowhere
 			for i in 0 ..< t.field_count {
 				if .Using in t.field_flags[i] {
 					return fmt.aprintf("%s: a field cannot have using", t.names[i])
@@ -565,7 +583,7 @@ not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: str
 				if u, is_union := runtime.type_info_base(field).variant.(^runtime.Type_Info_Union); is_union && len(u.variants) == 1 {
 					field = u.variants[0]
 				}
-				if problem = not_plain(field, is_stored); problem != "" {
+				if problem = not_plain(field, inside); problem != "" {
 					return fmt.aprintf("%s: %s", t.names[i], problem)
 				}
 			}
@@ -575,10 +593,10 @@ not_plain :: proc(type: ^runtime.Type_Info, is_stored := false) -> (problem: str
 	return fmt.aprintf("%s is not plain data (number, bool, string, enum, struct, slice or runik.Json, and Maybe of those for a field)", type_text(type))
 }
 
-// not_plain_alone is not_plain for a value of SQL, a row or a parameter. It may be a Maybe too.
+// not_plain_alone is not_plain for a value of SQL, a row or a parameter, which is a column. It may be a Maybe too.
 @(private)
-not_plain_alone :: proc(type: ^runtime.Type_Info) -> (problem: string) {
-	return not_plain(plain_type(type), is_stored = true)
+not_plain_alone :: proc(type: ^runtime.Type_Info, kept: Kept) -> (problem: string) {
+	return not_plain(plain_type(type), kept)
 }
 
 // json_name is what a field is called outside: postCode for post_code with the tag json:"postCode".

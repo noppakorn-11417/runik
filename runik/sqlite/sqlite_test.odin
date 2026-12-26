@@ -75,6 +75,17 @@ passwords_can_be_read_in_a_story :: proc(t: ^testing.T) {
 }
 
 @(test)
+bytes_in_a_table :: proc(t: ^testing.T) {
+	suite.bytes_in_a_table(t, "",
+		"select ?1",
+		"select data from photos where name = ?1 order by id",
+		`select "thumbNail" from photos order by id`,
+		"update photos set data = ?1 where id = ?2",
+		"select id from photos where name = ?1",
+	)
+}
+
+@(test)
 many_logins_keep_nobody_waiting :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("logins")
@@ -291,6 +302,71 @@ the_tables_follow_the_contract :: proc(t: ^testing.T) {
 		testing.expect_value(t, opens(path, things(Thing)), "table thing has rows, and they have no value for the new column size. Make the new field optional, or give the rows a value first")
 	}
 	testing.expect_value(t, look(t, path, "select group_concat(id || ' ' || name || ' ' || count, ', ') from thing"), "7 old 1")
+}
+
+// Bytes are a blob. A column that is there already has to be one, and a new one that may not be empty has no bytes.
+@(test)
+bytes_and_the_tables_that_are_there :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("blobs")
+	defer remove_files(path)
+	files :: proc($File: typeid) -> proc(app: ^runik.App) {
+		return proc(app: ^runik.App) {
+			add: proc(caps: ^Adds(File), input: File) -> File = add_one_of
+			runik.table(app, "file", File)
+			runik.route(app, "POST /file", type_of(add), add)
+		}
+	}
+	{
+		File :: struct {
+			id: runik.Id,
+		}
+		testing.expect_value(t, opens(path, files(File)), "")
+	}
+	{
+		File :: struct {
+			id:   runik.Id,
+			data: runik.Bytes,
+		}
+		testing.expect_value(t, opens(path, files(File)), "")
+		look(t, path, `insert into file (id, data) values (7, x'00ff')`)
+	}
+	{
+		File :: struct {
+			id:    runik.Id,
+			data:  runik.Bytes,
+			small: Maybe(runik.Bytes),
+		}
+		testing.expect_value(t, opens(path, files(File)), "")
+		testing.expect_value(t, look(t, path, "select group_concat(name || ' ' || type || ' ' || \"notnull\" || ' ' || coalesce(dflt_value, '-'), ', ') from pragma_table_info('file')"), "id INTEGER 0 -, data BLOB 1 x'', small BLOB 0 -")
+		app: runik.App
+		nbio.ensure_thread_event_loop()
+		testing.expect_value(t, runik.open(&app, files(File), path), "")
+		testing.expect_value(t, suite.show(suite.ask(&app, "POST /file", File{small = runik.Bytes{1}})), `200 {"id":8,"data":"","small":"AQ=="}`)
+		runik.close(&app)
+	}
+	{
+		File :: struct {
+			id:    runik.Id,
+			data:  string,
+			small: Maybe([]u8),
+		}
+		testing.expect_value(t, opens(path, files(File)), "table file, column data: it is BLOB, and File.data is a string, which cannot hold every value of it\ntable file, column small: it is BLOB, and File.small is a Maybe([]u8), which cannot hold every value of it")
+	}
+	look(t, path, "create table text (id integer primary key autoincrement, data text not null, any not null)")
+	{
+		Text :: struct {
+			id:   runik.Id,
+			data: runik.Bytes,
+			any:  runik.Bytes,
+		}
+		contract :: proc(app: ^runik.App) {
+			add: proc(caps: ^Adds(Text), input: Text) -> Text = add_one_of
+			runik.table(app, "text", Text)
+			runik.route(app, "POST /text", type_of(add), add)
+		}
+		testing.expect_value(t, opens(path, contract), "table text, column data: it is TEXT, and Text.data is a Bytes, which cannot hold every value of it\ntable text, column any: it is without a type, and Text.any is a Bytes, which cannot hold every value of it")
+	}
 }
 
 // ---- unique indexes that were there before
