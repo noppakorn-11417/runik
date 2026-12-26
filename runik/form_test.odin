@@ -139,7 +139,8 @@ what_no_browser_sends_is_refused :: proc(t: ^testing.T) {
 	NO_NAME :: "a part has no name"
 	TWICE :: "a part has the same header twice"
 	LOOKS_LIKE :: `a header of a part looks like "Content-Type: image/png", with one space`
-	UNKNOWN :: "a part has no headers but Content-Disposition, Content-Type and Content-Transfer-Encoding"
+	NO_HEADER :: "a header of a part has a name that none can have"
+	LENGTH :: "a part has another length than its Content-Length says"
 	NO_FORM_DATA :: "the Content-Disposition of a part begins with form-data"
 	TWO_NAMES :: "a part has two names or two filenames"
 	STAR :: "filename* is not for forms: send the name as UTF-8 in filename"
@@ -219,9 +220,16 @@ what_no_browser_sends_is_refused :: proc(t: ^testing.T) {
 			{`--b¶Content-Disposition: form-data; name="a"¶Content-Transfer-Encoding: base64¶¶MQ==¶--b--¶`, CHANGES},
 			{`--b¶Content-Disposition: form-data; name="a"¶Content-Transfer-Encoding: Quoted-Printable¶¶=31¶--b--¶`, CHANGES},
 			{`--b¶Content-Disposition: form-data; name="a"¶Content-Transfer-Encoding: binary, base64¶¶1¶--b--¶`, CHANGES},
-			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 1¶¶1¶--b--¶`, UNKNOWN},
-			{`--b¶Content-Disposition : form-data; name="a"¶¶1¶--b--¶`, UNKNOWN},
-			{"--b¶Content-Di\u017fposition: form-data; name=\"a\"¶¶1¶--b--¶", UNKNOWN},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 0¶¶1¶--b--¶`, LENGTH},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 2¶¶1¶--b--¶`, LENGTH},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 18446744073709551617¶¶1¶--b--¶`, LENGTH},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: +1¶¶1¶--b--¶`, LENGTH},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 1, 1¶¶1¶--b--¶`, LENGTH},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 1¶content-length: 1¶¶1¶--b--¶`, TWICE},
+			{`--b¶Content-Disposition : form-data; name="a"¶¶1¶--b--¶`, NO_HEADER},
+			{`--b¶Content-Disposition: form-data; name="a"¶X_Other: 1¶¶1¶--b--¶`, NO_HEADER},
+			{`--b¶Content-Disposition: form-data; name="a"¶: 1¶¶1¶--b--¶`, LOOKS_LIKE},
+			{"--b¶Content-Di\u017fposition: form-data; name=\"a\"¶¶1¶--b--¶", NO_HEADER},
 			{`--b¶Content-Disposition:form-data; name="a"¶¶1¶--b--¶`, LOOKS_LIKE},
 			{`--b¶Content-Disposition:  form-data; name="a"¶¶1¶--b--¶`, LOOKS_LIKE},
 			{`--b¶Content-Disposition: form-data; name="a" ¶¶1¶--b--¶`, LOOKS_LIKE},
@@ -351,6 +359,10 @@ a_form_may_look_strange :: proc(t: ^testing.T) {
 			// Any order and any letters in the names of headers, and the encodings that change nothing
 			{`--b¶CONTENT-TYPE: Text/Plain; charset="utf-8"¶content-transfer-encoding: BINARY¶content-disposition: form-data; name="a"; filename="c"¶¶1¶--b--`, {{"a", "c", `Text/Plain; charset="utf-8"`, "1"}}},
 			{`--b¶Content-Disposition: form-data; name="a"¶Content-Transfer-Encoding: 7bit¶¶1¶--b¶Content-Disposition: form-data; name="a"¶Content-Transfer-Encoding: 8bit¶¶2¶--b--`, {{"a", NO_FILE, "", "1"}, {"a", NO_FILE, "", "2"}}},
+			// OkHttp and Guzzle count the bytes of each part, and a header that nobody knows changes nothing.
+			{`--b¶Content-Disposition: form-data; name="a"; filename="c"¶Content-Type: image/png¶Content-Length: 4¶¶1¶2¶--b--`, {{"a", "c", "image/png", "1\r\n2"}}},
+			{`--b¶Content-Disposition: form-data; name="a"¶Content-Length: 0¶¶¶--b--`, {{"a", NO_FILE, "", ""}}},
+			{`--b¶X-Other: name="b"¶Content-Disposition: form-data; name="a"¶X-Other: 2¶MIME-Version: 1.0¶¶1¶--b--`, {{"a", NO_FILE, "", "1"}}},
 			// A page that a browser has saved
 			{`--b¶Content-Disposition: form-data; name="a"; filename="c.mhtml"¶Content-Type: multipart/related¶¶1¶--b--`, {{"a", "c.mhtml", "multipart/related", "1"}}},
 			// In quotes everything is only a character

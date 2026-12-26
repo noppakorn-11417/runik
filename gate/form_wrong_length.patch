@@ -1,0 +1,17 @@
+A part says that it is shorter than it is. Whoever goes by that finds another part in the rest of it.
+
+expect: test FAILED
+first: runik
+shows: :what_no_browser_sends_is_refused()]
+
+--- a/runik/form.odin
++++ b/runik/form.odin
+@@ -294,7 +294,7 @@
+ 		return {}, "a part has no name"
+ 	}
+ 	part.contents = data[at:]
+-	if length >= 0 && length != len(part.contents) {
++	if false && length != len(part.contents) {
+ 		return {}, WRONG_LENGTH // whoever goes by it sees other parts
+ 	}
+ 	return part, ""

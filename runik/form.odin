@@ -50,6 +50,8 @@ TOO_MANY :: "a form has at most 1000 fields"
 BROKEN_ESCAPE :: "the form is not valid percent-encoding"
 @(private = "file")
 NOT_UTF8 :: "the form is not UTF-8"
+@(private = "file")
+WRONG_LENGTH :: "a part has another length than its Content-Length says"
 
 // read_multipart takes the whole Content-Type of the request, because the boundary stands there. What it returns points
 // into the body and into nothing else, but for a name with an escape.
@@ -199,8 +201,9 @@ read_boundary :: proc(content_type: string) -> (boundary, problem: string) {
 // read_part reads what stands between two boundaries, without the \r\n around it.
 @(private = "file")
 read_part :: proc(data: []byte) -> (part: Form_Part, problem: string) {
-	Header :: enum {Content_Disposition, Content_Type, Content_Transfer_Encoding}
+	Header :: enum {Content_Disposition, Content_Type, Content_Transfer_Encoding, Content_Length}
 	seen: bit_set[Header]
+	length := -1 // that the part says it has
 	head := string(data[:min(len(data), MOST_HEADERS)])
 	at := 0
 	for {
@@ -227,7 +230,7 @@ read_part :: proc(data: []byte) -> (part: Form_Part, problem: string) {
 			}
 		}
 		name, colon, value := strings.partition(line, ": ")
-		if colon == "" || value == "" || value[0] == ' ' || value[len(value) - 1] == ' ' {
+		if name == "" || colon == "" || value == "" || value[0] == ' ' || value[len(value) - 1] == ' ' {
 			return {}, `a header of a part looks like "Content-Type: image/png", with one space`
 		}
 		header: Header
@@ -238,8 +241,18 @@ read_part :: proc(data: []byte) -> (part: Form_Part, problem: string) {
 			header = .Content_Type
 		case is_word(name, "content-transfer-encoding"):
 			header = .Content_Transfer_Encoding
+		case is_word(name, "content-length"):
+			header = .Content_Length
 		case:
-			return {}, "a part has no headers but Content-Disposition, Content-Type and Content-Transfer-Encoding"
+			// RFC 7578 says to look past any other one (4.8). But nobody may take it for one of those above.
+			for c in transmute([]byte)name {
+				switch c {
+				case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-':
+				case:
+					return {}, "a header of a part has a name that none can have"
+				}
+			}
+			continue
 		}
 		if header in seen {
 			return {}, "a part has the same header twice"
@@ -267,12 +280,23 @@ read_part :: proc(data: []byte) -> (part: Form_Part, problem: string) {
 			if !is_word(value, "binary") && !is_word(value, "8bit") && !is_word(value, "7bit") {
 				return {}, "a Content-Transfer-Encoding changes the bytes of a part: send them as they are"
 			}
+		case .Content_Length: // of OkHttp up to version 4, and of Guzzle
+			length = 0
+			for c in transmute([]byte)value {
+				if c < '0' || c > '9' || length > len(data) {
+					return {}, WRONG_LENGTH
+				}
+				length = length * 10 + int(c - '0')
+			}
 		}
 	}
 	if .Content_Disposition not_in seen {
 		return {}, "a part has no name"
 	}
 	part.contents = data[at:]
+	if length >= 0 && length != len(part.contents) {
+		return {}, WRONG_LENGTH // whoever goes by it sees other parts
+	}
 	return part, ""
 }
 
