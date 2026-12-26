@@ -1,0 +1,16 @@
+Postgres stands still while a connection is made, and whoever waits for that connection waits without an end.
+
+expect: test FAILED
+shows: :a_database_that_stands_still_at_the_door()]
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -348,7 +348,7 @@
+ 	for {
+ 		for pq.isBusy(conn) != 0 {
+ 			left := most - time.tick_since(since)
+-			if left <= 0 {
++			if left <= -time.Hour {
+ 				return fmt.aprintf(SAID_NOTHING, most)
+ 			}
+ 			something_came(net.TCP_Socket(pq.socket(conn)), left)

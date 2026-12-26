@@ -1459,3 +1459,97 @@ waiting_for_a_connection_being_made :: proc(t: ^testing.T) {
 	defer runik.close(&app)
 	testing.expect_value(t, suite.ask(&app, "GET /rows").status, 200)
 }
+
+// A database can stand still, as when its disk hangs: its connections stay open, the system takes what is sent to it, and
+// nothing comes back. Whoever waits for it hears 503 soon after the patience of the app, and the app goes on when it does.
+@(test)
+a_database_that_stands_still :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "still", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	far, far_url := far_away(url, 0)
+	defer stop_far(far)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, far_url), "")
+	defer runik.close(&app)
+	defer sync.atomic_store(&far.is_still, false) // before that: it waits for a connection that is being made
+	connect_first(&app)
+	testing.expect_value(t, suite.ask(&app, "GET /rows").status, 200)
+
+	// One that writes, and three that read, which can follow each other on the same connection.
+	turns: [4]runik.Turn
+	sync.atomic_store(&far.is_still, true)
+	since := time.tick_now()
+	for &turn, i in turns {
+		if i == 0 {
+			asks_by_hand(&app, &turn, 0, {verb = .Create, row = type_info_of(Row), table = app.tables[0], value = new_clone(Row{name = "still"})})
+		} else {
+			asks_by_hand(&app, &turn, 1, {verb = .Find, row = type_info_of(Row), table = app.tables[0], field = runik.EVERY_ROW, limit = 100})
+		}
+	}
+	most := app.patience + SILENCE
+	for &turn, i in turns {
+		for !turn.has_step && time.tick_since(since) < most + 3 * time.Second {
+			nbio.tick(10 * time.Millisecond)
+		}
+		testing.expectf(t, turn.has_step && turn.step == .Lost, "turn %d heard something: %v, %v", i, turn.has_step, turn.step)
+	}
+	testing.expectf(t, time.tick_since(since) >= most, "they heard that it is lost after %v", time.tick_since(since))
+
+	sync.atomic_store(&far.is_still, false)
+	status := 0
+	for since = time.tick_now(); status != 200 && time.tick_since(since) < 10 * time.Second; {
+		status = suite.ask(&app, "GET /rows").status
+	}
+	testing.expect_value(t, status, 200)
+
+	// When it is this thread that stood still, as on a machine that has slept, the answer is there, and it counts.
+	late: runik.Turn
+	asks_by_hand(&app, &late, 1, {verb = .Find, row = type_info_of(Row), table = app.tables[0], field = runik.EVERY_ROW, limit = 100})
+	time.sleep(most + 50 * time.Millisecond)
+	testing.expect(t, tick_until(&late.has_step))
+	testing.expect_value(t, late.step, runik.Step.Done)
+}
+
+// It can also stand still while a connection is made, after it has let the app in. That ends as well, and so whoever waits
+// for the connection hears 503, and the thread that makes it does not stay.
+@(test)
+a_database_that_stands_still_at_the_door :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "still_door", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	far, far_url := far_away(url, 0)
+	defer stop_far(far)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 300 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, limits_contract, fmt.tprintf("%s&application_name=still_door", far_url)), "")
+	defer runik.close(&app)
+	defer sync.atomic_store(&far.is_still, false)
+	wait_until_there :: proc(t: ^testing.T, admin: ^Database, n: string) {
+		how_many :: "select count(*) from pg_stat_activity where application_name = 'still_door' and query <> ''"
+		for since := time.tick_now(); tell(t, admin, how_many) != n && time.tick_since(since) < 5 * time.Second; {
+			time.sleep(time.Millisecond)
+		}
+	}
+	wait_until_there(t, &admin, "0") // the connection that made the tables
+	sync.atomic_store(&far.delay, 40 * time.Millisecond) // so that there is time to stop it on the way
+	line := lines_of((^Store)(app.held))[0]
+	open_line(line)
+	wait_until_there(t, &admin, "1") // it is let in, and prepares its statements
+	sync.atomic_store(&far.is_still, true)
+	since := time.tick_now()
+	for line.state == .Opening && time.tick_since(since) < 10 * time.Second {
+		nbio.tick(10 * time.Millisecond)
+	}
+	testing.expectf(t, line.state == .Down && time.tick_since(since) < 4 * time.Second, "after %v the line is %v", time.tick_since(since), line.state)
+	testing.expect(t, strings.contains(line.problem, "the database has said nothing for"), line.problem)
+}

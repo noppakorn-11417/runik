@@ -114,6 +114,7 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | A TLS handshake | 10 seconds | the connection ends |
 | A turn | 1,000 questions, 16 MB read, 16 MB written together with the answer, and the work that [the sandbox](#the-sandbox) counts | 500 |
 | One question | 5 seconds in the database | 500 |
+| A Postgres that says nothing while it has something to answer | 6 seconds, because it says so itself when a question has had its 5 | the connection breaks, see [below](#postgres) |
 | A turn that has the writing connection of SQLite | one second | 500 when a question is stopped, 503 when the handler took that long |
 | A lock in Postgres | half a second | the turn starts from nothing |
 | Turns that wait for a connection to Postgres | 5 seconds, and 8,192 on each thread | 503 |
@@ -155,7 +156,7 @@ Both adapters answer the same questions and pass the same tests. The contract de
 - **Many questions in one packet.** libpq is in pipeline mode. Short questions of many turns follow each other on one or two shared connections. The first goes out at once, and those that come while it is out go together, once in a round of the event loop. A question is short when Postgres lately had an answer within half a millisecond. A transaction or a long question has a connection to itself.
 - **No transaction for one question.** The first question of a turn that only reads goes out alone. When its handler asks a second one, both have to see the same moment. So the turn starts again in a snapshot, and later turns of this operation begin with one.
 - **Turns that lose.** Turns that write are serializable, so Postgres refuses one of two that are in each other's way. Those that lost go one after the other on their thread. One that has lost 8 times takes a lock that keeps all other writers of the app out, so nobody is in its way any more.
-- **A connection that breaks.** Every turn that waits for an answer on it gets a 503, and the next question that needs it makes a new one. When that fails, the thread makes none for 50 ms, and then for longer and longer, up to 2 seconds. A question that finds no connection meanwhile is a 503 at once.
+- **A connection that breaks.** Every turn that waits for an answer on it gets a 503, and the next question that needs it makes a new one. A server can also stand still, as when its disk hangs. Then its system still takes what is sent to it, so nothing looks broken. That is why a connection counts as broken when it has said nothing for too long. When that fails, the thread makes none for 50 ms, and then for longer and longer, up to 2 seconds. A question that finds no connection meanwhile is a 503 at once.
 
 ### SQLite
 

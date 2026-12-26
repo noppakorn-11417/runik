@@ -24,6 +24,7 @@ import "core:nbio"
 import "core:net"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -70,7 +71,8 @@ Line :: struct {
 	flushes:    bool,
 	is_held:    bool,
 	is_single:  bool, // held for one question
-	heard_at:   time.Tick,
+	heard_at:   time.Tick, // when the last question that was alone had its answer
+	silent_since: time.Tick, // when something came the last time, or when it was asked and had nothing to do before
 	trip:       time.Duration, // to the server and back, with nothing to do there
 	done:       queue.Queue(^Held), // turns that have all their answers, to go on with
 	problem:    string, // why it is down
@@ -131,6 +133,7 @@ Mine :: struct {
 	lane:         queue.Queue(^Held),
 	lane_is_busy: bool,
 	expiry:       ^nbio.Operation, // the one timer for all who wait, set for the one who waits longest
+	silence:      ^nbio.Operation, // and the one for all lines that have to answer
 	paces:        map[u64]Pace,
 	fits:         map[Fit_Key]^runik.Fit,
 	// After a connection that could not be made, none is tried before this.
@@ -157,6 +160,10 @@ TAKE_ALL :: "lock table runik_turns in exclusive mode"
 MOST_LINES :: 8 // of a thread, see share_lines
 SHARED :: 2 // so many of them are for short questions, which follow each other closely. One is always for the rest
 LOCK_AFTER :: 8
+// The server ends every statement when the patience of the app is over, and says so. So it has said something this much
+// later, unless it stands still: its disk hangs, or somebody has stopped it. The system still takes what is sent to it
+// then, so the connection looks as if it worked.
+SILENCE :: time.Second
 LONG :: 500 * time.Microsecond
 // Rows that come in one piece when a question may bring many. A libpq older than 17 has no pieces of many
 // rows, and then they come one at a time.
@@ -300,28 +307,27 @@ connect :: proc(o: ^Opening) {
 		// The shortest of three statements that ask nothing is the way there and back. A statement that is short
 		// for the server stays short, however far away it is.
 		o.trip = max(time.Duration)
-		for _ in 0 ..< 3 {
+		most := store.app.patience + SILENCE
+		for i := 0; i < 3 && o.problem == ""; i += 1 {
 			start := time.tick_now()
-			pq.clear(pq.exec(db.conn, ""))
+			pq.sendQuery(db.conn, "")
+			o.problem = hear_out(db.conn, most)
 			o.trip = min(o.trip, time.tick_since(start))
 		}
-		if _, err := sql(&db, store.session); err.message != "" {
-			o.problem = err.message
+		if o.problem == "" && store.session != "" {
+			pq.sendQuery(db.conn, strings.clone_to_cstring(store.session, context.temp_allocator))
+			o.problem = hear_out(db.conn, most)
 		}
 		for shape in store.shape_list {
 			if o.problem != "" {
 				break
 			}
-			result := pq.prepare(db.conn, shape.name, strings.clone_to_cstring(shape.text, context.temp_allocator), c.int(len(shape.params)), raw_data(shape.params))
-			if pq.resultStatus(result) != COMMAND_OK {
-				o.problem = result_fault(db.conn, result).message
-			}
-			pq.clear(result)
+			pq.sendPrepare(db.conn, shape.name, strings.clone_to_cstring(shape.text, context.temp_allocator), c.int(len(shape.params)), raw_data(shape.params))
+			o.problem = hear_out(db.conn, most)
 		}
 		if o.problem == "" {
-			if _, err := sql(&db, store.limits); err.message != "" {
-				o.problem = err.message
-			}
+			pq.sendQuery(db.conn, strings.clone_to_cstring(store.limits, context.temp_allocator))
+			o.problem = hear_out(db.conn, most)
 		}
 		if o.problem == "" {
 			pq.enterPipelineMode(db.conn)
@@ -333,6 +339,44 @@ connect :: proc(o: ^Opening) {
 	}
 	free_all(context.temp_allocator)
 	runik.call_there(o.loop, o, opened)
+}
+
+// hear_out waits for the answer to what was sent on a new connection, but for no longer than `most`, and says what is wrong.
+@(private = "file")
+hear_out :: proc(conn: rawptr, most: time.Duration) -> (problem: string) {
+	since := time.tick_now()
+	for {
+		for pq.isBusy(conn) != 0 {
+			left := most - time.tick_since(since)
+			if left <= 0 {
+				return fmt.aprintf(SAID_NOTHING, most)
+			}
+			something_came(net.TCP_Socket(pq.socket(conn)), left)
+			if pq.consumeInput(conn) == 0 {
+				return strings.trim_space(strings.clone_from_cstring(pq.errorMessage(conn)))
+			}
+		}
+		result := pq.getResult(conn)
+		if result == nil {
+			return
+		}
+		if pq.resultStatus(result) == FATAL_ERROR && problem == "" {
+			problem = result_fault(conn, result).message
+		}
+		pq.clear(result)
+	}
+}
+
+@(private = "file")
+SAID_NOTHING :: "the database has said nothing for %v"
+
+@(private = "file")
+something_came :: proc(socket: net.TCP_Socket, most: time.Duration) -> bool {
+	waits := posix.pollfd {
+		fd     = posix.FD(socket),
+		events = {.IN},
+	}
+	return posix.poll(&waits, 1, c.int((most + time.Millisecond - 1) / time.Millisecond)) > 0
 }
 
 // leave waits for the connections that are still made for this thread. A quick question goes to a line that is there and
@@ -476,6 +520,8 @@ send_off :: proc(line: ^Line, h: ^Held) {
 	queue.push_back(&line.expects, Expected{h, .End})
 	line.asked += 1
 	if line.asked == 1 {
+		line.silent_since = h.sent if h.ending == .No else time.tick_now()
+		watch_lines()
 		// A connection that broke is found by the reader, never here: the turn is in the middle of its question.
 		flush(line)
 	} else if !line.flushes {
@@ -722,6 +768,9 @@ hear :: proc(_: ^nbio.Operation, line: ^Line, connection: int) {
 			queue.pop_front(&line.expects)
 		}
 	}
+	if line.asked > 0 {
+		line.silent_since = time.tick_now()
+	}
 	listen(line)
 	go_on_with_done(line)
 }
@@ -931,6 +980,43 @@ watch_waiting :: proc(store: ^Store) {
 			}
 		}
 		watch_waiting(store)
+	})
+}
+
+// watch_lines sets the timer of the thread for the line that has been silent longest while it has to answer, unless it is
+// set. Then a line that has said nothing for too long is given up, and everybody who waits for it hears that it is lost.
+watch_lines :: proc() {
+	if my.silence != nil || my.store == nil {
+		return
+	}
+	most := my.store.app.patience + SILENCE
+	oldest: time.Tick
+	for line in my.lines {
+		if line.asked > 0 && (oldest == {} || time.tick_diff(line.silent_since, oldest) > 0) {
+			oldest = line.silent_since
+		}
+	}
+	if oldest == {} {
+		return
+	}
+	my.silence = nbio.timeout(max(most - time.tick_since(oldest), 0), proc(_: ^nbio.Operation) {
+		my.silence = nil
+		if my.store == nil {
+			return
+		}
+		most := my.store.app.patience + SILENCE
+		for line in my.lines {
+			if line.asked == 0 || time.tick_since(line.silent_since) < most {
+				continue
+			}
+			if something_came(line.socket, 0) {
+				// It was this thread that stood still, as when the machine has slept.
+				line.silent_since = time.tick_now()
+				continue
+			}
+			down(line, fmt.tprintf(SAID_NOTHING, most))
+		}
+		watch_lines()
 	})
 }
 

@@ -68,6 +68,7 @@ Libpq :: struct {
 	enterPipelineMode: proc "c" (conn: rawptr) -> c.int,
 	exitPipelineMode:  proc "c" (conn: rawptr) -> c.int,
 	prepare:           proc "c" (conn: rawptr, name, query: cstring, n: c.int, types: rawptr) -> rawptr,
+	sendQuery:         proc "c" (conn: rawptr, query: cstring) -> c.int,
 	sendPrepare:       proc "c" (conn: rawptr, name, query: cstring, n: c.int, types: rawptr) -> c.int,
 	describePrepared:  proc "c" (conn: rawptr, name: cstring) -> rawptr,
 	sendQueryPrepared: proc "c" (conn: rawptr, name: cstring, n: c.int, values: [^]rawptr, lengths, formats: [^]c.int, result_format: c.int) -> c.int,
@@ -753,10 +754,9 @@ close :: proc(app: ^runik.App) {
 		leave(app) // the loop of this thread may end after this
 		// What still waits on the event loop of this thread is too late from now on. The loops of other
 		// threads, and this one when the server has stopped, are gone already.
-		if my.expiry != nil {
-			nbio.remove(my.expiry)
-			my.expiry = nil
-		}
+		nbio.remove(my.expiry)
+		nbio.remove(my.silence)
+		my.expiry, my.silence = nil, nil
 		for line in my.lines {
 			if line.reader != nil {
 				nbio.remove(line.reader)

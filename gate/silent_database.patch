@@ -1,0 +1,15 @@
+Postgres stands still, and whoever has asked it something waits for it without an end.
+
+expect: test FAILED
+shows: :a_database_that_stands_still()] turn 0 heard something: false
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -521,7 +521,6 @@
+ 	line.asked += 1
+ 	if line.asked == 1 {
+ 		line.silent_since = h.sent if h.ending == .No else time.tick_now()
+-		watch_lines()
+ 		// A connection that broke is found by the reader, never here: the turn is in the middle of its question.
+ 		flush(line)
+ 	} else if !line.flushes {

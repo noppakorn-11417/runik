@@ -1,6 +1,7 @@
 package postgres
 
-// A database far away: a proxy that holds everything it passes on for a while, in both directions.
+// A database far away: a proxy that holds everything it passes on for a while, in both directions. It can also stand still:
+// then every connection stays open, a new one is taken, and nothing gets through.
 
 import "core:fmt"
 import "core:net"
@@ -13,7 +14,8 @@ import "core:time"
 Far :: struct {
 	listener: net.TCP_Socket,
 	server:   net.Endpoint,
-	delay:    time.Duration, // in each direction
+	delay:    time.Duration, // in each direction, of the connections from now on. Atomic
+	is_still: bool, // atomic
 }
 
 // far_away starts a proxy for the server of `url`, and gives the address of the database through it.
@@ -42,7 +44,7 @@ far_away :: proc(url: string, delay: time.Duration) -> (far: ^Far, far_url: stri
 			}
 			for ends in ([][2]net.TCP_Socket{{client, server}, {server, client}}) {
 				pipe := new(Pipe)
-				pipe^ = {from = ends[0], to = ends[1], delay = far.delay}
+				pipe^ = {far = far, from = ends[0], to = ends[1], delay = sync.atomic_load(&far.delay)}
 				thread.run_with_poly_data(pipe, read_pipe)
 				thread.run_with_poly_data(pipe, write_pipe)
 			}
@@ -58,6 +60,7 @@ stop_far :: proc(far: ^Far) {
 // Pipe is one direction of a connection. What comes in goes out `delay` later, in order.
 @(private = "file")
 Pipe :: struct {
+	far:      ^Far,
 	from, to: net.TCP_Socket,
 	delay:    time.Duration,
 	lock:     sync.Mutex,
@@ -106,6 +109,9 @@ write_pipe :: proc(pipe: ^Pipe) {
 		}
 		if wait := time.tick_diff(time.tick_now(), chunk.due); wait > 0 {
 			time.sleep(wait)
+		}
+		for sync.atomic_load(&pipe.far.is_still) {
+			time.sleep(5 * time.Millisecond)
 		}
 		net.send_tcp(pipe.to, chunk.data)
 		delete(chunk.data)
