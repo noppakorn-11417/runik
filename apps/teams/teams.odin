@@ -3,6 +3,8 @@ package teams
 import "../../runik"
 import "core:fmt"
 
+NO_SUCH_NOTE :: "this team has no such note"
+
 teams_session_of :: proc(caps: ^Teams_Session_Of_Caps, input: Teams_Session_Of_Request) -> (session: Session, err: Teams_Session_Of_Error) {
 	login := runik.read(&caps.logins, input.login, Logged_Out{"log in again"}) or_return
 	user := runik.read(&caps.users, login.user, Logged_Out{"this user is gone"}) or_return
@@ -48,10 +50,35 @@ team_notes_create :: proc(caps: ^Team_Notes_Create_Caps, input: Team_Notes_Creat
 
 team_notes_read :: proc(caps: ^Team_Notes_Read_Caps, input: Team_Notes_Read_Request) -> (answer: Team_Notes_Read_Answer, err: Team_Notes_Read_Error) {
 	note, found := runik.read(&caps.notes, input.id)
-	if !found || note.team != input.team {
-		return {}, No_Such_Note{"this team has no such note"}
+	if !is_note_of(note, found, input.team) {
+		return {}, No_Such_Note{NO_SUCH_NOTE}
 	}
 	return {etag = fmt.aprintf(`"%d"`, i64(note.id)), note = note}, nil
+}
+
+// is_note_of says whether a team has a note. A note of another team is as good as none.
+is_note_of :: proc(note: Note, found: bool, team: i64) -> bool {
+	return found && note.team == team
+}
+
+team_notes_keep_photo :: proc(caps: ^Team_Notes_Keep_Photo_Caps, input: Team_Notes_Keep_Photo_Request) -> Team_Notes_Keep_Photo_Error {
+	if note, found := runik.read(&caps.notes, input.id); !is_note_of(note, found, input.team) {
+		return No_Such_Note{NO_SUCH_NOTE}
+	}
+	_ = runik.execute(&caps.sql, #load("queries/forget_photo.sql", string), input.id) // there may have been none
+	runik.create(&caps.photos, Photo{note = input.id, contents = input.photo.contents, kind = input.photo.content_type, name = input.photo.filename})
+	return nil
+}
+
+// A photo never changes. Another one has another id, and with it another ETag.
+team_notes_photo :: proc(caps: ^Team_Notes_Photo_Caps, input: Team_Notes_Photo_Request) -> (answer: Team_Notes_Photo_Answer, err: Team_Notes_Photo_Error) {
+	if note, found := runik.read(&caps.notes, input.id); !is_note_of(note, found, input.team) {
+		return {}, No_Such_Note{NO_SUCH_NOTE}
+	}
+	for photo in runik.find(&caps.photos, "note", input.id) {
+		return {etag = fmt.aprintf(`"%d"`, i64(photo.id)), photo = {contents = photo.contents, content_type = photo.kind, filename = photo.name}}, nil
+	}
+	return {}, No_Photo{"this note has no photo"}
 }
 
 team_notes_live :: proc(caps: ^Team_Notes_Live_Caps, input: Team_Notes_Live_Request) -> []Note {

@@ -22,6 +22,9 @@ model NoMember is Failure<403, "no_member">;
 /** The team has no such note. */
 model NoSuchNote is Failure<404, "no_such_note">;
 
+/** Nobody has sent a photo of this note. */
+model NoPhoto is Failure<404, "no_photo">;
+
 enum Role {
   member,
   admin,
@@ -66,6 +69,16 @@ model Audit {
   operation: string;
   note: Note.id;
   program?: string;
+}
+
+/** The photo of a note. It has a table of its own, so that a list of notes does not bring all of them along. */
+@table("photos")
+model Photo {
+  id: Id;
+  @index note: Note.id;
+  contents: bytes;
+  kind?: string;
+  name?: string;
 }
 
 /** What the app knows of whoever asks. */
@@ -142,6 +155,23 @@ interface TeamNotes {
     @header etag: string;
     @body note: Note;
   } | NoMember | NoSuchNote;
+
+  /** Keeps the photo of a note, in the place of the one before. */
+  @put
+  @route("/{id}/photo")
+  @reads(Note, Photo)
+  @creates(Photo)
+  @deletes(Photo)
+  keepPhoto(@path team: int64, @path id: Note.id, @body photo: File): void | NoMember | NoSuchNote;
+
+  /** The photo of a note, as somebody has sent it. */
+  @get
+  @route("/{id}/photo")
+  @reads(Note, Photo)
+  photo(@path team: int64, @path id: Note.id): {
+    @header etag: string;
+    @body photo: File;
+  } | NoMember | NoSuchNote | NoPhoto;
 
   /** The newest notes of a team, and from then on every note that somebody makes. */
   @get

@@ -1,0 +1,18 @@
+# Ann is in team 7. The bytes of a photo are base64 here, and go to a browser as they are.
+2026-12-27T09:00:00Z	-	-	-	-	-	[["put","users",{"id":1,"email":"ann@example.com","password":"plain:eggs","role":"member"}],["put","logins",{"id":1001,"user":1,"made":"2026-12-25T08:00:00Z"}],["put","members",{"id":2001,"user":1,"team":7}],["put","notes",{"id":3001,"team":7,"title":"eggs"}],["put","notes",{"id":3002,"team":8,"title":"milk"}],["put","notes",{"id":3003,"team":7,"title":"bread"}]]
+2026-12-27T09:00:01Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3001}	404	{"error":"no_photo","message":"this note has no photo"}	-
+2026-12-27T09:00:02Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":7,"id":3001,"photo":{"filename":"eggs.png","contentType":"image/png","contents":"iVBORw=="}}	204	-	[["put","photos",{"id":5001,"note":3001,"contents":"iVBORw==","kind":"image/png","name":"eggs.png"}]]
+2026-12-27T09:00:03Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":7,"id":3003,"photo":{"contents":"AP8="}}	204	-	[["put","photos",{"id":5002,"note":3003,"contents":"AP8="}]]
+2026-12-27T09:00:04Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3001}	200	{"etag":"\"5001\"","photo":{"filename":"eggs.png","contentType":"image/png","contents":"iVBORw=="}}	-
+2026-12-27T09:00:05Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3003}	200	{"etag":"\"5002\"","photo":{"contents":"AP8="}}	-
+# Another one takes the place of the first, and of no other.
+2026-12-27T09:00:06Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":7,"id":3001,"photo":{"contentType":"image/webp","contents":"UklGRg=="}}	204	-	[["drop","photos",5001],["put","photos",{"id":5003,"note":3001,"contents":"UklGRg==","kind":"image/webp"}]]
+2026-12-27T09:00:07Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3001}	200	{"etag":"\"5003\"","photo":{"contentType":"image/webp","contents":"UklGRg=="}}	-
+2026-12-27T09:00:08Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3003}	200	{"etag":"\"5002\"","photo":{"contents":"AP8="}}	-
+# A note of another team is as good as none, and a stranger hears nothing at all.
+2026-12-27T09:00:09Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":7,"id":3002,"photo":{"contents":"AP8="}}	404	{"error":"no_such_note","message":"this team has no such note"}	-
+2026-12-27T09:00:10Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3002}	404	{"error":"no_such_note","message":"this team has no such note"}	-
+2026-12-27T09:00:11Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":7,"id":3009,"photo":{"contents":"AP8="}}	404	{"error":"no_such_note","message":"this team has no such note"}	-
+2026-12-27T09:00:12Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":7,"id":3009}	404	{"error":"no_such_note","message":"this team has no such note"}	-
+2026-12-27T09:00:13Z	{"login":1001,"user":1,"role":"member"}	PUT /teams/:team/notes/:id/photo	{"team":8,"id":3002,"photo":{"contents":"AP8="}}	403	{"error":"no_member","message":"this is not your team"}	-
+2026-12-27T09:00:14Z	{"login":1001,"user":1,"role":"member"}	GET /teams/:team/notes/:id/photo	{"team":8,"id":3002}	403	{"error":"no_member","message":"this is not your team"}	-

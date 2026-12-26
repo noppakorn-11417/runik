@@ -1,0 +1,5 @@
+
+# A new note has no photo yet, and says so with a 404. The fuzzer would take the note for lost.
+[[operations]]
+include-path = "/teams/{team}/notes/{id}/photo"
+checks.ensure_resource_availability.enabled = false

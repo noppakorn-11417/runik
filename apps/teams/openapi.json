@@ -426,6 +426,200 @@
         }
       }
     },
+    "/teams/{team}/notes/{id}/photo": {
+      "put": {
+        "operationId": "TeamNotes_keepPhoto",
+        "description": "Keeps the photo of a note, in the place of the one before.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Runik.Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful. "
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossSite"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoMember"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The team has no such note.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoSuchNote"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "*/*": {
+              "schema": {
+                "contentMediaType": "*/*"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "TeamNotes_photo",
+        "description": "The photo of a note, as somebody has sent it.",
+        "parameters": [
+          {
+            "name": "team",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Runik.Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "headers": {
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "contentMediaType": "*/*"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The client has this answer already."
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "There is no login, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Unauthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LoggedOut"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no member of this team, and hears nothing of its notes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoMember"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The team has no such note.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/NoSuchNote"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoPhoto"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/teams/{team}/notes/live": {
       "get": {
         "operationId": "TeamNotes_live",
@@ -746,6 +940,30 @@
           "not": {}
         },
         "description": "The team has no such note."
+      },
+      "NoPhoto": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "no_photo"
+            ],
+            "description": "What went wrong, for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for people."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "Nobody has sent a photo of this note."
       },
       "NoteMade": {
         "type": "object",

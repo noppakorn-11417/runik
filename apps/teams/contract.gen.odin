@@ -8,6 +8,7 @@ Login_Id :: distinct runik.Id
 Member_Id :: distinct runik.Id
 Note_Id :: distinct runik.Id
 Audit_Id :: distinct runik.Id
+Photo_Id :: distinct runik.Id
 
 Role :: enum {
 	member,
@@ -50,6 +51,15 @@ Audit :: struct {
 	program:   Maybe(string),
 }
 
+// The photo of a note. It has a table of its own, so that a list of notes does not bring all of them along.
+Photo :: struct {
+	id:       Photo_Id,
+	note:     Note_Id,
+	contents: runik.Bytes,
+	kind:     Maybe(string),
+	name:     Maybe(string),
+}
+
 // What the app knows of whoever asks.
 Session :: struct {
 	login: Login_Id,
@@ -71,6 +81,8 @@ Logged_Out :: distinct runik.Failure(401)
 No_Member :: distinct runik.Failure(403)
 // The team has no such note.
 No_Such_Note :: distinct runik.Failure(404)
+// Nobody has sent a photo of this note.
+No_Photo :: distinct runik.Failure(404)
 
 // step sessionOf
 // Looks up what is true now.
@@ -207,6 +219,48 @@ Team_Notes_Read_Answer :: struct {
 }
 Team_Notes_Read_Error :: union {No_Such_Note}
 
+// PUT /teams/:team/notes/:id/photo
+// Keeps the photo of a note, in the place of the one before.
+// Before it: member, which can answer No_Member.
+Team_Notes_Keep_Photo :: #type proc(caps: ^Team_Notes_Keep_Photo_Caps, input: Team_Notes_Keep_Photo_Request) -> Team_Notes_Keep_Photo_Error
+Team_Notes_Keep_Photo_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, Team_Notes_Keep_Photo_Error),
+	photos: runik.Cap(Photo, Photo_Id, {.Read, .Create, .Delete}, Team_Notes_Keep_Photo_Error),
+	sql:    runik.Sql({.Read, .Create, .Delete}, Team_Notes_Keep_Photo_Error),
+}
+Team_Notes_Keep_Photo_Request :: struct {
+	team:  i64,
+	id:    Note_Id,
+	photo: runik.File `from:"body"`,
+}
+Team_Notes_Keep_Photo_Error :: union {No_Such_Note}
+
+// GET /teams/:team/notes/:id/photo
+// The photo of a note, as somebody has sent it.
+// Before it: member, which can answer No_Member.
+// The client gets the header etag.
+Team_Notes_Photo :: #type proc(caps: ^Team_Notes_Photo_Caps, input: Team_Notes_Photo_Request) -> (Team_Notes_Photo_Answer, Team_Notes_Photo_Error)
+Team_Notes_Photo_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, Team_Notes_Photo_Error),
+	photos: runik.Cap(Photo, Photo_Id, {.Read}, Team_Notes_Photo_Error),
+	sql:    runik.Sql({.Read}, Team_Notes_Photo_Error),
+}
+Team_Notes_Photo_Request :: struct {
+	team: i64,
+	id:   Note_Id,
+}
+Team_Notes_Photo_Answer :: struct {
+	etag:  string `from:"header"`,
+	photo: runik.File `from:"body"`,
+}
+Team_Notes_Photo_Error :: union {No_Such_Note, No_Photo}
+
 // GET /teams/:team/notes/live
 // The newest notes of a team, and from then on every note that somebody makes.
 // Before it: member, which can answer No_Member.
@@ -250,6 +304,8 @@ contract :: proc(app: ^runik.App) {
 	runik.table(app, "notes", Note)
 	runik.index(app, Note, "team")
 	runik.table(app, "audits", Audit)
+	runik.table(app, "photos", Photo)
+	runik.index(app, Photo, "note")
 	runik.step(app, "step sessionOf", Teams_Session_Of, teams_session_of, every = "5m")
 	runik.step(app, "step member", Teams_Member, teams_member)
 	runik.step(app, "step audit", Teams_Audit, teams_audit)
@@ -258,6 +314,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, status = 201, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
 	runik.route(app, "GET /teams/:team/notes/:id", Team_Notes_Read, team_notes_read, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.route(app, "PUT /teams/:team/notes/:id/photo", Team_Notes_Keep_Photo, team_notes_keep_photo, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.route(app, "GET /teams/:team/notes/:id/photo", Team_Notes_Photo, team_notes_photo, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "GET /teams/:team/notes/live", Team_Notes_Live, team_notes_live, takes = {.Cookie}, login = "/login.html", hears = {Note_Made}, before = {"member"})
 	runik.route(app, "WS /teams/:team/notes/search", Team_Notes_Search, team_notes_search, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.queries(app, #load_directory("queries"))
