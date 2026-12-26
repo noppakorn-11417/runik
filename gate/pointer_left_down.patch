@@ -1,6 +1,6 @@
 A run that was stopped at a question leaves the pointer of its stack down there, and the next turn begins below that. After some of them no stack is left.
 
-expect: test FAILED
+expect: test FAILED, stories FAILED
 first: runik/sandbox_test
 shows: :a_deep_handler_runs_again_with_more_of_the_stack()]
 
