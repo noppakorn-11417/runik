@@ -1,0 +1,18 @@
+A WebSocket over HTTPS ends without a word of TLS, which looks to the client as if somebody on the way had cut it off.
+
+expect: test FAILED
+shows: behind the close frame came More with 0 bytes, code 1
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -293,9 +293,7 @@
+ 	if .Gone in c.flags {
+ 		return
+ 	}
+-	if c.tls != nil {
+-		c.tls.provider.vtable.end_now(c.tls)
+-	}
++
+ 	if .Silent in c.flags || net.shutdown(c.socket, .Send) != nil {
+ 		close(c)
+ 		return

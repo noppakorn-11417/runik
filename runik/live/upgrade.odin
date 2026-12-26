@@ -13,7 +13,6 @@ Wish :: struct {
 		Open,          // it wants one, and all that belongs to that is there
 		Wrong,         // it wants one, and `why` says what is wrong with that
 		Other_Version, // of the protocol. The answer has to name version 13
-		Not_Here,      // it came over HTTPS, where there are none yet
 	},
 	why:    string,
 	accept: [28]u8, // proves to the client that its request was understood
@@ -35,11 +34,6 @@ wish_of :: proc(ctx: ^http.Ctx) -> (wish: Wish) {
 	}
 	h := &ctx.req.headers
 	if !is_wanted(ctx) {
-		return
-	}
-	if http.is_https(ctx) {
-		wish.kind = .Not_Here
-		wish.why = "WebSockets are only there without HTTPS so far"
 		return
 	}
 	wish.kind = .Wrong
@@ -102,14 +96,17 @@ take_over :: proc(ctx: ^http.Ctx, err: http.Send_Error) {
 		end(c) // the server has the socket, and closes it
 		return
 	}
-	socket, early, no_memory := http.connection_detach(ctx, runtime.heap_allocator())
+	socket, tls, early, no_memory := http.connection_detach(ctx, runtime.heap_allocator())
 	if no_memory != nil {
 		end(c)
 		return
 	}
 	defer delete(early, runtime.heap_allocator())
-	c.socket = socket
+	c.socket, c.tls = socket, tls
 	c.flags -= {.Opening}
+	if tls != nil {
+		c.flags += {.Unread} // nobody knows, so the first read has a look
+	}
 	c.opened = now()
 	c.heard = c.opened
 	start_heartbeat(c.address.hub.period)

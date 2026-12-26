@@ -1,0 +1,16 @@
+Over TLS somebody sends nothing but pongs, and faster than they are read. Meanwhile nobody else on this thread gets anything.
+
+expect: test FAILED
+first: runik/live
+shows: :who_only_sends_pongs_has_a_turn_like_others()]
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -209,7 +209,6 @@
+ 		switch event.kind {
+ 		case .More:
+ 			// This counts as well: a client may send nothing but pongs, and faster than they are read.
+-			count += 1
+ 			if .Unread not_in c.flags || !fill(c) {
+ 				break messages
+ 			}

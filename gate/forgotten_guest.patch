@@ -6,22 +6,22 @@ shows: and not the message of 4 bytes
 
 --- a/runik/http/server.odin
 +++ b/runik/http/server.odin
-@@ -1262,18 +1262,11 @@
- 
- 	socket = c.socket
+@@ -1271,18 +1271,11 @@
+ 		tls = &c._tls.conn
+ 	}
  	_connection_release(c)
 -	_td.detached += 1
--	_td.held += CONNECTION_HOLDS
+-	_td.held += _holds(tls != nil)
 -	sync.atomic_add_explicit(&_td.s._connections, 1, .Relaxed)
  	return
  }
  
- /* Says that a connection which `connection_detach` gave away is over. Call it on the thread of that connection. */
- connection_over :: proc() {
+ /* Closes a connection that `connection_detach` gave away. Call it on the thread of that connection. */
+ connection_over :: proc(socket: nbio.TCP_Socket, tls: ^nbio_tls.Connection) {
 -	assert(_td.detached > 0, "connection_over without a connection that was detached on this thread")
 -	_td.detached -= 1
--	_td.held -= CONNECTION_HOLDS
+-	_td.held -= _holds(tls != nil)
 -	sync.atomic_sub_explicit(&_td.s._connections, 1, .Relaxed)
+ 	_close_socket(socket, container_of(tls, _Tls, "conn") if tls != nil else nil)
  }
  
- /* Whether the memory of this thread still has room for somebody who stays, see `Options.memory`. */

@@ -2,12 +2,12 @@
 package live
 
 import "base:runtime"
+import "core:c"
 import "core:fmt"
 import "core:math/rand"
 import "core:mem"
 import "core:nbio"
 import "core:net"
-import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -18,7 +18,6 @@ import "core:time"
 
 import http "../http"
 import nbio_tls "../http/nbio_tls"
-import "../https"
 import "../ws"
 
 // Trial is a server with one thread, and an address whose messages all come back.
@@ -73,7 +72,7 @@ start :: proc(trial: ^Trial) {
 			port                 = 0,
 			thread_count         = max(trial.threads, 1),
 			handlers             = trial.line[:],
-			tls                  = trial.tls,
+			tls                  = certificate_of_tests() if OVER_TLS else {},
 			memory               = trial.memory,
 			thread_closing       = leave_all,
 			thread_deinitializer = forget_all,
@@ -113,7 +112,6 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		return
 	case .Wrong:         ctx.res.status = .Bad_Request
 	case .Other_Version: ctx.res.status = .Upgrade_Required
-	case .Not_Here:      ctx.res.status = .Not_Implemented
 	}
 	http.respond_plain(ctx, wish.why)
 }
@@ -133,32 +131,24 @@ REQUEST :: "GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websock
 
 // Client is a WebSocket from the other side. It waits, and can do everything wrong.
 Client :: struct {
-	socket: net.TCP_Socket,
-	codec:  ws.Decoder,
-	buf:    [dynamic]u8,
-}
-
-dial :: proc(trial: ^Trial) -> net.TCP_Socket {
-	socket, err := net.dial_tcp(net.Endpoint{net.IP4_Loopback, trial.port})
-	fmt.assertf(err == nil, "%v", err)
-	_ = net.set_option(socket, .Receive_Timeout, 10 * time.Second)
-	_ = net.set_option(socket, .Send_Timeout, 10 * time.Second)
-	return socket
+	using line: Line,
+	codec:      ws.Decoder,
+	buf:        [dynamic]u8,
 }
 
 // connect asks for a WebSocket. `more` goes out in the same packet as the request.
 connect :: proc(t: ^testing.T, trial: ^Trial, more: []u8 = nil, path := "/", loc := #caller_location) -> (c: Client) {
-	c.socket = dial(trial)
+	c.line = dial(trial)
 	c.codec.flags = {.Client}
 	asks, _ := strings.replace(REQUEST, "/", path, 1, context.temp_allocator)
 	request := slice.concatenate([][]u8{transmute([]u8)asks, more}, context.temp_allocator)
-	_, err := net.send_tcp(c.socket, request)
-	testing.expect(t, err == nil, loc = loc)
+	_, went := write_to(c, request)
+	testing.expect(t, went, loc = loc)
 	head: strings.Builder
 	strings.builder_init(&head, context.temp_allocator)
 	for !strings.has_suffix(strings.to_string(head), "\r\n\r\n") {
 		one: [1]u8
-		n, _ := net.recv_tcp(c.socket, one[:])
+		n, _ := read_from(c, one[:])
 		if n == 0 {
 			break
 		}
@@ -169,25 +159,38 @@ connect :: proc(t: ^testing.T, trial: ^Trial, more: []u8 = nil, path := "/", loc
 	return
 }
 
+// set_buffers says how much the kernel keeps for a socket. net.set_option hands Linux an address in place of the number, and
+// then a buffer gets as large as the kernel allows.
+set_buffers :: proc(socket: net.TCP_Socket, received := 0, sent := 0) {
+	set :: proc(socket: net.TCP_Socket, option: posix.Sock_Option, size: int) {
+		size := c.int(size)
+		if size > 0 {
+			posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, option, &size, size_of(size))
+		}
+	}
+	set(socket, .RCVBUF, received)
+	set(socket, .SNDBUF, sent)
+}
+
 // stuff sends the same frame again and again to a server whose answers nobody reads, for a moment or until it takes no
 // more. It says how many it took, and what is left of the last one. macOS always takes a little more: there the kernel
 // lets the queues of a socket grow beyond every limit.
 stuff :: proc(c: ^Client, one: []u8) -> (sent: int, rest: []u8) {
-	_ = net.set_option(c.socket, .Receive_Buffer_Size, 32 * mem.Kilobyte)
-	_ = net.set_option(c.socket, .Send_Timeout, 100 * time.Millisecond)
+	set_buffers(c.socket, received = 32 * mem.Kilobyte)
+	be_patient(c, 100 * time.Millisecond)
 	for began := time.tick_now(); time.tick_since(began) < 300 * time.Millisecond; sent += 1 {
-		if n, err := net.send_tcp(c.socket, one); err != nil {
+		if n, went := write_to(c, one); !went {
 			rest = one[n:]
 			break
 		}
 	}
-	_ = net.set_option(c.socket, .Send_Timeout, 10 * time.Second)
+	be_patient(c, 10 * time.Second)
 	return
 }
 
 say :: proc(c: ^Client, bytes: []u8) -> bool {
-	_, err := net.send_tcp(c.socket, bytes)
-	return err == nil
+	_, went := write_to(c, bytes)
+	return went
 }
 
 hang_up :: proc(c: ^Client, reset := false) {
@@ -195,7 +198,7 @@ hang_up :: proc(c: ^Client, reset := false) {
 		linger := posix.linger{l_onoff = 1}
 		posix.setsockopt(posix.FD(c.socket), posix.SOL_SOCKET, .LINGER, &linger, size_of(linger))
 	}
-	net.close(c.socket)
+	drop(c)
 	delete(c.buf)
 }
 
@@ -214,9 +217,9 @@ hear :: proc(c: ^Client) -> ws.Event {
 		ws.move_to(&c.codec, raw_data(bigger), u32(size))
 		delete(c.buf)
 		c.buf = bigger
-		n, err := net.recv_tcp(c.socket, c.buf[int(c.codec.tail):])
-		if err != nil || n == 0 {
-			return {kind = .More, code = 1 if err != nil else 0}
+		n, is_fine := read_from(c, c.buf[int(c.codec.tail):])
+		if n == 0 {
+			return {kind = .More, code = 0 if is_fine else 1}
 		}
 		c.codec.tail += u32(n)
 	}
@@ -481,7 +484,7 @@ who_ends_their_half_still_gets_the_answers :: proc(t: ^testing.T) {
 		for _ in 0 ..< 5 {
 			say(c, frame(BINARY, big))
 		}
-		net.shutdown(c.socket, .Send)
+		end_half(c)
 		free_all(context.temp_allocator)
 	})
 	time.sleep(100 * time.Millisecond)
@@ -534,7 +537,8 @@ an_announcement_takes_no_memory :: proc(t: ^testing.T) {
 	}
 	time.sleep(50 * time.Millisecond)
 	each := (sync.atomic_load(&trial.server.threads[0].held) - before) / (len(clients) - 1)
-	testing.expectf(t, each <= 16 * mem.Kilobyte, "%M are kept for each client that has sent 100 bytes", each)
+	most := 40 * mem.Kilobyte if OVER_TLS else 16 * mem.Kilobyte // the connection itself counts as 32 or 8 of them
+	testing.expectf(t, each <= most, "%M are kept for each client that has sent 100 bytes", each)
 	for &c in clients {
 		hang_up(&c)
 	}
@@ -546,6 +550,11 @@ an_announcement_takes_no_memory :: proc(t: ^testing.T) {
 @(test)
 every_way_to_leave_is_noticed :: proc(t: ^testing.T) {
 	trial: Trial
+	when ODIN_OS == .Darwin {
+		// When somebody resets a connection while much of what they sent is on its way, this kernel may take no notice, and has
+		// them as connected for good. Then only the heartbeat finds out.
+		trial.hub.period = 400 * time.Millisecond
+	}
 	start(&trial)
 	defer stop(t, &trial)
 	n := 0
@@ -561,7 +570,7 @@ every_way_to_leave_is_noticed :: proc(t: ^testing.T) {
 					}
 					time.sleep(pause)
 					if how == 2 {
-						net.shutdown(c.socket, .Send)
+						end_half(c)
 					}
 					hang_up(&c, reset = how == 1)
 					n += 1
@@ -745,7 +754,7 @@ who_gives_no_sign_of_life_is_closed :: proc(t: ^testing.T) {
 	if ODIN_OS == .Linux {
 		stuff(&stuck, frame(BINARY, bytes_of(100_000)))
 	}
-	_ = net.set_option(leaves.socket, .Receive_Buffer_Size, 32 * mem.Kilobyte)
+	set_buffers(leaves.socket, received = 32 * mem.Kilobyte)
 	for _ in 0 ..< 9 {
 		say(&leaves, frame(BINARY, bytes_of(100_000)))
 	}
@@ -886,17 +895,17 @@ a_message_that_has_begun_has_to_end :: proc(t: ^testing.T) {
 	expect_message(t, &c, message)
 }
 
-// answer_to is the status that somebody gets who asks for a WebSocket, on a connection of their own or on `socket`.
-answer_to :: proc(trial: ^Trial, socket: net.TCP_Socket = 0) -> string {
-	socket, is_own := socket, socket == 0
+// answer_to is the status that somebody gets who asks for a WebSocket, on a connection of their own or on `line`.
+answer_to :: proc(trial: ^Trial, line := Line{}) -> string {
+	line, is_own := line, line == {}
 	if is_own {
-		socket = dial(trial)
+		line = dial(trial)
 	}
-	net.send_tcp(socket, transmute([]u8)string(REQUEST))
+	write_to(line, transmute([]u8)string(REQUEST))
 	buf: [1024]u8
-	n, _ := net.recv_tcp(socket, buf[:])
+	n, _ := read_from(line, buf[:])
 	if is_own {
-		net.close(socket)
+		drop(line)
 	}
 	return strings.clone(string(buf[9:12]) if n > 12 else "", context.temp_allocator)
 }
@@ -993,32 +1002,6 @@ a_thousand_hear_of_the_end :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(began) < 900 * time.Millisecond, "it took %v", time.tick_since(began))
 }
 
-// HTTPS has no WebSockets yet. Who asks there hears that, and the app goes on.
-@(test)
-over_https_the_answer_is_no :: proc(t: ^testing.T) {
-	dir, dir_err := os.make_directory_temp("", "runik-live-*", context.temp_allocator)
-	testing.expect(t, dir_err == nil)
-	defer os.remove_all(dir)
-	key, crt := fmt.tprintf("%s/server.key", dir), fmt.tprintf("%s/server.crt", dir)
-	state, _, stderr, err := os.process_exec({command = {"openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=x", "-keyout", key, "-out", crt}}, context.temp_allocator)
-	testing.expectf(t, err == nil && state.exit_code == 0, "openssl cannot make a certificate: %v %s", err, stderr)
-	certificate: https.Certificate
-	defer https.close(&certificate)
-	testing.expect_value(t, https.open(&certificate, crt, key), "")
-
-	trial := Trial{tls = certificate.provider}
-	start(&trial)
-	defer stop(t, &trial)
-	for _ in 0 ..< 2 {
-		// It has to end soon: a child has the sockets of all tests that run now, and those stay open as long as it lives.
-		request, _ := strings.replace(REQUEST, "Connection: Upgrade", "Connection: close, Upgrade", 1, context.temp_allocator)
-		ask := fmt.tprintf("printf '%%b' '%s' | openssl s_client -quiet -connect 127.0.0.1:%d 2>/dev/null", request, trial.port)
-		_, answer, _, _ := os.process_exec({command = {"sh", "-c", ask}}, context.temp_allocator)
-		testing.expectf(t, strings.has_prefix(string(answer), "HTTP/1.1 501"), "%q", answer)
-	}
-	free_all(context.temp_allocator)
-}
-
 @(test)
 a_wrong_request_gets_no_websocket :: proc(t: ^testing.T) {
 	trial: Trial
@@ -1049,12 +1032,12 @@ a_wrong_request_gets_no_websocket :: proc(t: ^testing.T) {
 			{replace("\r\n\r\n", "\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "400"},
 			{"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "200"},
 		}) {
-		socket := dial(&trial)
-		net.send_tcp(socket, transmute([]u8)c[0])
+		line := dial(&trial)
+		write_to(line, transmute([]u8)c[0])
 		buf: [1024]u8
-		n, _ := net.recv_tcp(socket, buf[:])
+		n, _ := read_from(line, buf[:])
 		testing.expectf(t, n > 12 && string(buf[9:12]) == c[1], "%q got %q and not %s", c[0], buf[:n], c[1])
-		net.close(socket)
+		drop(line)
 	}
 	free_all(context.temp_allocator)
 }

@@ -312,6 +312,11 @@ CONNECTION_HOLDS     :: 8 * mem.Kilobyte
 @(private="file")
 TLS_CONNECTION_HOLDS :: 32 * mem.Kilobyte
 
+@(private="file")
+_holds :: proc(is_tls: bool) -> int {
+	return is_tls ? TLS_CONNECTION_HOLDS : CONNECTION_HOLDS
+}
+
 // _has_room says whether the request of `c` may go on. All requests of a thread together may hold `Options.memory`.
 // Without that, clients that send a lot, and never the end of it, take all the memory of the machine.
 //
@@ -991,7 +996,7 @@ _take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint
 	c, err := xar.push(&thread.connections, Connection{
 		socket = client,
 		remote = remote,
-		holds  = is_tls ? TLS_CONNECTION_HOLDS : CONNECTION_HOLDS,
+		holds  = _holds(is_tls),
 	})
 	if err != nil {
 		log.errorf("http[t=%v][c=%v]: msg=\"failed to push connection\", err=%v", thread.id, client, err)
@@ -1244,11 +1249,12 @@ remote_endpoint :: proc(ctx: ^Ctx) -> nbio.Endpoint {
 
 /*
 Removes the connection from the server pool without closing the socket, returning the underlying
-`socket` and a copy of any unread bytes still buffered in `c.scanner`.
+`socket` and a copy of any unread bytes still buffered in `c.scanner`. Over TLS, `tls` is what has to read and write the
+socket, through its provider, and it may have read more than it has given to the server.
 
 Requires no in-flight sends (`res._sends == 0`), and `allocator` must not be the connection's
 `transaction_allocator` or `temp_allocator` (both are destroyed on detach). Runs any registered
-`response_defer` callbacks; on success, the caller takes ownership of closing `socket` and freeing
+`response_defer` callbacks; on success, the caller takes ownership of `socket`, which `connection_over` closes, and of
 `buffered`. On allocation error, the connection is closed and destroyed so it cannot be orphaned;
 in either case `ctx` must not be touched afterwards.
 
@@ -1256,11 +1262,11 @@ The connection still belongs to its thread. Until `connection_over` it counts wh
 threads, what it takes counts with the memory of the requests, and the thread does not end before it.
 */
 @(require_results)
-connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, buffered: []byte, err: runtime.Allocator_Error) {
+connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket: nbio.TCP_Socket, tls: ^nbio_tls.Connection, buffered: []byte, err: runtime.Allocator_Error) {
 	c := _connection_of_context(ctx)
 	assert(c.res._sends == 0, "cannot detach connection while sends are in flight")
 	assert(c.curr_recv == nil || c.curr_recv.type != .Recv, "cannot detach connection while a recv is in flight")
-	assert(c._tls == nil, "cannot detach a TLS connection")
+	assert(c._tls == nil || !c._tls.receiving, "cannot detach connection while a recv is in flight")
 	assert(allocator.data != &c.temp_arena && allocator.data != &c.transaction_arena, "cannot allocate detached buffer from connection's arena")
 
 	unread := c.scanner.buf[c.scanner.read_head:c.scanner.write_head]
@@ -1274,19 +1280,23 @@ connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket:
 	}
 
 	socket = c.socket
+	if c._tls != nil {
+		tls = &c._tls.conn
+	}
 	_connection_release(c)
 	_td.detached += 1
-	_td.held += CONNECTION_HOLDS
+	_td.held += _holds(tls != nil)
 	sync.atomic_add_explicit(&_td.s._connections, 1, .Relaxed)
 	return
 }
 
-/* Says that a connection which `connection_detach` gave away is over. Call it on the thread of that connection. */
-connection_over :: proc() {
+/* Closes a connection that `connection_detach` gave away. Call it on the thread of that connection. */
+connection_over :: proc(socket: nbio.TCP_Socket, tls: ^nbio_tls.Connection) {
 	assert(_td.detached > 0, "connection_over without a connection that was detached on this thread")
 	_td.detached -= 1
-	_td.held -= CONNECTION_HOLDS
+	_td.held -= _holds(tls != nil)
 	sync.atomic_sub_explicit(&_td.s._connections, 1, .Relaxed)
+	_close_socket(socket, container_of(tls, _Tls, "conn") if tls != nil else nil)
 }
 
 /* Whether the request came over TLS. */

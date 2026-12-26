@@ -440,6 +440,7 @@ test :: proc() -> Step {
 	tests = {ODIN, "test", "runik/live"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/live_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/live_test_asan"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-define:LIVE_OVER_TLS=true", "-out:build/live_test_tls"}))
 	// It fails when a kind of mistake in SQL is no longer made.
 	expect(&problems, odin({ODIN, "test", "tools/mistakes"}, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/mistakes_test"}))
 	if database != "" {

@@ -1,6 +1,7 @@
 OpenSSL reads on for as long as a client sends new keys, and meanwhile the thread answers nobody else.
 
 expect: test FAILED
+first: runik/https
 shows: :who_only_changes_keys_keeps_nobody()]
 
 --- a/runik/https/https.odin

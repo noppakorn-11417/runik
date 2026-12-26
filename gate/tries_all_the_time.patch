@@ -1,0 +1,17 @@
+TLS has to send something before it can read on. The thread waits for something to read, which is there, and tries again at once
+and for ever.
+
+expect: test FAILED
+shows: :who_takes_no_keys_costs_nothing()]
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -49,7 +49,7 @@
+ 		}
+ 	}
+ 	events := nbio.Poll_Events{.Receive}
+-	if .Sends_First in c.flags {
++	if .Sends_First in c.flags && c.socket == {} {
+ 		if c.writing != nil {
+ 			return // that waits for the same, and comes back here
+ 		}

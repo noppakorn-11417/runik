@@ -349,9 +349,6 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
 		if server.tls_socket != {} {
 			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
-			if (^App)(context.user_ptr).has_sockets {
-				fmt.eprintln("runik: WebSockets are only there without HTTPS so far. Whoever asks for one on this port gets a 501")
-			}
 		}
 	}, https, o.token_keys)
 }

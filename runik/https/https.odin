@@ -325,6 +325,9 @@ VTABLE := nbio_tls.Provider_VTable {
 	recv               = recv,
 	close              = close_connection,
 	cancel             = cancel,
+	recv_now           = recv_now,
+	send_now           = send_now,
+	end_now            = end_now,
 }
 
 @(private)
@@ -703,6 +706,58 @@ step_tx :: proc(st: ^State, now: bool) {
 	}
 	nbio_tls._buf_list_destroy(&st.tx_bufs, st.allocator)
 	done_io(st, &st.tx, st.tx.n, nil, now)
+}
+
+@(private)
+recv_now :: proc(conn: ^nbio_tls.Connection, buf: []byte) -> (n: int, more: bool, wants: nbio.Poll_Events, err: nbio_tls.Error) {
+	st := (^State)(conn.handle)
+	if .Fatal in st.flags {
+		return 0, false, {}, nbio_tls.TLS_Error.Closed
+	}
+	fresh(st)
+	got := ssl.SSL_read(st.ssl, raw_data(buf), c.int(min(len(buf), int(max(i32)))))
+	if got > 0 {
+		return int(got), ssl.SSL_has_pending(st.ssl) == 1, {}, nil
+	}
+	wants, err = wanted(st, got)
+	return
+}
+
+@(private)
+send_now :: proc(conn: ^nbio_tls.Connection, buf: []byte) -> (n: int, wants: nbio.Poll_Events, err: nbio_tls.Error) {
+	st := (^State)(conn.handle)
+	if .Fatal in st.flags {
+		return 0, {}, nbio_tls.TLS_Error.Closed
+	}
+	for n < len(buf) {
+		fresh(st)
+		took := ssl.SSL_write(st.ssl, raw_data(buf[n:]), c.int(min(len(buf) - n, int(max(i32))))) // one record
+		if took <= 0 {
+			wants, err = wanted(st, took)
+			return
+		}
+		n += int(took)
+	}
+	return
+}
+
+@(private)
+wanted :: proc(st: ^State, ret: c.int) -> (wants: nbio.Poll_Events, err: nbio_tls.Error) {
+	want: c.int
+	if want, err = failed(st, ret); err != nil {
+		return
+	}
+	return {.Send} if want == SSL_ERROR_WANT_WRITE else {.Receive}, nil
+}
+
+@(private)
+end_now :: proc(conn: ^nbio_tls.Connection) {
+	st := (^State)(conn.handle)
+	if .Fatal not_in st.flags {
+		ssl.ERR_clear_error()
+		ssl.SSL_shutdown(st.ssl)
+		ssl.ERR_clear_error()
+	}
 }
 
 @(private)

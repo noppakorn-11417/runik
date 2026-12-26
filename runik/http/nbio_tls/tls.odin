@@ -1,8 +1,9 @@
 #+vet explicit-allocators
 #+build !js
 // Altered: this is core/nbio/tls/tls.odin of pull request 8947 of Odin (https://github.com/odin-lang/Odin/pull/8947,
-// commit d9368ce), with only what core:http/server and a provider call. The rest is left out, nothing else is
-// changed. Once Odin has core:nbio/tls, the import of this folder becomes `core:nbio/tls` and the folder goes.
+// commit d9368ce), with only what core:http/server and a provider call. The rest is left out. Added are `recv_now`,
+// `send_now` and `end_now` of a provider, for WebSockets. Once Odin has core:nbio/tls with something like them, the
+// import of this folder becomes `core:nbio/tls` and the folder goes.
 package nbio_tls
 
 import "base:runtime"
@@ -76,6 +77,18 @@ Provider_VTable :: struct {
 	// (e.g. `"h2"`, `"http/1.1"`), or `""` if none was negotiated. The returned string is
 	// valid until `conn` is destroyed.
 	alpn_protocol:      proc(conn: ^Connection) -> string,
+
+	// For somebody who waits for the socket themselves (nil if unsupported). These three wait for nothing and call nobody,
+	// and none of the operations above may be in flight on `conn`. When nothing came or not everything went, `wants` is
+	// what the socket has to be ready for before another try makes sense. That is not always what one would think: TLS may
+	// have to send something before it can read on, and to read before it can send.
+	//
+	// `more` says that there may be more to read, although the socket knows of nothing. What is sent again after `wants`
+	// has to begin with the same bytes.
+	recv_now:           proc(conn: ^Connection, buf: []byte) -> (n: int, more: bool, wants: nbio.Poll_Events, err: Error),
+	send_now:           proc(conn: ^Connection, buf: []byte) -> (n: int, wants: nbio.Poll_Events, err: Error),
+	// Says close_notify, if the socket takes it now. The socket stays open.
+	end_now:            proc(conn: ^Connection),
 }
 
 // Handle to a configured TLS backend. Safe to share across threads and connections;
