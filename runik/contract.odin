@@ -268,6 +268,7 @@ Route :: struct {
 	number:   int, // of the operation in the contract, from 0
 	pattern:  string, // "GET /notes/:id", also the name of the operation in a story
 	method:   string,
+	messages: bool, // "WS /echo": its address is a WebSocket, and every message a turn of it. The method is the one of the request that asks for that
 	path:     string,
 	name:     string, // of the handler
 	handler:  rawptr,

@@ -41,7 +41,7 @@ set_cookie :: proc(app: ^App, ctx: ^http.Ctx, token: string, life: Time) {
 finish_login :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	context.allocator = context.temp_allocator
 	app := t.app
-	if t.failure != nil && t.order[t.place].keeps == AS_CALLER {
+	if login_is_over(t) {
 		if t.by == .Cookie {
 			set_cookie(app, ctx, "", 0)
 		}
@@ -53,13 +53,19 @@ finish_login :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	token, has_one := t.out.cookie.?
 	life := app.token.life
 	if !has_one && t.renewed != nil && t.by == .Cookie {
-		claims, _ := write_claims(&app.token, {t.renewed, t.now, t.ends}) // conclude has looked whether that fits
+		claims, _ := write_claims(&app.token, {caller = t.renewed, made = t.now, ends = t.ends}) // conclude has looked whether that fits
 		token, life, has_one = seal_token(app, claims), t.ends - t.now, true
 	}
 	if has_one {
 		t.out.is_secret = true
 		set_cookie(app, ctx, token, life)
 	}
+}
+
+// login_is_over says whether a turn has ended because the step that looks up a login has failed.
+@(private)
+login_is_over :: proc(t: ^Turn) -> bool {
+	return t.failure != nil && t.order[t.place].keeps == AS_CALLER
 }
 
 // is_sent_to_login is for the answer to a request where nobody knows who sends it. A browser that asked for a page gets

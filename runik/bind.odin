@@ -44,8 +44,37 @@ request_type :: proc(r: ^Route) -> ^runtime.Type_Info {
 	return type_info_of(r.input if r.input != nil else typeid_of(Nothing))
 }
 
+// wrong_address says what is wrong with the path or the query of a request that brings no body yet, because it asks for a
+// WebSocket. The rest of the input comes with each message.
+@(private)
+wrong_address :: proc(r: ^Route, target: string) -> (problem: string) {
+	path, _, query := strings.partition(target, "?")
+	type := request_type(r)
+	fields := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
+	input := new_value(type)
+	given := make([]bool, fields.field_count)
+	reader: Reader
+	if !read_parts(&reader, r, fields, input, given, path, query, nil) {
+		return reader.problem
+	}
+	comes_later := make([]bool, fields.field_count)
+	for field, i in r.fields {
+		comes_later[i] = field.place != "query" && !in_path(r, field.name)
+		given[i] ||= comes_later[i]
+	}
+	if !nothing_missing(&reader, fields, input, given) {
+		return reader.problem
+	}
+	for is_later, i in comes_later {
+		if problem == "" && !is_later {
+			problem = broken_field(fields, i, input)
+		}
+	}
+	return
+}
+
 @(private = "file")
-read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query, body: string) -> bool {
+read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, path, query: string, body: Maybe(string)) -> bool {
 	if r.shape != 0 {
 		values := path
 		for name in r.parts {
@@ -57,7 +86,7 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 	}
 
 	if !has_body(r) {
-		if strings.trim_space(body) != "" {
+		if strings.trim_space(body.? or_else "") != "" {
 			return wrong(reader, "this route takes no body")
 		}
 		return read_query(reader, r, fields, input, given, query, is_marked = false)
@@ -67,10 +96,12 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 		return wrong(reader, "this route takes no query")
 	}
 	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
-	if r.whole >= 0 {
-		read_whole_body(reader, fields, input, given, r.whole, body) or_return
-	} else if strings.trim_space(body) != "" {
-		read_object(reader, r, fields, input, given, body) or_return
+	if text, is_there := body.?; is_there {
+		if r.whole >= 0 {
+			read_whole_body(reader, fields, input, given, r.whole, text) or_return
+		} else if strings.trim_space(text) != "" {
+			read_object(reader, r, fields, input, given, text) or_return
+		}
 	}
 	return read_query(reader, r, fields, input, given, query, is_marked = true)
 }
@@ -251,21 +282,8 @@ broken_rule :: proc(value: any) -> (problem: string) {
 	#partial switch t in runtime.type_info_base(type_info_of(value.id)).variant {
 	case ^runtime.Type_Info_Struct:
 		for i in 0 ..< t.field_count {
-			field := any{rawptr(uintptr(value.data) + t.offsets[i]), plain_type(t.types[i]).id}
-			if is_maybe(t.types[i]) && !has_value(field.data, t.types[i]) {
-				continue
-			}
-			if limits, _ := limits_of(reflect.Struct_Tag(t.tags[i])); limits != {} {
-				size, _ := measure(field)
-				switch {
-				case limits.min != nil && size < limits.min.?:
-					return fmt.aprintf("%s: min=%v", json_name(t, i), limits.min.?)
-				case limits.max != nil && size > limits.max.?:
-					return fmt.aprintf("%s: max=%v", json_name(t, i), limits.max.?)
-				}
-			}
-			if problem = broken_rule(field); problem != "" {
-				return fmt.aprintf("%s.%s", json_name(t, i), problem)
+			if problem = broken_field(t, int(i), value.data); problem != "" {
+				return
 			}
 		}
 	case ^runtime.Type_Info_Slice:
@@ -279,6 +297,28 @@ broken_rule :: proc(value: any) -> (problem: string) {
 				return fmt.aprintf("%d.%s", i, problem)
 			}
 		}
+	}
+	return ""
+}
+
+// broken_field looks at one field of a struct, and at what is in it.
+@(private = "file")
+broken_field :: proc(t: ^runtime.Type_Info_Struct, i: int, data: rawptr) -> (problem: string) {
+	field := any{rawptr(uintptr(data) + t.offsets[i]), plain_type(t.types[i]).id}
+	if is_maybe(t.types[i]) && !has_value(field.data, t.types[i]) {
+		return ""
+	}
+	if limits, _ := limits_of(reflect.Struct_Tag(t.tags[i])); limits != {} {
+		size, _ := measure(field)
+		switch {
+		case limits.min != nil && size < limits.min.?:
+			return fmt.aprintf("%s: min=%v", json_name(t, i), limits.min.?)
+		case limits.max != nil && size > limits.max.?:
+			return fmt.aprintf("%s: max=%v", json_name(t, i), limits.max.?)
+		}
+	}
+	if problem = broken_rule(field); problem != "" {
+		return fmt.aprintf("%s.%s", json_name(t, i), problem)
 	}
 	return ""
 }

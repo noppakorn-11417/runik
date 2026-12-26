@@ -496,6 +496,11 @@ a_token_can_be_looked_up_every_time :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(is_there, `role = "admin"`), "made %v from now: %s", from, is_there)
 		is_gone := ask_with(&w, "GET /me/1", sealed_with(key, `{"user":8,"role":"member"`, from = from))
 		testing.expectf(t, strings.has_prefix(is_gone, "HTTP/1.1 401 "), "made %v from now, and gone: %s", from, is_gone)
+		// So it is at every message of a WebSocket, whose token was opened with its request.
+		now := time_now()
+		who := Admitted{made = now + Time(from / time.Microsecond), ends = now + 60 * MINUTE, footer = w.app.keys.list[0].footer}
+		is_old, holds := still_holds(&w.app, &who, now)
+		testing.expectf(t, is_old && holds, "a message, made %v from now", from)
 	}
 }
 

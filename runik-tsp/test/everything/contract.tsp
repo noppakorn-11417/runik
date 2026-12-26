@@ -309,6 +309,28 @@ op pick(...Anything): unknown;
 @post
 op keep(@body document: unknown): unknown;
 
+@route("/talk")
+interface Talk {
+  /** Finds orders while a customer types. The address comes once, and the rest with each message. */
+  @route("/{customer}/orders")
+  @useAuth(Bearer<Visitor>)
+  @before(inGoodStanding)
+  @messages
+  @atMost(100, "1m", "customer")
+  @reads(Order)
+  find(@path customer: Customer.id, @query @minValue(1) most?: int32 = 10, @maxLength(80) item: string): Order[] | OwesUs;
+
+  /** Gives back what it was given, text as text and bytes as bytes. */
+  @route("/echo")
+  @messages
+  echo(@body message: bytes): bytes;
+
+  /** There is nothing in the message, and nothing in the answer. */
+  @route("/tick")
+  @messages
+  tick(): void;
+}
+
 @after(noteAdmin)
 namespace Admin {
   /** Writes a line of the log for everything here. */

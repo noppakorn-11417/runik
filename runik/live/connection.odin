@@ -81,7 +81,7 @@ Flag :: enum u8 {
 Connection :: struct #align (64) {
 	next:     ^Connection, // of the free places
 	flags:    bit_set[Flag; u16],
-	code:     u16,             // of its close frame, once that is known
+	code:     u16,             // of its close frame, once that is known. When it is over: 1005 for one without a code, 1006 for none
 	received: u32,             // messages
 	sent:     u32,
 	socket:   nbio.TCP_Socket,
@@ -345,9 +345,19 @@ leave :: proc(c: ^Connection, code: u16) {
 say_goodbye :: proc(c: ^Connection, code: u16) {
 	payload := [2]u8{u8(code >> 8), u8(code)}
 	put(c, .Close, payload[:] if code != 0 else nil)
-	c.code = code
+	c.code = code if code != 0 else NO_CODE
 	c.flags += {.Leaving}
 	c.flags -= {.Must_Leave}
+}
+
+@(private)
+NO_CODE :: 1005
+@(private)
+NO_CLOSE :: 1006
+
+// open_for is how long a connection has been open, which is nothing for one that never was.
+open_for :: proc(c: ^Connection) -> time.Duration {
+	return time.Duration(now() - c.opened) if c.opened != 0 else 0
 }
 
 // close ends a connection at once. Whoever called this may still look at it, so its place is free in the next tick at
@@ -377,6 +387,9 @@ end :: proc(c: ^Connection) {
 	if .Opening not_in c.flags {
 		nbio.close(c.socket)
 		http.connection_over()
+	}
+	if c.code == 0 {
+		c.code = NO_CLOSE
 	}
 	if c.address.on_end != nil {
 		c.address.on_end(c)

@@ -25,3 +25,10 @@
 2026-12-25T09:00:17Z	-	POST /session	{"email":"bob@example.com","password":"milk"}	204	{"login":1004,"user":2,"role":"admin"}	[["put","logins",{"id":1004,"user":2,"made":"2026-12-25T09:00:17Z"}]]
 2026-12-25T09:00:18Z	-	POST /session	{"email":"bob@example.com","password":"eggs"}	401	{"error":"wrong_password","message":"wrong address or password"}	-
 2026-12-25T09:00:19Z	-	POST /session	{"email":"eve@example.com","password":""}	401	{"error":"wrong_password","message":"wrong address or password"}	-
+# Every key that somebody types into the search is a message, and gets what a request would get.
+2026-12-25T09:00:20Z	{"login":1002,"user":2,"role":"admin"}	WS /teams/:team/notes/search	{"team":7,"title":""}	200	[{"id":3003,"team":7,"title":"bread"},{"id":3001,"team":7,"title":"eggs"}]	-
+2026-12-25T09:00:21Z	{"login":1002,"user":2,"role":"admin"}	WS /teams/:team/notes/search	{"team":7,"title":"G"}	200	[{"id":3001,"team":7,"title":"eggs"}]	-
+2026-12-25T09:00:22Z	{"login":1002,"user":2,"role":"admin"}	WS /teams/:team/notes/search	{"team":7,"title":"milk"}	200	[]	-
+2026-12-25T09:00:23Z	{"login":1002,"user":2,"role":"admin"}	WS /teams/:team/notes/search	{"team":7,"title":"%"}	200	[]	-
+2026-12-25T09:00:24Z	{"login":1001,"user":1,"role":"member"}	WS /teams/:team/notes/search	{"team":8,"title":"milk"}	403	{"error":"no_member","message":"this is not your team"}	-
+2026-12-25T09:00:25Z	-	WS /teams/:team/notes/search	{"team":7,"title":"eggs"}	401	{"error":"unauthenticated","message":"log in first"}	-

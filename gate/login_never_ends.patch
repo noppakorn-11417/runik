@@ -1,0 +1,17 @@
+Whoever has a WebSocket keeps it when their login is over, or its key is gone.
+
+expect: test FAILED
+first: runik
+shows: :a_login_ends_with_the_next_message()]
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -153,7 +153,7 @@
+ 	context.temp_allocator = context.allocator
+ 	if who.caller != nil {
+ 		holds: bool
+-		if who.is_old, holds = still_holds(front.app, &who, now); !holds {
++		if who.is_old, holds = still_holds(front.app, &who, now); !holds && who.caller == nil {
+ 			live.leave(c, LOGIN_IS_OVER)
+ 			done(c)
+ 			return

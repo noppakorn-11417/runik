@@ -1,16 +1,20 @@
 Who has no login gets a 401 only after the body has been read, so everybody can have the app take 10 MB.
 
 expect: test FAILED
-shows: :a_page_of_another_site_changes_nothing()]
+shows: :a_browser_without_a_login_is_sent_to_the_page_for_it()]
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -464,7 +464,7 @@
+@@ -490,7 +490,11 @@
  		if !app.quiet {
  			request_line(now, id, method, route, out.status, since, 0)
  		}
 -		respond(ctx, out, id)
-+		http.handle(next, ctx)
++		if route.messages {
++			respond(ctx, out, id)
++		} else {
++			http.handle(next, ctx)
++		}
  		return
  	}
  	if route.caller != nil {

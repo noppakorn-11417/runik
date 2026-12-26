@@ -298,3 +298,24 @@ test("every operation with an input documents the 400 that the framework answers
     anyOf: [invalid, { $ref: "#/components/schemas/BadLuck" }],
   });
 });
+
+test("an address for messages stands in the document as the GET that asks for its WebSocket", async () => {
+  const { openApi } = await generate(join(here, "everything/contract.tsp"));
+  const { paths } = JSON.parse(openApi);
+  const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
+
+  const find = paths["/talk/{customer}/orders"];
+  assert.deepEqual(Object.keys(find), ["get"]);
+  assert.deepEqual(find.get.parameters.map(({ name }) => name), ["customer", "most"]);
+  assert.equal(find.get.requestBody, undefined);
+  assert.deepEqual(Object.keys(find.get.responses), ["101", "400", "401", "403", "426"]);
+  assert.deepEqual(find.get.responses["401"].content["application/json"].schema, ref("Unauthenticated"));
+  assert.deepEqual(find.get["x-messages"].message["application/json"].schema.required, ["item"]);
+  const { anyOf } = find.get["x-messages"].answer["application/json"].schema;
+  assert.deepEqual(anyOf.flatMap((schema) => schema.anyOf ?? [schema]), [{ type: "array", items: ref("Order") }, ref("Invalid"), ref("OwesUs"), ref("TooMany")]);
+
+  // A failure has no place in an answer of bytes, and no input leaves nothing to get wrong but the request itself.
+  assert.deepEqual(Object.keys(paths["/talk/echo"].get["x-messages"].answer), ["application/octet-stream"]);
+  assert.deepEqual(paths["/talk/tick"].get["x-messages"], {});
+  assert.deepEqual(Object.keys(paths["/talk/tick"].get.responses), ["101", "400", "403", "426"]);
+});

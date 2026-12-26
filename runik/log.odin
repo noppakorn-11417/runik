@@ -201,6 +201,19 @@ request_line :: proc(now: Time, id: u64, method: string, r: ^Route, status: int,
 	write_out(b.buf[:])
 }
 
+// talk_line is the last line of a WebSocket. The first one is that of its request, with a 101, and has the same id.
+@(private)
+talk_line :: proc(now: Time, id: u64, r: ^Route, code: u16, took: time.Duration, ins, outs: u32) {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	write_time(&b, now)
+	strings.write_byte(&b, ' ')
+	write_id(&b, id)
+	tenths := i64(took / (100 * time.Millisecond))
+	fmt.sbprintf(&b, " %s closed %d after %d.%ds, messages: %d in, %d out\n", r.pattern, code, tenths / 10, tenths % 10, ins, outs)
+	write_out(b.buf[:])
+}
+
 // Every live request has an id: three letters and digits that name this run of the program, letters for the
 // thread that took it, and a number that counts the requests of that thread, as in 4k2-a17. Each thread counts
 // its own, so that no line of the processor is written by all of them for every request.

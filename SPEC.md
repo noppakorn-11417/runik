@@ -1,6 +1,6 @@
 # What a turn is
 
-One request is one turn, and it goes through one seam, whether it comes from HTTP, a test, a story or a replay:
+One request is one turn, and so is one message of a [WebSocket](#websockets). It goes through one seam, whether it comes from HTTP, a test, a story or a replay:
 
 ```
 (data, now, operation, input) -> (status, response, writes)
@@ -122,6 +122,49 @@ A step is an operation with `@step` in the contract. It has rights, queries and 
 - **An operation names the failures of its steps,** as in `Note[] | NoMember`, so whoever reads it sees all that it can answer. The handler itself cannot fail with these.
 - **At a `GET`** a step before the handler may only read. One after it may also add rows, to keep who looked at what. Every such `GET` is a turn that writes, and on SQLite those go one at a time.
 - **What does not go together** is refused by `./generate`, with the line: a step with a page, with a wait or with steps of its own; one with the name of a table; one that needs a caller, where everybody may call; and a step that asks the database before a handler that waits.
+
+## WebSockets
+
+With `@messages` on an operation its address is a WebSocket, and every message is a turn of it. This one looks for notes while somebody types:
+
+```typespec
+@messages
+@route("/search")
+@reads(Note)
+search(@path team: int64, @maxLength(80) title: string): Note[] | NoMember;
+```
+
+What stands in the path and in the query comes once, with the `GET` that asks for the WebSocket, and so does the login. Everything else comes with each message, here `{"title":"egg"}`. The pattern of such an operation begins with `WS`, also in a story and in the log: `WS /teams/:team/notes/search`.
+
+- **A message gets the answer that a `POST` with this body would get.** It has the same steps, rights and limits, a transaction of its own, and a line in the log and in a record. A failure is an answer too, also a 400 or a 500, and the connection stays open after it. A client knows one by its field `error`, so the answer of such an operation cannot have a field with this name.
+- **The answers come in the order of the messages.** The next message of a client is read when the one before has its answer. Nobody else waits for that.
+- **Text or binary.** JSON goes out as text, and only text is taken for it. An answer that is one text, number, bool or time is the whole message, as over HTTP. An operation that takes `bytes` takes both kinds. When it answers with `bytes`, they go out as what the message came as, or as binary when they are no UTF-8. An operation that answers nothing answers with an empty text.
+- **An answer that is no JSON has no place for a failure.** There a failure ends the connection, and the code says which: 4000 and the status, such as 4400.
+- **Who gets a WebSocket** is decided before it opens, and whoever gets none has an answer like any other: 401 without a login, 403 for a page of another site, 400 when the path or the query does not fit, 503 when there is no room for one more. A request that does not ask for a WebSocket gets a 426.
+- **The login is looked at again before every message.** When the token is over, or its key is not in the file any more, the connection ends with 4401. When it is older than `@every` says, that step runs first, and what it returns is who is calling from then on. When it fails, the connection ends with 4401 too. So somebody who has logged out is out as soon as anywhere else.
+- **A page of another site gets none, in every app.** It could read all that comes, because a browser does not keep that from it, as it does with the answer to a request. So here the rule of [the cookie](#the-cookie) also counts for a `GET` and without any login, and `--origin` names who may. Chromium says only `Origin` with a WebSocket and not `Sec-Fetch-Site`. So behind a proxy that does not pass on the `Host`, everything works but the WebSockets. The log says so, with both names. The proxy has to pass on `Upgrade` and `Connection` as well.
+- **Not over HTTPS yet.** On the port of `--https` the answer is 501. A proxy that has the certificate can take `wss` from a browser and speak plain HTTP to the app.
+- **What does not go together** is refused by `./generate`: `@messages` with a verb such as `@post`, with `@page`, with `@waits`, with an answer that is a token, and at an address that has a `GET`.
+
+In `openapi.json` the address has the `GET` that asks for the WebSocket, and `x-messages` says what a client sends and what comes back, because OpenAPI has no words for that.
+
+When a connection ends, the close frame says why:
+
+| Code | When | What a client does |
+|---|---|---|
+| 1001 | the app ends, such as for a new version | comes again |
+| 1002, 1007 | the client broke the protocol, or sent a text that is no UTF-8 | has a mistake to fix |
+| 1003 | it sent binary where the contract wants text | has a mistake to fix |
+| 1009 | its message was larger than 1 MB | sends less at once |
+| 4401 | its login is over | logs in |
+| 4408 | its message took too long to arrive | comes again |
+| 4000 and another status | the message failed, and an answer of this kind has no place for that | what it does after this status |
+
+The log has a line for the request with a 101, one for every message, and one for the end, which has the id of the first: `4k2-a17 WS /ws closed 1001 after 12.3s, messages: 5 in, 5 out`. A 1005 there is a goodbye without a code, and a 1006 is an end without a goodbye. A 4408 is also there when the client did not read what waits for it, or gave no sign of life. Then the connection ends without a word.
+
+- A message can have 1 MB, and has 20 seconds to arrive, and one more for each 500 bytes that have come.
+- When 1 MB of answers waits for a client, no more of its messages are read until it has taken some.
+- A client that says nothing gets a ping within 30 seconds, and has to give a sign of life by the next one. Every browser does that by itself.
 
 ## What a client may send
 
@@ -413,5 +456,6 @@ For an app on Postgres, `./check`, the stories and `./fuzz` use `runik_test` in 
 - A record keeps inputs and responses as text, secrets included. So it is for trying an app, and not for production.
 - An `id` does not say which row was saved first. A client that asks only for what is "newer than the last id I saw" may miss a row that was saved later. Let it ask for a few from before that as well.
 - There is no limit yet on a query that takes a lot of disk space in the database, only the 5 seconds.
+- WebSockets are not there over HTTPS yet, and an operation cannot tell anybody but its own client something.
 - Nobody outside can work out a random number, but a record has the seed. So a random number is not for passwords or tokens. `core:crypto` is not in `vocabulary.txt` yet.
 - The log has no limit per second yet, so a handler that writes a lot in a loop makes stderr long. In the sandbox there is the limit of 16 MB for each turn.

@@ -166,6 +166,22 @@ Team_Notes_Create_Request :: struct {
 	title: string `rule:"min=1 max=80"`,
 }
 
+// WS /teams/:team/notes/search
+// The newest notes with this in their title. Every message is what stands in the box for the search by now.
+// Before it: member, which can answer No_Member.
+Team_Notes_Search :: #type proc(caps: ^Team_Notes_Search_Caps, input: Team_Notes_Search_Request) -> []Note
+Team_Notes_Search_Caps :: struct {
+	now:    runik.Time,
+	caller: Session,
+	member: Member,
+	notes:  runik.Cap(Note, Note_Id, {.Read}, runik.No_Failure),
+	sql:    runik.Sql({.Read}, runik.No_Failure),
+}
+Team_Notes_Search_Request :: struct {
+	team:  i64,
+	title: string `rule:"max=80"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.token(app, Session, "30d")
 	runik.table(app, "users", User)
@@ -184,6 +200,8 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "DELETE /session", Sessions_End, sessions_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /teams/:team/notes", Team_Notes_List, team_notes_list, takes = {.Cookie}, login = "/login.html", before = {"member"})
 	runik.route(app, "POST /teams/:team/notes", Team_Notes_Create, team_notes_create, takes = {.Cookie}, login = "/login.html", before = {"member"}, after = {"audit"})
+	runik.route(app, "WS /teams/:team/notes/search", Team_Notes_Search, team_notes_search, takes = {.Cookie}, login = "/login.html", before = {"member"})
+	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))
 	}

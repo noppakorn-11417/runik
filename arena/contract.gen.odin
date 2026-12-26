@@ -171,6 +171,16 @@ Arena_Echo_Request :: struct {
 	data: runik.Bytes `from:"body"`,
 }
 
+// WS /ws
+// Sends back every message, text as text and bytes as bytes.
+Arena_Ws :: #type proc(caps: ^Arena_Ws_Caps, input: Arena_Ws_Request) -> runik.Bytes
+Arena_Ws_Caps :: struct {
+	now: runik.Time,
+}
+Arena_Ws_Request :: struct {
+	message: runik.Bytes `from:"body"`,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.table(app, "items", Item)
@@ -184,6 +194,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /json/:count", Arena_Prices, arena_prices)
 	runik.route(app, "POST /json", Arena_Reorder, arena_reorder)
 	runik.route(app, "POST /echo", Arena_Echo, arena_echo)
+	runik.route(app, "WS /ws", Arena_Ws, arena_ws)
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.data_rows(app, Offer, #load("data/dataset.json", string))

@@ -23,6 +23,7 @@ export const $lib = createTypeSpecLibrary({
     uniques: { description: "property to the failure when its value is taken" },
     pages: { description: "operation to the file of the page that its answer goes into" },
     waits: { description: "operations that may let time pass" },
+    messages: { description: "operations that have their turns from the messages of a WebSocket" },
     hashes: { description: "operations that may make and check the hash of a password" },
     limits: { description: "operation to how often somebody may ask it" },
     tokens: { description: "model to how long a token with it lives" },
@@ -72,6 +73,7 @@ export const $decorators = {
     unique: (context, property, failure) => context.program.stateMap($lib.stateKeys.uniques).set(property, failure ?? null),
     page: (context, operation, file) => context.program.stateMap($lib.stateKeys.pages).set(operation, file),
     waits: (context, operation) => context.program.stateSet($lib.stateKeys.waits).add(operation),
+    messages: (context, operation) => context.program.stateSet($lib.stateKeys.messages).add(operation),
     hashes: (context, operation) => context.program.stateSet($lib.stateKeys.hashes).add(operation),
     atMost: (context, operation, times, window, field) => {
       const limits = context.program.stateMap($lib.stateKeys.limits);

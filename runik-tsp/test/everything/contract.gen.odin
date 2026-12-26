@@ -497,6 +497,40 @@ Customer_Orders_Read_Request :: struct {
 	id:       Order_Id,
 }
 
+// WS /talk/:customer/orders
+// Finds orders while a customer types. The address comes once, and the rest with each message.
+// Before it: inGoodStanding, which can answer Owes_Us.
+Talk_Find :: #type proc(caps: ^Talk_Find_Caps, input: Talk_Find_Request) -> []Order
+Talk_Find_Caps :: struct {
+	now:              runik.Time,
+	caller:           Visitor,
+	in_good_standing: Customer_Name,
+	orders:           runik.Cap(Order, Order_Id, {.Read}, runik.No_Failure),
+	sql:              runik.Sql({.Read}, runik.No_Failure),
+}
+Talk_Find_Request :: struct {
+	customer: Customer_Id,
+	most:     i32 `from:"query" rule:"min=1" default:"10"`,
+	item:     string `rule:"max=80"`,
+}
+
+// WS /talk/echo
+// Gives back what it was given, text as text and bytes as bytes.
+Talk_Echo :: #type proc(caps: ^Talk_Echo_Caps, input: Talk_Echo_Request) -> runik.Bytes
+Talk_Echo_Caps :: struct {
+	now: runik.Time,
+}
+Talk_Echo_Request :: struct {
+	message: runik.Bytes `from:"body"`,
+}
+
+// WS /talk/tick
+// There is nothing in the message, and nothing in the answer.
+Talk_Tick :: #type proc(caps: ^Talk_Tick_Caps)
+Talk_Tick_Caps :: struct {
+	now: runik.Time,
+}
+
 contract :: proc(app: ^runik.App) {
 	runik.pages(app, #load_directory("pages"))
 	runik.token(app, Visitor, "12h")
@@ -537,6 +571,9 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "PUT /browser", Browsers_Renew, browsers_renew, takes = {.Cookie}, login = "/login.html", gives = .Cookie, before = {"visitorNow"})
 	runik.route(app, "DELETE /browser", Browsers_End, browsers_end, takes = {.Cookie}, login = "/login.html", gives = .No_Cookie)
 	runik.route(app, "GET /customers/:customer/orders/:id", Customer_Orders_Read, customer_orders_read, takes = {.Bearer}, before = {"visitorNow", "inGoodStanding", "smallNumbers"}, after = {"keepLook"})
+	runik.route(app, "WS /talk/:customer/orders", Talk_Find, talk_find, takes = {.Bearer}, before = {"inGoodStanding"}, at_most = {100, "1m", "customer"})
+	runik.route(app, "WS /talk/echo", Talk_Echo, talk_echo)
+	runik.route(app, "WS /talk/tick", Talk_Tick, talk_tick)
 	runik.queries(app, #load_directory("queries"))
 	when ODIN_OS != .Freestanding {
 		runik.web(app, "web", #load_directory("web"))

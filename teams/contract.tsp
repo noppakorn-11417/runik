@@ -117,4 +117,10 @@ interface TeamNotes {
   @post
   @creates(Note)
   create(@path team: int64, @minLength(1) @maxLength(80) title: string): Note | NoMember;
+
+  /** The newest notes with this in their title. Every message is what stands in the box for the search by now. */
+  @messages
+  @route("/search")
+  @reads(Note)
+  search(@path team: int64, @maxLength(80) title: string): Note[] | NoMember;
 }

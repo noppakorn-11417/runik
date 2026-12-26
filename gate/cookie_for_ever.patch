@@ -9,8 +9,8 @@ shows: an_old_cookie_is_made_new()]
  	token, has_one := t.out.cookie.?
  	life := app.token.life
  	if !has_one && t.renewed != nil && t.by == .Cookie {
--		claims, _ := write_claims(&app.token, {t.renewed, t.now, t.ends}) // conclude has looked whether that fits
-+		claims, _ := write_claims(&app.token, {t.renewed, t.now, t.now + life})
+-		claims, _ := write_claims(&app.token, {caller = t.renewed, made = t.now, ends = t.ends}) // conclude has looked whether that fits
++		claims, _ := write_claims(&app.token, {caller = t.renewed, made = t.now, ends = t.now + life})
  		token, life, has_one = seal_token(app, claims), t.ends - t.now, true
  	}
  	if has_one {

@@ -42,3 +42,7 @@ arena_prices :: proc(caps: ^Arena_Prices_Caps, input: Arena_Prices_Request) -> P
 arena_echo :: proc(caps: ^Arena_Echo_Caps, input: Arena_Echo_Request) -> runik.Bytes {
 	return input.data
 }
+
+arena_ws :: proc(caps: ^Arena_Ws_Caps, input: Arena_Ws_Request) -> runik.Bytes {
+	return input.message
+}

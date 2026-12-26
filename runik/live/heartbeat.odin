@@ -53,6 +53,9 @@ visit :: proc(c: ^Connection) {
 	case is_alive:
 		c.flags -= {.Asked, .Slow}
 	case .Asked in c.flags, .Slow in c.flags && waits:
+		if c.code == 0 {
+			c.code = TOO_SLOW // for the log. The client hears nothing any more
+		}
 		close(c)
 	case waits:
 		c.flags += {.Slow} // a ping would only stand behind what it does not take

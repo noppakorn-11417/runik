@@ -74,6 +74,7 @@ notes_rename :: proc(caps: ^Notes_Rename_Caps, input: Notes_Rename_Request) -> (
 - An operation that answers with one text, number, bool or time returns just that, as in `return input.a + input.b`. The client gets it as `text/plain`, and a story writes it as JSON: `55`, `"a text"`.
 - `bytes` in the contract is `runik.Bytes` in Odin. A story writes them as base64: `{"data":"AP9h"}`.
 - An operation that takes nothing has only `caps`.
+- An operation whose pattern begins with `WS`, such as `WS /teams/:team/notes/search`, gets its input from the messages of a WebSocket. Its handler looks like any other: each message is a request of its own, and nothing stays from one to the next but what is in the database. A story has a line for each message, with the parts of the path in its input as always.
 - An operation that answers with `Cookie<Session>` or `Bearer<Session>` returns a `Session`, and the framework makes the token of it. You never see a token or a key. One that answers with `NoCookie<Session>` returns nothing, and the framework takes the cookie away. Both are a 204, and a story has the `Session` as the answer all the same.
 - When nobody has the address that somebody logs in with, call `runik.fits` all the same, with the empty hash of an empty row, and give the same failure as for a wrong password. Otherwise the answer or its time says who has an account. `sessions_start` in `teams/teams.odin` does it.
 - In a story the hash of a password is `plain:` and the password: `"password":"plain:eggs"`. Show a wrong password and an address that nobody has.
@@ -146,6 +147,7 @@ What is in `notes/web/` goes to a browser as it is: `web/app.js` answers `GET /a
 - A file cannot have the path of an operation: the app does not open, and says which two are in the way of each other.
 - After a new folder below `web/`, run `./generate`. A new file in a folder that is there needs nothing.
 - A page that fetches an operation uses the paths of `openapi.json`, without a library.
+- A page opens the WebSocket of an operation with `new WebSocket(location.origin.replace("http", "ws") + path)`. `x-messages` in `openapi.json` says what to send and what comes back. The answers come in the order of the messages, and one with a field `error` is a failure. When the connection closes with 4401, the login is over, and after everything else the page opens a new one when it needs it. `find` in `teams/web/notes.js` does all of that.
 
 ## Trying it while it runs
 

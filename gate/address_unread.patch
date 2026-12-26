@@ -1,0 +1,18 @@
+Somebody asks for a WebSocket at an address that does not fit the contract, gets one, and hears what is wrong with every
+message.
+
+expect: test FAILED
+first: runik
+shows: :a_wrong_address_gets_no_websocket()]
+
+--- a/runik/messages.odin
++++ b/runik/messages.odin
+@@ -65,7 +65,7 @@
+ 		return refuse(501, "not_implemented", wish.why)
+ 	case .Open:
+ 	}
+-	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" {
++	if problem := wrong_address(who.route, ctx.req.line.target); problem != "" && who.route.whole >= 0 {
+ 		return refuse(400, "invalid", problem)
+ 	}
+ 

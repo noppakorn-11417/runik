@@ -40,7 +40,8 @@ USAGE :: `usage:
     --header <line>     put this header into the answer with every page and every file of web, such as
                         "Content-Security-Policy: default-src 'self'". It can be there more than once
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
-    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers
+    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers. There
+                        are no WebSockets on it yet
     --certificate <file> the certificate of --https with its chain, and
     --key <file>        its key, both PEM files. When they change, the next connections get the new pair,
                          without a restart
@@ -226,7 +227,7 @@ token_command :: proc(contract: proc(app: ^App), name: string, o: Options) -> (t
 		return
 	}
 	now := time_now()
-	claims, ok := write_claims(&app.token, {who, now, now + app.token.life})
+	claims, ok := write_claims(&app.token, {caller = who, made = now, ends = now + app.token.life})
 	if !ok || token_size(len(claims)) > paseto.LONGEST {
 		return "", "this does not fit into a token"
 	}
@@ -348,6 +349,9 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
 		if server.tls_socket != {} {
 			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
+			if (^App)(context.user_ptr).has_messages {
+				fmt.eprintln("runik: WebSockets are only there without HTTPS so far, so an operation with @messages answers 501 on this port")
+			}
 		}
 	}, https, o.token_keys)
 }

@@ -1,6 +1,6 @@
 # WebSockets
 
-This is a design, and nothing of it is in `runik/` yet. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
+This is a design. What a message is, and how a connection lives and ends, is built, and [SPEC.md](SPEC.md#websockets) says how it is. Nobody can tell others something yet. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
 
 ## In short
 
