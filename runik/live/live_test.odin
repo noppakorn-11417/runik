@@ -36,6 +36,7 @@ Trial :: struct {
 	slow:    int, // atomic: and how many because they took too long
 	came:    sync.Sema, // for a test that has to know that a message is there
 	threads: int, // of the server, 1 when this is 0
+	kept:    proc() -> int, // what the kernel says that it keeps
 	// For the tests of the rooms, whose connections have a Guest and not the Trial.
 	lets_in: proc(trial: ^Trial, ctx: ^http.Ctx, wish: Wish) -> bool,
 	leaves:  proc(c: ^Connection),
@@ -74,6 +75,9 @@ start :: proc(trial: ^Trial) {
 			handlers             = trial.line[:],
 			tls                  = certificate_of_tests() if OVER_TLS else {},
 			memory               = trial.memory,
+			kept_by_kernel       = trial.kept,
+
+			let_go_of_the_heaviest = let_go_of_the_heaviest,
 			thread_closing       = leave_all,
 			thread_deinitializer = forget_all,
 		}, runtime.heap_allocator())
@@ -1087,6 +1091,168 @@ a_thread_gives_no_more_than_it_has :: proc(t: ^testing.T) {
 	expect_message(t, &again, message)
 	hang_up(&again)
 	free_all(context.temp_allocator)
+}
+
+// Several pings that came at once have one answer, and it is for the last of them. A client that sends pings and never reads
+// would fill the memory with pongs otherwise.
+@(test)
+only_the_last_ping_is_answered :: proc(t: ^testing.T) {
+	trial: Trial
+	start(&trial)
+	defer stop(t, &trial)
+	c := connect(t, &trial)
+	defer hang_up(&c)
+	MANY_PINGS :: 1000
+	all: [dynamic]u8
+	defer delete(all)
+	for i in 1 ..= MANY_PINGS {
+		append(&all, ..frame(PING, transmute([]u8)fmt.tprint(i)))
+	}
+	append(&all, ..frame(TEXT, transmute([]u8)string("a word")))
+	say(&c, all[:])
+	pongs, last := 0, ""
+	for {
+		event := hear(&c)
+		if event.kind != .Pong {
+			testing.expect(t, event.kind == .Message && string(event.payload) == "a word")
+			break
+		}
+		pongs += 1
+		last = strings.clone(string(event.payload), context.temp_allocator)
+	}
+	testing.expectf(t, pongs < MANY_PINGS / 10, "%d pings have %d answers", MANY_PINGS, pongs)
+	testing.expect_value(t, last, fmt.tprint(MANY_PINGS))
+	// One that comes alone has its own.
+	for word in ([]string{"one", "two", ""}) {
+		say(&c, frame(PING, transmute([]u8)word))
+		event := hear(&c)
+		testing.expectf(t, event.kind == .Pong && string(event.payload) == word, "%v with %q", event.kind, event.payload)
+	}
+}
+
+// A pong takes the place of another one, and of nothing else: what a client has not read yet of a message is all there.
+@(test)
+a_pong_takes_no_place_but_its_own :: proc(t: ^testing.T) {
+	trial: Trial
+	start(&trial)
+	defer stop(t, &trial)
+	c := connect(t, &trial)
+	defer hang_up(&c)
+	say(&c, frame(PING, transmute([]u8)string("before")))
+	testing.expect_value(t, hear(&c).kind, ws.Event_Kind.Pong)
+	message := bytes_of(50_000)
+	sent, rest := stuff(&c, frame(BINARY, message))
+	sender := thread.create_and_start_with_poly_data2(&c, rest, proc(c: ^Client, rest: []u8) {
+		say(c, rest)
+		for word in ([]string{"1", "22", "333"}) {
+			say(c, frame(PING, transmute([]u8)word, runtime.heap_allocator()))
+		}
+	})
+	for i := 0; i < sent + int(len(rest) > 0); {
+		event := hear(&c)
+		if event.kind == .Pong {
+			continue
+		}
+		i += 1
+		testing.expectf(t, event.kind == .Message && slice.equal(event.payload, message), "message %d of %d is %v with %d bytes, code %d", i, sent, event.kind, len(event.payload), event.code) or_break
+	}
+	thread.join(sender)
+	thread.destroy(sender)
+}
+
+// Whoever has to go because there is no memory hears that, although there is none for the frame that says so.
+@(test)
+who_has_no_room_hears_it :: proc(t: ^testing.T) {
+	trial: Trial
+	start(&trial)
+	defer stop(t, &trial)
+	c := connect(t, &trial)
+	defer hang_up(&c)
+	say(&c, frame(TEXT, transmute([]u8)string("a word")))
+	expect_message(t, &c, transmute([]u8)string("a word"))
+	time.sleep(20 * time.Millisecond) // until the thread has nothing to do
+	sync.atomic_add(&trial.server.threads[0].held, 1 << 40) // as if the others had all that there is
+	say(&c, frame(TEXT, transmute([]u8)string("a word")))
+	expect_close(t, &c, NO_ROOM)
+	time.sleep(20 * time.Millisecond)
+	sync.atomic_sub(&trial.server.threads[0].held, 1 << 40)
+}
+
+// A round in which many have a message lets the requests of its thread in between. It would hold them up until all of it is
+// over, and with thousands who send all the time that is seconds.
+@(test)
+a_long_round_lets_requests_in :: proc(t: ^testing.T) {
+	Counted :: struct {
+		using trial: Trial,
+		read:        int, // atomic
+	}
+	counted: Counted
+	counted.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		counted := (^Counted)(container_of(c.address, Trial, "address"))
+		// The first one takes so long that the others are all there after it.
+		time.sleep(100 * time.Millisecond if sync.atomic_add(&counted.read, 1) == 0 else time.Millisecond)
+		go_on(c)
+	}
+	start(&counted)
+	defer stop(t, &counted)
+	clients: [300]Client
+	for &c in clients {
+		c = connect(t, &counted)
+	}
+	for &c in clients {
+		say(&c, frame(TEXT, transmute([]u8)string("a word")))
+	}
+	request := dial(&counted)
+	defer drop(request)
+	write_to(request, transmute([]u8)string("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+	one: [1]u8
+	n, _ := read_from(request, one[:])
+	read := sync.atomic_load(&counted.read)
+	testing.expect_value(t, n, 1)
+	testing.expectf(t, read < len(clients) / 2, "a request got its answer after %d of %d messages", read, len(clients))
+	for &c in clients {
+		hang_up(&c)
+	}
+	all_over(t, &counted, len(clients))
+}
+
+// What the kernel keeps for somebody who sends and is not read counts as well. When it is too much for all together, the one
+// with the most has to go, and nobody else.
+@(test)
+who_fills_the_kernel_has_to_go :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux { // nowhere else the kernel says how much it keeps
+		@(static) kept: int
+		trial := Trial {
+			memory = 256 * mem.Kilobyte,
+			hub    = {period = 2 * time.Second},
+			kept   = proc() -> int { return sync.atomic_load(&kept) },
+		}
+		trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+			if string(payload) != "wait" {
+				echo(c, opcode, payload)
+				return
+			}
+			// Nothing more of this client is read until it has its answer.
+			nbio.timeout_poly(2 * time.Second, c, proc(_: ^nbio.Operation, c: ^Connection) {
+				echo(c, .Text, transmute([]u8)string("waited"))
+			})
+		}
+		start(&trial)
+		defer stop(t, &trial)
+		quiet, loud := connect(t, &trial), connect(t, &trial)
+		defer hang_up(&quiet)
+		defer hang_up(&loud)
+		say(&loud, frame(TEXT, transmute([]u8)string("wait")))
+		stuff(&loud, frame(BINARY, bytes_of(50_000)))
+		testing.expect_value(t, sync.atomic_load(&trial.ended), 0)
+		sync.atomic_store(&kept, mem.Gigabyte)
+		one: [1]u8
+		n, _ := read_from(loud, one[:])
+		testing.expect(t, n == 0, "whoever has the most in the kernel is still there")
+		sync.atomic_store(&kept, 0)
+		say(&quiet, frame(TEXT, transmute([]u8)string("a word")))
+		expect_message(t, &quiet, transmute([]u8)string("a word"))
+	}
 }
 
 // A thousand clients do not keep the app from ending, and each of them hears of it.

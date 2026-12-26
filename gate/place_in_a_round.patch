@@ -2,7 +2,7 @@ Who goes on after an answer gets no place in the round for what is still in TLS.
 
 expect: test FAILED
 first: runik/live
-shows: Invalid slice indices
+shows: somebody receives in a round that has no place left
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin

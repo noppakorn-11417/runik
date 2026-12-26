@@ -68,6 +68,19 @@ foreign libc {
 	malloc_trim :: proc "c" (pad: c.size_t) -> c.int ---
 }
 
+// _kept_for says how much memory the kernel has in use for a socket: for what came and nobody has read yet, and for what the
+// client has not taken.
+@(private)
+_kept_for :: proc(socket: nbio.TCP_Socket) -> int {
+	MEMINFO :: posix.Sock_Option(55)
+	info: struct {received, most_received, sending, most_sending, ready, to_send, options, came_meanwhile, lost: u32}
+	size := posix.socklen_t(size_of(info))
+	if posix.getsockopt(posix.FD(socket), posix.SOL_SOCKET, MEMINFO, &info, &size) != .OK {
+		return 0
+	}
+	return int(info.received) + int(info.to_send) + int(info.came_meanwhile)
+}
+
 // _give_memory_back hands what is free in malloc to the system, which malloc itself does only with the end of its heap.
 // It took 14 ms for 900 MB.
 @(private)

@@ -1,5 +1,6 @@
 package live
 
+import "../http"
 import "core:nbio"
 import "core:time"
 
@@ -64,5 +65,22 @@ visit :: proc(c: ^Connection) {
 		c.flags -= {.Slow}
 		put(c, .Ping, nil)
 		flush(c)
+	}
+}
+
+// let_go_of_the_heaviest ends the connections of this thread for which the kernel has more than their share, when it has too much
+// for all of them. A client that sends and never reads is not read any more at some point, and then the kernel goes on taking what
+// it sends. The server calls this.
+let_go_of_the_heaviest :: proc(share: int) {
+	for places in worker.places {
+		for &c in places {
+			if .Used in c.flags && c.flags & {.Opening, .Gone, .Over} == {} && http.kept_by_kernel_for(c.socket) > share {
+				if c.code == 0 {
+					c.code = NO_ROOM
+				}
+				http.let_go(c.socket)
+				close(&c)
+			}
+		}
 	}
 }

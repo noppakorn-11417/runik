@@ -97,6 +97,7 @@ Connection :: struct #align (64) {
 	flags:    bit_set[Flag; u32],
 	taken:    u32,             // bytes that the client took since the last visit of the heartbeat
 	code:     u16,             // of its close frame, once that is known. When it is over: 1005 for one without a code, 1006 for none
+	pong:     u8,              // the size of the last frame that waits, when that is a pong
 	received: u32,             // messages
 	sent:     u32,
 	socket:   nbio.TCP_Socket,
@@ -126,7 +127,9 @@ Worker :: struct {
 	open:         int,
 	shared:       [^]u8,                // what all connections receive into
 	used:         u32,                  // so much of it is taken in this round
-	line, passed: [dynamic]^Connection, // those that have their turn in the next round
+	line, passed: [dynamic]^Connection, // those that have their turn in the next round, and in this one
+	at:           int,                  // of `passed`, when a round was too long and goes on in the next tick
+	each:         i64,                  // so many nanoseconds one of a round took the last time
 	is_due:       bool,                 // that round was asked for
 	now:          i64,                  // the time of what is received
 	tick:         time.Time,            // in which something came the last time
@@ -233,7 +236,13 @@ answer_all :: proc(c: ^Connection) {
 			c.flags += {.Busy}
 			c.address.on_message(c, event.opcode, event.payload)
 		case .Ping:
+			// Only the last one needs an answer when several came (RFC 6455, 5.5.3), so it takes the place of a pong that has
+			// not gone yet. Otherwise a client that sends pings and reads nothing fills the memory.
+			if waiting(c) >= int(c.pong) {
+				c.out.end -= u32(c.pong)
+			}
 			put(c, .Pong, event.payload)
+			c.pong = u8(ws.header_size(len(event.payload)) + len(event.payload))
 		case .Pong:
 		case .Close, .Failed:
 			say_goodbye(c, event.code)
@@ -268,8 +277,13 @@ go_on_later :: proc(c: ^Connection) {
 	c.flags += {.Due}
 	w.line.allocator = runtime.heap_allocator()
 	append(&w.line, c)
-	if !w.is_due {
-		w.is_due = true
+	ask_for_round()
+}
+
+@(private)
+ask_for_round :: proc() {
+	if !worker.is_due {
+		worker.is_due = true
 		nbio.next_tick(proc(_: ^nbio.Operation) { round() })
 	}
 }
@@ -309,10 +323,10 @@ put :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	header := ws.header_size(len(payload))
 	space, ok := make_room_to_send(c, header + len(payload))
 	if !ok {
-		if opcode == .Close {
-			close(c)
-		} else {
+		if opcode != .Close {
 			say_goodbye(c, NO_ROOM)
+		} else if !went_from_here(c, opcode, payload) {
+			close(c)
 		}
 		return
 	}
@@ -321,8 +335,22 @@ put :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	c.out.end += u32(header + len(payload))
 }
 
+// went_from_here sends the last frame of a connection for which there is no memory. So its client hears why it has to go.
+@(private)
+went_from_here :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) -> bool {
+	if waiting(c) > 0 || c.writing != nil {
+		return false
+	}
+	frame: [ws.MAX_HEADER + 2]u8
+	header := ws.put_header(raw_data(frame[:]), opcode, len(payload))
+	copy(frame[header:], payload)
+	_, how := give_bytes(c, frame[:header + len(payload)])
+	return how == .Done
+}
+
 @(private)
 make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
+	c.pong = 0 // what comes now lies behind it
 	o := &c.out
 	used := waiting(c)
 	if int(o.cap - o.end) >= n {

@@ -1,0 +1,16 @@
+A pong takes the place of what waits last, also when that is the end of a message.
+
+expect: test FAILED
+first: runik/live
+shows: :a_pong_takes_no_place_but_its_own()] message
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -350,7 +350,6 @@
+ 
+ @(private)
+ make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
+-	c.pong = 0 // what comes now lies behind it
+ 	o := &c.out
+ 	used := waiting(c)
+ 	if int(o.cap - o.end) >= n {

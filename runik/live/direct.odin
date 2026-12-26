@@ -79,10 +79,13 @@ wait :: proc(c: ^Connection) {
 MANY :: #config(LIVE_MANY, 4) // when something comes for so many at once, they go through it in a round
 
 @(private)
-AT_A_TIME :: 64 // so many of a round receive before the first of them is answered, and fewer when half of `shared` is taken
+AT_A_TIME :: 64 // so many of a round receive before the first of them is answered. Fewer when half of `shared` is taken, or when they are slow
 
 @(private)
 ANSWERS_WAIT :: 100_000 // so many nanoseconds the first answer of a round waits for the others
+
+@(private)
+A_ROUND :: 2_000_000 // after so many nanoseconds the requests and the timers of this thread have their turn, and then the rest
 
 // came is for a connection for which something came. When that is one of a few, it is read and answered at once. When there are
 // many, they all have their turn in a round.
@@ -110,13 +113,22 @@ came :: proc(c: ^Connection) {
 round :: proc() {
 	w := &worker
 	w.is_due = false
-	w.line, w.passed = w.passed, w.line
-	for at := 0; at < len(w.passed); {
+	if w.at == 0 {
+		w.line, w.passed = w.passed, w.line
+	}
+	for ends := now() + A_ROUND; w.at < len(w.passed); {
 		batch: [AT_A_TIME]^Connection = ---
 		n := 0
 		w.now = now()
-		for w.used = 0; at < len(w.passed) && n < AT_A_TIME && w.used < SHARED / 2; at += 1 {
-			c := w.passed[at]
+		if w.now > ends {
+			w.used = 0
+			ask_for_round()
+			return
+		}
+		began := w.now
+		most := clamp(int(A_ROUND / max(w.each, 1)), 2, AT_A_TIME)
+		for w.used = 0; w.at < len(w.passed) && n < most && w.used < SHARED / 2; w.at += 1 {
+			c := w.passed[w.at]
 			has_come := .Came in c.flags
 			c.flags -= {.Due, .Came}
 			if .Over in c.flags {
@@ -164,9 +176,13 @@ round :: proc() {
 			// they are far from having waited too long even if each takes twice as long as those before.
 			looks = i + 1 + int(clamp((ANSWERS_WAIT - waited) / (2 * each), 0, 8))
 		}
+		w.each = (w.now - began) / i64(max(n, 1))
 	}
-	w.used = 0
+	w.used, w.at = 0, 0
 	clear(&w.passed)
+	if len(w.line) > 0 {
+		ask_for_round() // for those that came while this one took several ticks
+	}
 }
 
 @(private)
@@ -294,6 +310,7 @@ make_room_to_receive :: proc(c: ^Connection) -> (space: []u8, ok: bool) {
 			}
 			w.shared = raw_data(memory)
 		}
+		assert(w.used < SHARED, "somebody receives in a round that has no place left")
 		d.buf, d.cap = w.shared[w.used:], SHARED - w.used
 		d.head, d.tail, d.msg_start, d.msg_end = 0, 0, 0, 0
 		return d.buf[:d.cap], true
@@ -436,6 +453,9 @@ flush :: proc(c: ^Connection) {
 			return
 		}
 		if how == .Later {
+			if c.tls != nil {
+				c.pong = 0 // OpenSSL has to be given the same bytes again
+			}
 			if .Reads_First in c.flags {
 				return // whatever comes ends in `read`, and that in here
 			}

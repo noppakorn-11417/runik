@@ -122,6 +122,7 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | A body | 10 MB | 413 |
 | All requests and WebSockets together | half of the memory of the machine, or of its container, with an equal part for each thread. A request or a WebSocket that holds more than 8 KB gets more while the others hold less than half of a part | 503, or 4503 for a WebSocket |
 | Connections | each counts as 8 KB of the part of its thread, or 32 KB with HTTPS | the connection ends |
+| What the kernel has for all connections: what they sent and nobody has read yet, and what they were sent and have not taken | on Linux, a quarter of the memory of the machine, or of its container | those for which it has more than an equal part lose their connection |
 | A client that is slow | 20 seconds. It gets one back for every 500 bytes that it sends, or 4 KB that it takes | 408. In the middle of an answer the connection ends |
 | A connection that waits for its next request | 20 seconds | the connection ends |
 | A TLS handshake | 10 seconds | the connection ends |
@@ -133,7 +134,7 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | Turns that wait for a connection to Postgres | 5 seconds, and 8,192 on each thread | 503 |
 | Turns that wait to write to SQLite, or for a thread for slow work | 5 seconds, and 4,096 of each in the whole program | 503 |
 
-The kernel also holds what a client sent and nobody has read yet, up to about 128 KB for each connection, and nothing here limits that. When the process has no file handles left, a thread waits for 50 ms before it accepts again.
+The kernel takes what a client sends before anybody reads it, up to 6 MB for each. That counts for the container, so clients that send and never read their answers could have the whole program killed. So each thread looks at the sum ten times a second, once there are enough connections for that. Only a client that has much waiting there can lose its connection (`_watch_kernel` in [server.odin](runik/http/server.odin)). When the process has no file handles left, a thread waits for 50 ms before it accepts again.
 
 ## Serving a connection
 

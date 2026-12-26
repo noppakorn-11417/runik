@@ -1,0 +1,17 @@
+Whoever has to go because there is no memory loses the connection without a word, because there is none for the last frame.
+
+expect: test FAILED
+first: runik/live
+shows: :who_has_no_room_hears_it()] got
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -325,7 +325,7 @@
+ 	if !ok {
+ 		if opcode != .Close {
+ 			say_goodbye(c, NO_ROOM)
+-		} else if !went_from_here(c, opcode, payload) {
++		} else {
+ 			close(c)
+ 		}
+ 		return

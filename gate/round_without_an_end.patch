@@ -1,0 +1,21 @@
+A round goes on until everybody had their turn. With thousands who send all the time no request gets an answer meanwhile.
+
+expect: test FAILED
+first: runik/live
+shows: :a_long_round_lets_requests_in()] a request got its answer after
+
+--- a/runik/live/direct.odin
++++ b/runik/live/direct.odin
+@@ -120,11 +120,7 @@
+ 		batch: [AT_A_TIME]^Connection = ---
+ 		n := 0
+ 		w.now = now()
+-		if w.now > ends {
+-			w.used = 0
+-			ask_for_round()
+-			return
+-		}
++		_ = ends
+ 		began := w.now
+ 		most := clamp(int(A_ROUND / max(w.each, 1)), 2, AT_A_TIME)
+ 		for w.used = 0; w.at < len(w.passed) && n < most && w.used < SHARED / 2; w.at += 1 {

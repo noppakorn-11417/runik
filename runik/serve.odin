@@ -10,6 +10,7 @@ import "core:os"
 @(require) import "core:strconv" // on Linux
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:sys/info"
 import "core:thread"
 import "core:time"
@@ -24,7 +25,7 @@ Https :: struct {
 }
 
 // memory_of_machine is what this program could take: the memory of the machine, or less where its container or service
-// has a limit.
+// has a limit. After that `stats` is the file in which the kernel says what the group with that limit has in use.
 @(private)
 memory_of_machine :: proc() -> int {
 	total, _, _, _, ok := info.ram_stats()
@@ -42,7 +43,11 @@ memory_of_machine :: proc() -> int {
 			// In cgroup v2 a limit holds for every group below it, so all of them on the way up count.
 			group := strings.trim_prefix(line, "0::")
 			for len(group) < len(line) {
-				least = min(least, limit("/sys/fs/cgroup", group, "/memory.max"))
+				if most := limit("/sys/fs/cgroup", group, "/memory.max"); most < least {
+					least = most
+					delete(stats)
+					stats = strings.concatenate({"/sys/fs/cgroup", group, "/memory.stat"})
+				}
 				if group == "" {
 					break
 				}
@@ -51,6 +56,34 @@ memory_of_machine :: proc() -> int {
 		}
 	}
 	return least
+}
+
+@(private = "file")
+stats: string
+
+// kept_by_kernel is how much memory the kernel has in use for sockets: those of the group with the limit, or else all that
+// use TCP on this machine.
+@(private = "file")
+kept_by_kernel :: proc() -> int {
+	context.allocator = context.temp_allocator
+	number_behind :: proc(path: string, words: ..string) -> (number: int, ok: bool) {
+		text := os.read_entire_file(path, context.allocator) or_else nil
+		rest := string(text)
+		for word in words {
+			at := strings.index(rest, word)
+			if at < 0 {
+				return
+			}
+			rest = rest[at + len(word):]
+		}
+		end := strings.index_byte(rest, '\n')
+		return strconv.parse_int(rest[:end] if end >= 0 else rest)
+	}
+	if bytes, ok := number_behind(stats, "\nsock "); ok {
+		return bytes
+	}
+	pages, _ := number_behind("/proc/net/sockstat", "\nTCP:", " mem ")
+	return pages * int(posix.sysconf(._PAGESIZE))
 }
 
 // serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
@@ -101,6 +134,9 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		port                 = port,
 		thread_count         = threads,
 		memory               = memory_of_machine() / 2 / threads,
+		kept_by_kernel       = kept_by_kernel when ODIN_OS == .Linux else nil,
+
+		let_go_of_the_heaviest = live.let_go_of_the_heaviest,
 		request_limits       = {max_size = 16 * mem.Kilobyte},
 		handlers             = line[:] if app.token.type != nil || len(app.origins) > 0 else line[1:],
 		thread_initializer   = gather,

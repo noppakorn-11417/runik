@@ -75,6 +75,9 @@ Server :: struct {
 	_owns_socket:    bool,
 	_serve_err:      Serve_Error,
 	_connections:    int, // of all threads, atomic
+	_looked:         i64, // atomic: when somebody asked `kept_by_kernel` the last time
+	_kept:           int, // atomic: what it said
+	_said_too_much:  bool, // atomic
 }
 
 Endpoint :: nbio.Endpoint
@@ -109,6 +112,11 @@ Options :: struct {
 	max_headers: int,
 	// How much memory all requests of one thread together may hold, in bytes. Zero defaults to DEFAULT_MEMORY.
 	memory: int,
+	// Says how much memory the kernel has in use for all sockets, in bytes. nil when nobody can say. See `_watch_kernel`.
+	kept_by_kernel: proc() -> int,
+	// Invoked on every server thread when that is too much. Whoever has taken connections over with `connection_detach` ends those
+	// here for which `kept_by_kernel_for` is more than `share`, after `let_go`.
+	let_go_of_the_heaviest: proc(share: int),
 
 	// Serves HTTPS through this server-side provider: on `tls_port`, or without one on `port` instead of plain
 	// HTTP. Every connection accepted there does a TLS handshake before its first request. The provider must
@@ -333,6 +341,7 @@ Thread :: struct {
 	doors:       [2]nbio.TCP_Socket, // where this thread takes in clients, for `socket` and for `tls_socket`
 	accepts:     [2][MAX_ACCEPTS]^nbio.Operation, // on the two of them
 	curr_date:   ^nbio.Operation,
+	curr_look:   ^nbio.Operation, // at what the kernel keeps
 	id:          int,
 	connections:        xar.Freelist_Array(Connection, 7), // 128 in the first chunk, about as many bytes as 256 before _idle_buf
 	active_connections: int,
@@ -392,6 +401,91 @@ _say_full :: proc() {
 		_td.is_full = true
 		log.warnf("the requests and WebSockets of a thread hold %M, which is all that they may. Those that need more get a 503 until there is room again", _td.held)
 	}
+}
+
+// The kernel takes what a client sends before anybody reads it, and keeps what a client does not take. That can be 6 MB for each
+// connection, and nothing of it is in `Thread.held`. So clients that send and never read could fill the memory with it, and
+// then the kernel ends the whole program.
+//
+// So once there are enough connections for that, every thread looks ten times a second. As long as the kernel has less for all of
+// them together than half of what their requests may hold, one of them may have any amount. After that everybody has an equal
+// share, and who has more is let go. Who is read, and who reads, has next to nothing there and stays.
+
+@(private="file")
+MOST_FOR_ONE :: 6 * mem.Megabyte // tcp_rmem of Linux
+
+@(private="file")
+LOOKS_AGAIN :: 100 * time.Millisecond
+
+@(private="file")
+_most_in_kernel :: proc(s: ^Server) -> int {
+	return s.opts.memory * len(s.threads) / 2
+}
+
+// _watch_kernel has this thread look at the kernel from now on, when there are enough connections.
+@(private="file")
+_watch_kernel :: proc() {
+	s := _td.s
+	if _td.curr_look != nil || s.opts.kept_by_kernel == nil {
+		return
+	}
+	if sync.atomic_load_explicit(&s._connections, .Relaxed) > _most_in_kernel(s) / MOST_FOR_ONE {
+		_td.curr_look = nbio.timeout(LOOKS_AGAIN, _look_at_kernel)
+	}
+}
+
+@(private="file")
+_look_at_kernel :: proc(_: ^nbio.Operation) {
+	_td.curr_look = nil
+	s := _td.s
+	now := time.tick_now()._nsec
+	if last := sync.atomic_load(&s._looked); now - last >= i64(LOOKS_AGAIN) / 2 {
+		if _, is_mine := sync.atomic_compare_exchange_strong(&s._looked, last, now); is_mine {
+			sync.atomic_store(&s._kept, s.opts.kept_by_kernel())
+		}
+	}
+	most, kept := _most_in_kernel(s), sync.atomic_load(&s._kept)
+	if kept > most {
+		if !sync.atomic_exchange(&s._said_too_much, true) {
+			log.warnf("the kernel has %M in use for what clients have sent too fast or do not take, and may have %M. Those with the most of it lose their connection", kept, most)
+		}
+		_let_go_of_the_heaviest(most / max(sync.atomic_load_explicit(&s._connections, .Relaxed), 1))
+	} else if kept <= most / 2 {
+		sync.atomic_store(&s._said_too_much, false)
+	}
+	_watch_kernel()
+}
+
+// _let_go_of_the_heaviest ends the connections of this thread for which the kernel has more than their share. A handler may
+// still be at work for one, so only its socket ends here, and the connection does with the next thing that it tries.
+@(private="file")
+_let_go_of_the_heaviest :: proc(share: int) {
+	if _td.active_connections > 0 {
+		iter := xar.freelist_iterator(&_td.connections)
+		for c, _ in xar.freelist_iterate_by_ptr(&iter) {
+			if c.socket != {} && kept_by_kernel_for(c.socket) > share {
+				let_go(c.socket)
+				posix.shutdown(posix.FD(c.socket), .RDWR)
+			}
+		}
+	}
+	if _td.s.opts.let_go_of_the_heaviest != nil {
+		_td.s.opts.let_go_of_the_heaviest(share)
+	}
+}
+
+/* Says how much memory the kernel has in use for one socket. Zero where nobody can say. */
+kept_by_kernel_for :: proc(socket: nbio.TCP_Socket) -> int {
+	return _kept_for(socket)
+}
+
+/*
+Has a socket lose everything that is on its way when it is closed. Otherwise the kernel keeps what the client has not taken, and
+tries for minutes to deliver it.
+*/
+let_go :: proc(socket: nbio.TCP_Socket) {
+	linger := posix.linger{l_onoff = 1}
+	posix.setsockopt(posix.FD(socket), posix.SOL_SOCKET, .LINGER, &linger, size_of(linger))
 }
 
 /*
@@ -808,7 +902,8 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	}
 
 	nbio.remove(thread.curr_date)
-	thread.curr_date = nil
+	nbio.remove(thread.curr_look)
+	thread.curr_date, thread.curr_look = nil, nil
 
 	if thread.active_connections > 0 {
 		iter := xar.freelist_iterator(&thread.connections)
@@ -1037,6 +1132,7 @@ _take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint
 		nbio.close(client)
 		return
 	}
+	_watch_kernel()
 	is_tls := _is_tls(thread.s, l)
 	c, err := xar.push(&thread.connections, Connection{
 		socket = client,
@@ -2256,6 +2352,7 @@ _date_update :: proc(_: ^nbio.Operation) {
 		_td.freed = 0
 		_give_memory_back()
 	}
+	_watch_kernel()
 }
 
 @(private)

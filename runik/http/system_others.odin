@@ -21,4 +21,9 @@ _accept_now :: proc(_: nbio.TCP_Socket) -> (client: nbio.TCP_Socket, remote: nbi
 }
 
 @(private)
+_kept_for :: proc(_: nbio.TCP_Socket) -> int {
+	return 0
+}
+
+@(private)
 _give_memory_back :: proc() {}

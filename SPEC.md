@@ -207,13 +207,13 @@ The log has a line for the request with a 101, one for every message, and one fo
 - A message can have 1 MB, and has 20 seconds to arrive, and one more for each 500 bytes that have come. But nobody waits longer than 20 seconds for the next byte.
 - What waits to be read or to go out counts with the requests of the thread. Who needs more than there is has to leave, and half of it is for those who need little.
 - When 1 MB of answers waits for a client, no more of its messages are read until it has taken some.
-- A client that says nothing gets a ping within 30 seconds, and has to give a sign of life by the next one. Every browser does that by itself.
+- A client that says nothing gets a ping within 30 seconds, and has to give a sign of life by the next one. Every browser does that by itself. When a client sends several pings before the first is answered, only the last one gets a pong.
 
 ## What a client may send
 
 - The first line and the header of a request can be up to 16 KB, and a body up to 10 MB. More gets 414, 431 or 413.
 - What a request takes is in memory until it is answered: what came, what the handler makes of it, and the answer. All requests together may hold half of the memory of the machine, or of the container, and each thread has an equal part of that. Whoever needs more gets 503, and a client that does not even fit as a connection is closed. A request that takes more than 8 KB only gets the first half of a part, so small ones are answered meanwhile. The log says when it happens.
-- The kernel holds what a client sent and the app has not read yet, up to about 128 KB for each connection. That comes on top, and Runik does not limit it. In a container of 256 MB, 2,048 clients that each sent 1 MB as fast as they could had the app killed. So put a proxy that limits connections in front of a small one.
+- The kernel holds what a client sent and the app has not read yet, and what a client has not taken of its answer. That comes on top. On Linux all of it together may be a quarter of the memory. When it is more, those with more than an equal part of that lose their connection, and nobody else. Runik looks ten times a second, and a small container can be full before that: in one of 256 MB, 2,048 clients on the same machine that each sent 1 MB as fast as they could had the app killed. So put a proxy that limits connections in front of a small one.
 - A thread with 512 connections or more closes the connection of a client right after it refused it. Who still sends then may find it closed before reading why.
 - Whoever sends slowly is cut off: a header and a body have 20 seconds each, and one more for each 500 bytes that come. A header has 40 at most.
 - A `Host` that cannot be the name of a host gets 400, and so does a request without one, or with two.
