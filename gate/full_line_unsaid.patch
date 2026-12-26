@@ -1,0 +1,15 @@
+So many log in that some get a 503, and the log does not say why.
+
+expect: test FAILED
+shows: a_long_line_for_hashes_is_said_at_once()
+
+--- a/runik/password.odin
++++ b/runik/password.odin
+@@ -187,7 +187,6 @@
+ 	if is_full {
+ 		TOO_MANY :: "too many passwords wait to be looked at"
+ 		unavailable(t, TOO_MANY)
+-		say_once(&h.full, t.now, t.id, t.route, t.out.status, TOO_MANY)
+ 		finished(t)
+ 	}
+ }

@@ -255,6 +255,9 @@ a_long_line_for_hashes_is_said_at_once :: proc(t: ^testing.T) {
 		thread.destroy(worker)
 	}
 	testing.expect(t, shared.wrong >= HASH_THREADS && shared.too_late > 0 && shared.wrong + shared.too_late == len(threads), fmt.tprint(shared.wrong, shared.too_late))
+	// The log says why, once for all of them.
+	said := shared.app.hasher.full
+	testing.expect(t, said.at != 0 && said.more == shared.too_late - 1, fmt.tprint(said, shared.too_late))
 }
 
 // Over HTTP, with a handler in this program: its thread waits, and the one of the server does not.

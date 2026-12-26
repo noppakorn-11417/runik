@@ -1,0 +1,16 @@
+Every request with a false token writes its reason to the log, so whoever sends a lot of them fills the disk.
+
+expect: test FAILED
+shows: a_flood_does_not_fill_the_log()
+
+--- a/runik/log.odin
++++ b/runik/log.odin
+@@ -337,7 +337,7 @@
+ @(private)
+ may_say :: proc(said: ^Last_Said, now: time.Tick) -> (more: int, is_time: bool) {
+ 	last := sync.atomic_load_explicit(&said.at, .Relaxed)
+-	if last == 0 || time.tick_diff({last}, now) >= 10 * time.Second {
++	if last == 0 || time.tick_diff({last}, now) >= 0 {
+ 		if _, is_mine := sync.atomic_compare_exchange_strong(&said.at, last, now._nsec); is_mine {
+ 			return sync.atomic_exchange(&said.more, 0), true
+ 		}
