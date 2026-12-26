@@ -1,6 +1,7 @@
 The sandbox starts the generator again for every number. Natively every number is another one.
 
 expect: test FAILED
+first: tools/mistakes/all_of_odin
 shows: these differences appear only in the sandbox
 
 --- a/runik/guest.odin

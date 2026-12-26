@@ -1,6 +1,7 @@
 A handler makes a note and forgets to tell those who listen.
 
 expect: test FAILED
+first: apps/teams
 shows: ["tell","/teams/:team/notes/live"
 
 --- a/apps/teams/teams.odin

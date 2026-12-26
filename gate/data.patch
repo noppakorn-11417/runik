@@ -1,6 +1,7 @@
 A row of a file of data does not fit its model. The app would answer with a row that its contract does not have.
 
 expect: test FAILED
+first: apps/hello
 shows: apps/hello/data/languages.json: 3.word: wrong type
 
 --- a/apps/hello/data/languages.json

@@ -1,6 +1,7 @@
 No story shows what happens to a stranger at an operation that has a step for that.
 
 expect: test FAILED
+first: apps/teams
 shows: no story shows GET /teams/:team/notes failing with 403 no_member
 
 --- a/apps/teams/stories/teams.tsv

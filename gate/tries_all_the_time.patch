@@ -2,6 +2,7 @@ TLS has to send something before it can read on. The thread waits for something 
 and for ever.
 
 expect: test FAILED
+first: runik/live -define:LIVE_OVER_TLS=true -define:LIVE_MANY=1
 shows: :who_takes_no_keys_costs_nothing()]
 
 --- a/runik/live/direct.odin

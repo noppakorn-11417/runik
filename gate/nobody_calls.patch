@@ -1,6 +1,7 @@
 A handler in the sandbox does not get to know who is calling. Outside of it, it does.
 
 expect: test FAILED
+first: apps/teams
 shows: apps/teams/stories/teams.tsv: these differences appear only in the sandbox
 
 --- a/runik/guest.odin

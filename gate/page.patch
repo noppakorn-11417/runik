@@ -1,6 +1,7 @@
 A page puts a text of a user where a browser would run it.
 
 expect: test FAILED
+first: apps/arena
 shows: apps/arena/pages/fortunes.html:8: onclick holds code, and a value there could become a part of it
 
 --- a/apps/arena/pages/fortunes.html

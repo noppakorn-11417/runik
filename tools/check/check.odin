@@ -413,17 +413,30 @@ test :: proc() -> Step {
 	// a container with the usual settings. Of the two runs of each test, this one is on epoll.
 	PLAIN := []string{"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_NBIO_BACKEND=epoll" when ODIN_OS == .Linux else "-define:ODIN_NBIO_BACKEND=auto"}
 	EMITTER := []string{"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"}
+	// stories_of plays the stories of another app than the one that this check is about, when it can be built.
+	stories_of :: proc(problems: ^[dynamic]Problem, app: string) -> (is_built: bool) {
+		if is_built = expect(problems, module_of(app)) && expect(problems, program_of(app)); is_built {
+			env, _ := database_of(app)
+			if output, exit_code := run({program_path(app), "stories", fmt.aprintf("%s/stories", app)}, env); exit_code != 0 {
+				append(problems, ..said_by_program(app, output))
+			}
+		}
+		return
+	}
 	// gate/run breaks something on purpose, and may know which tests have to notice. Those come before the others then.
 	switch first := os.get_env("RUNIK_TEST_FIRST", context.allocator); first {
 	case "":
 	case "emitter":
 		expect(&problems, EMITTER)
+	case "apps/hello", "apps/shop", "apps/arena", "apps/teams", ALL_OF_ODIN:
+		stories_of(&problems, first)
 	case "runik/sandbox_test":
 		if expect(&problems, module_of(first)) {
 			expect(&problems, odin({ODIN, "test", first, with_module(first)}, QUIET, STRICT, {"-out:build/first_test"}))
 		}
 	case:
-		expect(&problems, odin({ODIN, "test", first}, QUIET, STRICT, {"-out:build/first_test"}))
+		words := strings.split(first, " ", context.allocator) // its package, and the flags that these tests need
+		expect(&problems, odin({ODIN, "test", words[0]}, words[1:], QUIET, STRICT, {"-out:build/first_test"}))
 	}
 	tests := []string{ODIN, "test", "runik"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
@@ -467,12 +480,8 @@ test :: proc() -> Step {
 		expect(&problems, odin(tests, QUIET, STRICT, {"-out:build/sandbox_test"}))
 		expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/sandbox_test_asan"}))
 	}
-	if database != "" && expect(&problems, module_of(ALL_OF_ODIN)) && expect(&problems, program_of(ALL_OF_ODIN)) {
-		// Natively and in the sandbox, with the same answers, logs and random numbers.
-		env, _ := database_of(ALL_OF_ODIN)
-		if output, exit_code := run({program_path(ALL_OF_ODIN), "stories", ALL_OF_ODIN + "/stories"}, env); exit_code != 0 {
-			append(&problems, ..said_by_program(ALL_OF_ODIN, output))
-		}
+	// Natively and in the sandbox, with the same answers, logs and random numbers.
+	if database != "" && stories_of(&problems, ALL_OF_ODIN) {
 		found, _ := uncaught(ALL_OF_ODIN)
 		append(&problems, ..found)
 	}
@@ -481,12 +490,7 @@ test :: proc() -> Step {
 		if other != "apps/hello" && database == "" {
 			continue
 		}
-		if expect(&problems, module_of(other)) && expect(&problems, program_of(other)) {
-			env, _ := database_of(other)
-			if output, exit_code := run({program_path(other), "stories", fmt.aprintf("%s/stories", other)}, env); exit_code != 0 {
-				append(&problems, ..said_by_program(other, output))
-			}
-		}
+		stories_of(&problems, other)
 	}
 	append(&problems, ..what_the_lint_misses())
 	append(&problems, ..what_queries_misses())

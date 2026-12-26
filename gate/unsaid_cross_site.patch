@@ -1,6 +1,7 @@
 The document does not say that a page of another site gets a 403.
 
 expect: test FAILED
+first: emitter
 shows: a cookie goes out without a body, and a page of another site hears no
 
 --- a/runik-tsp/src/openapi.js

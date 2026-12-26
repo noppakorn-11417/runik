@@ -149,7 +149,7 @@ jobs:
     needs: check
     if: needs.check.outputs.framework == 'yes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false # what one part finds says nothing about the others
       matrix:
