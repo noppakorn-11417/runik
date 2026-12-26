@@ -1,0 +1,17 @@
+The model of an answer extends another one, and the generator forgets the status, the headers and the fields of that.
+openapi.json still has them.
+
+expect: test FAILED
+first: emitter
+shows: to take over its parts
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -424,7 +424,6 @@
+   for (const [type, name] of models) {
+     if (isMoreThanBody(type)) {
+       checkDecorators(type);
+-      if (type.baseModel) refuse(type, `the framework has no inheritance: write \`...${type.baseModel.name}\` to take over its parts`);
+       if (!answered.has(type)) continue; // its parts are taken over with `...`
+       const { fields } = readParts(type);
+       if (fields !== undefined) contract.models.push({ name, inDocument: getTypeName(type, { namespaceFilter: (space) => space !== namespace }), docs: docs(type), fields });

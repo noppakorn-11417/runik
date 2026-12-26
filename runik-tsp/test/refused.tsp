@@ -849,8 +849,21 @@ interface Said {
   @route("/o") @get shared(): { @header cacheControl: "public, max-age=5"; @body plain: Plain };
   @route("/p") @useAuth(Bearer<Pass>) @get own(): { @header cacheControl: "max-age=5"; @body plain: Plain }; //! who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not "max-age=5"
   @route("/q") @get hash(): { @header etag: string; @body password: Password }; //! the hash of a password stays in its table, and this holds one
+  @route("/r") @post gone(): NoCookie<Pass> & SeeOther; //! NoCookie goes out alone, with no status, headers or body next to it. A page can send its browser on after that
+  @route("/s") @post left(): { ...NoCookie<Pass>; ...SeeOther }; //! NoCookie goes out alone, with no status, headers or body next to it. A page can send its browser on after that
+  @route("/t") @get listens(): Live<Plain, Heard6> & { @header etag: string }; //! what somebody goes on listening to has no status and no headers of its own
+  @route("/u") @get photo(): File & { @header etag: string }; //! a File goes out with a status or headers as the @body next to them, as in { @header etag: string; @body file: File }
+  @route("/v") @get photoToo(): { @header etag: string; ...File }; //! a File goes out with a status or headers as the @body next to them, as in { @header etag: string; @body file: File }
+  @route("/w") @get child(): SeenChild;
+  @route("/x") @get constant(): { @header etag: "v1"; @body plain: Plain }; //! an ETag is a text in quotes
+  @route("/y") @get doubled(): { @header("X-A") one: "1"; @header("X-A") two: string; @body plain: Plain }; //! the answer has the header x-a twice
+  @route("/z") @get away(): { @statusCode _: 303; @header location?: string }; //! a 303 sends the client somewhere else, so its location is always there
+  @route("/aa") @useAuth(Bearer<Pass>) @get spaced(): { @header cacheControl: "private max-age=5"; @body plain: Plain }; //! who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not "private max-age=5"
+  @route("/ab") @post rooted(@bodyRoot thing: Rooted): void; //! the framework cannot do @bodyRoot in a request: write @body, and next to it what comes in a header or the query
 }
 model Heard6 { text: string; }
+model SeenChild extends Seen { @header("X-Child") child: string; } //! the framework has no inheritance: write `...Seen` to take over its parts
+model Rooted { @header("X-A") a: string; title: string; }
 
 model Inner { text: string; }
 model WithFile { photo: File; }

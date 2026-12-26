@@ -258,7 +258,8 @@ create(title: string): {
 - **A `string` or `bytes` can have a type of its own,** as in `@header contentType: "text/csv"`. It goes out with `X-Content-Type-Options: nosniff`, and unless it is an image, a sound, a film, a font, a PDF, JSON, CSV or plain text also with `Content-Security-Policy: sandbox`, so that no script in it runs in the name of the app. An SVG is no image here. HTML is only for a page, where every value is escaped.
 - **Behind a login** a `Cache-Control` has to say `private` or `no-store`. Without one it is `private, no-cache`.
 - **The framework writes some itself,** and `./generate` refuses them: `Content-Length`, `Content-Encoding`, `Vary`, `Set-Cookie`, `Date`, those of CORS and those about the connection.
-- A token, a message, an answer with a `Live` and a step have no status and no headers of their own.
+- A token, a message, an answer with a `Live` and a step have no status and no headers of their own. `./generate` refuses `NoCookie<Session> & SeeOther`: joined like this TypeSpec keeps the properties alone, and nobody would be logged out. After a logout the page sends its browser on.
+- A `File` or a `Stream` goes out with headers as the `@body` next to them, as in `{ @header etag: string; @body photo: File }`, and not joined with `&` or `...`.
 
 ## Forms
 

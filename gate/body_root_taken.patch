@@ -1,0 +1,17 @@
+A header inside of a @bodyRoot is read from the JSON. A client that does what openapi.json says gets a 400.
+
+expect: test FAILED
+first: emitter
+shows: the framework cannot do @bodyRoot in a request
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -1250,8 +1250,6 @@
+         }
+         case "bodyRoot":
+           // Inside of it a header or a part of the query would count as one, and @body reads all of it from the body.
+-          refuse(property, "the framework cannot do @bodyRoot in a request: write @body, and next to it what comes in a header or the query");
+-          break;
+         case "body":
+           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: use @query`);
+           if (property.optional) {

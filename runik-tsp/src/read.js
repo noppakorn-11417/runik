@@ -199,6 +199,10 @@ export function readContract(program, lib) {
   const isStream = (type) => type.kind === "Model" && type.name === "Stream" && type.namespace?.name === "Runik";
   const pieceOf = (type) => isBytes(type.indexer.value) ? type.indexer.value : type.sourceModel;
 
+  // The models that this one has its properties from, with `&`, `...` or `is`, and those that they have theirs from. What is
+  // made of a token or a file in this way is neither, and TypeSpec keeps nothing of it but the properties.
+  const madeOf = (type) => (type.kind === "Model" ? type.sourceModels : []).flatMap(({ model }) => [model, ...madeOf(model)]);
+
   // The type of the ids of a table, when this is the field `id` of its rows, or a copy that `...` made of it.
   const idOf = (property) => {
     for (let at = property; at; at = at.sourceProperty) {
@@ -420,6 +424,7 @@ export function readContract(program, lib) {
   for (const [type, name] of models) {
     if (isMoreThanBody(type)) {
       checkDecorators(type);
+      if (type.baseModel) refuse(type, `the framework has no inheritance: write \`...${type.baseModel.name}\` to take over its parts`);
       if (!answered.has(type)) continue; // its parts are taken over with `...`
       const { fields } = readParts(type);
       if (fields !== undefined) contract.models.push({ name, inDocument: getTypeName(type, { namespaceFilter: (space) => space !== namespace }), docs: docs(type), fields });
@@ -594,6 +599,8 @@ export function readContract(program, lib) {
           checkDecorators(property, "AnswerPart");
           if (!/^[!-~]([ -~]*[!-~])?$/.test(constant)) contradict(target, `${JSON.stringify(constant)} cannot stand in a header`);
           if (property.optional) contradict(target, `the header ${wire} is always the same, so it is always there`);
+          if (wire === "etag" && !/^(W\/)?"[!#-~]*"$/.test(constant)) contradict(target, "an ETag is a text in quotes");
+          if (found.says.some(([other]) => other === wire)) contradict(target, `the answer has the header ${wire} twice`);
           found.says.push([wire, constant]);
         } else {
           hasHeaders = true;
@@ -627,7 +634,13 @@ export function readContract(program, lib) {
       const other = fields.slice(0, i).find(({ name, wire }) => name === field.name || wire === field.wire);
       if (other !== undefined) contradict(type.name === "" ? own[0] : type, `two parts of the answer are called ${other.wire === field.wire ? field.wire : field.name}`);
     }
+    for (const { wire } of fields.filter(({ from, wire }) => from === "header" && found.says.some(([other]) => other === wire))) {
+      contradict(type.name === "" ? own[0] : type, `the answer has the header ${wire} twice`);
+    }
+    const location = own.find((property) => isHeader(program, property) && headerName(property) === "location");
+    if (location?.optional && REDIRECTS.includes(found.status)) contradict(location.sourceProperty === undefined || type.name === "" ? location : type, `a ${found.status} sends the client somewhere else, so its location is always there`);
     found.hasBody = whole === undefined ? inBody.length > 0 : found.body !== undefined;
+    if (found.status === undefined && !found.hasBody) found.status = 200; // as TypeSpec says for headers alone
     if (hasHeaders || (whole === undefined && inBody.length > 0)) found.fields = fields;
     return found;
   }
@@ -1049,7 +1062,7 @@ export function readContract(program, lib) {
     }
     // Without a word a cache that many people share may keep what one of them got with a cookie.
     const [, caching] = says.find(([name]) => name === "cache-control") ?? [];
-    if (takes.length > 0 && caching !== undefined && !/(^|[ ,])(private|no-store)($|[ ,])/i.test(caching)) {
+    if (takes.length > 0 && caching !== undefined && !caching.split(",").some((word) => ["private", "no-store"].includes(word.trim().toLowerCase()))) {
       contradict(op, `who is logged in gets an answer of their own, so its Cache-Control says private or no-store, and not ${JSON.stringify(caching)}`);
     }
   }
@@ -1247,8 +1260,11 @@ export function readContract(program, lib) {
           fields.push(field);
           break;
         }
-        case "body":
         case "bodyRoot":
+          // Inside of it a header or a part of the query would count as one, and @body reads all of it from the body.
+          refuse(property, "the framework cannot do @bodyRoot in a request: write @body, and next to it what comes in a header or the query");
+          break;
+        case "body":
           if (isBodiless) refuse(property, `a ${http.verb.toUpperCase()} has no body: use @query`);
           if (property.optional) {
             refuse(property, models.has(property.type) ? "a body is always there: make its fields optional instead" : "a body is always there");
@@ -1288,6 +1304,14 @@ export function readContract(program, lib) {
     const uniquesWith = (right) => caps.filter(({ rights }) => rights.includes(right)).flatMap(({ table, uniques }) => uniques.filter(({ failure }) => failure !== undefined).map(({ failure }) => ({ failure, table })));
     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
     for (const type of variantsOf(op.returnType)) {
+      const lost = madeOf(type).find((model) => holdsCaller.has(model) || hears.has(model) || isStream(model) || isFile(model));
+      if (lost !== undefined) {
+        contradict(op, holdsCaller.has(lost) ? `${lost.name} goes out alone, with no status, headers or body next to it. A page can send its browser on after that`
+          : hears.has(lost) ? "what somebody goes on listening to has no status and no headers of its own"
+          : `a ${lost.name} goes out with a status or headers as the @body next to them, as in { @header etag: string; @body ${isFile(lost) ? "file: File" : "rows: Stream<Row>"} }`);
+        answers.push(program.checker.voidType);
+        continue;
+      }
       if (failures.has(type)) {
         const failure = failures.get(type);
         named.push(failure);

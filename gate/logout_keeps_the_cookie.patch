@@ -1,0 +1,18 @@
+A logout answers with NoCookie<Session> & SeeOther. The generator takes that for a plain redirect, and whoever logs
+out keeps their cookie. The same way a File that is joined with a header goes out as JSON.
+
+expect: test FAILED
+first: emitter
+shows: NoCookie goes out alone, with no status, headers or body next to it
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -1293,7 +1293,7 @@
+     const ours = [...uniquesWith("Create"), ...uniquesWith("Update")].map(({ failure }) => failure);
+     for (const type of variantsOf(op.returnType)) {
+       const lost = madeOf(type).find((model) => holdsCaller.has(model) || hears.has(model) || isStream(model) || isFile(model));
+-      if (lost !== undefined) {
++      if (lost !== undefined && failures.has(type)) {
+         contradict(op, holdsCaller.has(lost) ? `${lost.name} goes out alone, with no status, headers or body next to it. A page can send its browser on after that`
+           : hears.has(lost) ? "what somebody goes on listening to has no status and no headers of its own"
+           : `a ${lost.name} goes out with a status or headers as the @body next to them, as in { @header etag: string; @body ${isFile(lost) ? "file: File" : "rows: Stream<Row>"} }`);
