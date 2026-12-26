@@ -77,6 +77,7 @@ Hasher :: struct {
 	threads: [HASH_THREADS]^thread.Thread, // they begin with the first hash
 	is_over: bool,
 	pace:    time.Duration, // how long one takes, in the middle of the last few
+	full:    Last_Said, // when the log heard that the line is too long
 }
 
 // ask_of_hash is runik.hash and runik.fits. It is a question like the others, and only its answer comes from here.
@@ -184,7 +185,9 @@ wait_for_hash :: proc(t: ^Turn) {
 		}
 	}
 	if is_full {
-		unavailable(t, "too many passwords wait to be looked at")
+		TOO_MANY :: "too many passwords wait to be looked at"
+		unavailable(t, TOO_MANY)
+		say_once(&h.full, t.now, t.id, t.route, t.out.status, TOO_MANY)
 		finished(t)
 	}
 }

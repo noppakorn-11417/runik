@@ -476,7 +476,8 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 			out = unauthenticated()
 		}
 		id := next_request()
-		say_stranger(stranger, route, out.status, now, id)
+		@(static) said: [Stranger]Last_Said
+		say_once(&said[stranger], now, id, route, out.status, WHY[stranger])
 		if !app.quiet {
 			request_line(now, id, method, route, out.status, since, 0)
 		}
@@ -493,34 +494,6 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 @(private)
 unauthenticated :: proc() -> Outcome {
 	return refuse(401, "unauthenticated", "log in first")
-}
-
-// say_stranger writes why a request was turned away, and that once in ten seconds for each reason: whoever sends a lot of
-// false tokens must not fill the log.
-@(private = "file")
-say_stranger :: proc(stranger: Stranger, r: ^Route, status: int, now: Time, id: u64) {
-	@(static) said: [Stranger]struct {
-		at:   i64, // on the clock of tick_now, 0 before the first time
-		more: int, // requests since then
-	}
-	s := &said[stranger]
-	tick := tick_now()._nsec
-	last := sync.atomic_load_explicit(&s.at, .Relaxed)
-	if last == 0 || time.Duration(tick - last) >= 10 * time.Second {
-		if _, is_mine := sync.atomic_compare_exchange_strong(&s.at, last, tick); is_mine {
-			more := sync.atomic_exchange(&s.more, 0)
-			text, _ := time_text(now)
-			b := strings.builder_make()
-			fmt.sbprintf(&b, "%s %s %s %d warn runik: %s", text, request_id(id), r.pattern, status, WHY[stranger])
-			if more > 0 {
-				fmt.sbprintf(&b, " (and %d more requests since it said so last)", more)
-			}
-			strings.write_byte(&b, '\n')
-			write_out(b.buf[:])
-			return
-		}
-	}
-	sync.atomic_add_explicit(&s.more, 1, .Relaxed)
 }
 
 @(private)
