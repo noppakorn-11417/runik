@@ -471,6 +471,26 @@ an_old_token_is_looked_up_again :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ask_with(&w, ME, renewed), ADMIN))
 }
 
+// With @every("0s") the step says who is calling at every request, also when the clock of the server that made the token
+// is ahead of this one.
+@(test)
+a_token_can_be_looked_up_every_time :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key := new_key()
+	start_with_keys(t, &w, key, contract = proc(app: ^App) {
+		token(app, Somebody, "30d")
+		step(app, "step sessionOf", type_of(session_of), session_of, every = "0s")
+		route(app, "GET /me/:number", type_of(everything_it_gets), everything_it_gets, takes = {.Bearer})
+	})
+	defer stop_with_keys(&w)
+	for from in ([]time.Duration{-time.Hour, -2 * time.Second, 0, 30 * time.Second, 2 * time.Minute}) {
+		is_there := ask_with(&w, "GET /me/1", sealed_with(key, `{"user":1,"role":"member"`, from = from))
+		testing.expectf(t, strings.contains(is_there, `role = "admin"`), "made %v from now: %s", from, is_there)
+		is_gone := ask_with(&w, "GET /me/1", sealed_with(key, `{"user":8,"role":"member"`, from = from))
+		testing.expectf(t, strings.has_prefix(is_gone, "HTTP/1.1 401 "), "made %v from now, and gone: %s", from, is_gone)
+	}
+}
+
 // In a record a caller is who the handler got to know, and one whose login was gone has a line of the step. So a record
 // with old tokens in it plays again, although every caller in it counts as fresh.
 @(test)
