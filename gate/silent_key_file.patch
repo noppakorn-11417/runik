@@ -1,0 +1,17 @@
+The file of the keys is gone, and nobody is told that the app goes on with those that it has.
+
+expect: test FAILED
+first: runik
+shows: :keys_that_are_gone_are_missed()]
+
+--- a/runik/token.odin
++++ b/runik/token.odin
+@@ -294,7 +294,7 @@
+ @(private)
+ look_at_keys :: proc(f: ^Key_File) -> (line: string) {
+ 	now := version_of(f.path)
+-	if now == f.seen {
++	if now == f.seen || !now.is_there {
+ 		return
+ 	}
+ 	f.seen = now

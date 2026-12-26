@@ -119,6 +119,7 @@ test("an operation that is taken over has the same door, or somebody says who ma
   assert.deepEqual(await take('@useAuth(Bearer<Session>) @route("/in") interface Taken extends Elsewhere.Shelf<int32> {}'), { told: [], routes: known });
   assert.deepEqual(await take('@useAuth(Bearer<Session>) @route("/in") interface Taken extends Elsewhere.Checked {}'), { told: ["12: what Taken takes over from Checked comes without the @before(check) that stands there: say it here too"], routes: undefined }, "also a step that is not one of this service");
   assert.deepEqual(await take('alias Ints = Elsewhere.Shelf<int32>; @route("/in/{team}") op taken is Ints.list;'), { told: [], routes: known }, "with `is` it does");
+  assert.deepEqual(await take('@before(Elsewhere.check) @route("/in/{team}") @get op far(@path team: int64): void;'), { told: ["12: the step check stands outside of Doors, and only what is in there belongs to the app"], routes: undefined }, "it is a step, but not one of this app");
 });
 
 test("a table keeps its place, also when who may call names it first", async () => {

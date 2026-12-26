@@ -331,6 +331,14 @@ keys_that_are_gone_are_missed :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.keys.list), 1)
 	write(&f, new_key())
 	says(t, &f, "took over the keys for tokens in ")
+	// It is looked at while it is empty, and gets its key in the same tick of the clock.
+	tick := time.unix(1_798_000_000, 0)
+	_ = os.write_entire_file(f.path, "")
+	_ = os.chtimes(f.path, tick, tick)
+	says(t, &f, "the keys for tokens stay as they were: ")
+	write(&f, new_key())
+	_ = os.chtimes(f.path, tick, tick)
+	says(t, &f, "took over the keys for tokens in ")
 	if posix.geteuid() != 0 { // root may read everything
 		_ = os.chmod(f.path, {})
 		says(t, &f, "the keys for tokens stay as they were: ")
