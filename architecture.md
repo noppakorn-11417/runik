@@ -26,6 +26,7 @@ Each library that does not come from Odin is there for one purpose:
 | libpq | the adapter of Postgres | loaded when the app opens |
 | OpenSSL 3 | `serve --https` | loaded when the app opens with it |
 | libnghttp2 | HTTP/2 (ALPN `h2` and prior-knowledge h2c) | loaded when the app opens; falls back to HTTP/1.1 if absent |
+| libngtcp2, libnghttp3 | HTTP/3 over QUIC on `--https` UDP ports (requires OpenSSL 3.5+) | loaded when the app opens with `--https`; stays off if absent |
 | brotli, libdeflate | `serve --compress` | in every program |
 
 [setup](setup) pins the compiler and everything that goes into a program. Reading a contract needs Node, and no program has any of that.
@@ -42,7 +43,7 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | Turns, input and answers, the sandbox, stories, the log | the other files of [runik/](runik) |
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
-| HTTP/1.1, HTTP/2 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
+| HTTP/1.1, HTTP/2, HTTP/3 and TLS | [runik/http/](runik/http), [runik/http/quic/](runik/http/quic), [runik/https/](runik/https) |
 | Event loops, timers and sockets | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 
@@ -109,8 +110,8 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | The head of a request | 16 KB, 128 headers, 40 seconds | 414, 431 or 408 |
 | A body | 10 MB | 413 |
 | All requests together | half of the memory of the machine, or of its container, with an equal part for each thread. A request that holds more than 8 KB gets in while the others hold less than half of a part | 503 |
-| Connections | each counts as 8 KB of the part of its thread, 32 KB with HTTPS, +48 KB for HTTP/2 (and 4 KB per active stream plus arena and output buffers) | new streams or connections are refused |
-| HTTP/2 per connection | 128 concurrent streams and active handlers, 256 KB queued unsent responses, 32 KB tiny-DATA framing excess | stream refused or reset (`ENHANCE_YOUR_CALM`) |
+| Connections | each counts as 8 KB of the part of its thread, 32 KB with HTTPS, +48 KB for HTTP/2 or HTTP/3 (and 4 KB per active stream plus arena and queued response buffers) | new streams or connections are refused |
+| HTTP/2 and HTTP/3 per connection | 128 concurrent streams and active handlers, 256 KB queued unsent/unacked responses, 32 KB HTTP/2 tiny-DATA framing excess; QUIC Retry above 256 handshakes per thread (capped at 4,096) | stream refused or reset (`ENHANCE_YOUR_CALM` / `H3_REQUEST_REJECTED`) |
 | A client that is slow | 20 seconds. It gets one back for every 500 bytes that it sends, or 4 KB that it takes | 408. In the middle of an answer the connection ends |
 | A connection that waits for its next request | 20 seconds | the connection ends |
 | A TLS handshake | 10 seconds | the connection ends |

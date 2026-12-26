@@ -217,9 +217,11 @@ jobs:
           [ -n "$https_port" ] || { cat build/h3spec_server.log; exit 1; }
           echo "== h3spec (must pass 85/85)"
           build/h3spec -n -t 2000 127.0.0.1 "$https_port"
-          echo "== curl --http3-only"
-          out=$(curl -fsSk --http3-only "https://127.0.0.1:$https_port/baseline2?a=1&b=2")
-          [ "$out" = "3" ] || { echo "unexpected curl --http3-only output: $out"; exit 1; }
+          echo "== curl --http3-only (HttpArena baseline-h3 check) and Alt-Svc"
+          out=$(curl -fsSk --http3-only "https://127.0.0.1:$https_port/baseline2?a=13&b=42")
+          [ "$out" = "55" ] || { echo "unexpected curl --http3-only output: $out"; exit 1; }
+          hdrs=$(curl -fsSkI --http2 "https://127.0.0.1:$https_port/baseline2?a=13&b=42")
+          echo "$hdrs" | grep -qi "alt-svc: h3=\":$https_port\"" || { echo "missing Alt-Svc header: $hdrs"; exit 1; }
 
   gate:
     needs: check

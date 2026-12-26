@@ -31,7 +31,8 @@ USAGE :: `usage:
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
                         The app asks nobody who they are: whatever can reach the address can use it
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
-    --https <port>      answer HTTPS (HTTP/2 via ALPN when libnghttp2 is present, and HTTP/1.1) on this port
+    --https <port>      answer HTTPS (HTTP/2 via ALPN when libnghttp2 is present, HTTP/3 over UDP when
+                        libngtcp2, libnghttp3 and OpenSSL 3.5+ are present, and HTTP/1.1) on this port
                         as well, on the same address and with the same handlers. May be given more than once
     --certificate <file> the certificate of --https with its chain, and
     --key <file>        its key, both PEM files. When they change, the next connections get the new pair,

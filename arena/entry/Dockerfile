@@ -12,8 +12,8 @@ COPY . arena/
 RUN ./release arena
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libnghttp2-14 libpq5 libssl3t64 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libnghttp2-14 libnghttp3-9 libngtcp2-16 libpq5 libssl3t64 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /runik/build/arena_release /server
 COPY serve.sh /serve.sh
-EXPOSE 8080 8081 8082 8443
+EXPOSE 8080 8081 8082 8443 8443/udp
 CMD ["/serve.sh"]
