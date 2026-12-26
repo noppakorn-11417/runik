@@ -1,0 +1,12 @@
+# A form counts the words of a text, of files, or of both. In a story the bytes of a file are base64: "b c" is YiBj.
+2026-12-27T09:00:01Z	-	POST /hello/count	{"text":"six eggs and milk","files":[]}	200	{"texts":[{"name":"your text","words":4}],"words":4}	-
+2026-12-27T09:00:02Z	-	POST /hello/count	{"files":[{"filename":"a.txt","contentType":"text/plain","contents":"YiBj"},{"contents":"ZAo="}]}	200	{"texts":[{"name":"a.txt","words":2},{"name":"a file","words":1}],"words":3}	-
+# The longest word is the first of those with the most characters. A letter of Thai has three bytes, and is one.
+2026-12-27T09:00:03Z	-	POST /hello/count	{"text":"one three seven","files":[{"filename":"th.txt","contents":"4LmE4LiC4LmIIG1pbGs="}],"isLong":true}	200	{"texts":[{"name":"your text","words":3,"longest":"three"},{"name":"th.txt","words":2,"longest":"milk"}],"words":5}	-
+2026-12-27T09:00:04Z	-	POST /hello/count	{"text":"eggs","files":[],"isLong":true}	200	{"texts":[{"name":"your text","words":1,"longest":"eggs"}],"words":1}	-
+2026-12-27T09:00:04Z	-	POST /hello/count	{"files":[{"filename":"empty.txt","contents":""}],"isLong":true}	200	{"texts":[{"name":"empty.txt","words":0}],"words":0}	-
+# A picture is no text, and spaces are nothing to count.
+2026-12-27T09:00:05Z	-	POST /hello/count	{"text":"eggs","files":[{"filename":"a.png","contentType":"image/png","contents":"iVBORw=="}]}	422	{"error":"no_text","message":"a.png is no text"}	-
+2026-12-27T09:00:06Z	-	POST /hello/count	{"text":" \n ","files":[]}	422	{"error":"no_text","message":"there is nothing to count"}	-
+# This is the whole page, where the name of a file cannot be more than a name.
+2026-12-27T09:00:07Z	-	POST /hello/count	{"text":"","files":[{"filename":"<b>.txt","contents":"YSBiYw=="}],"isLong":true}	200	"<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>2 words</title>\n</head>\n<body>\n<h1>2 words</h1>\n<ul>\n<li>&lt;b&gt;.txt: 2, and the longest is <b>bc</b></li>\n</ul>\n<p><a href=\"/count.html\">Count more</a></p>\n</body>\n</html>\n"	-

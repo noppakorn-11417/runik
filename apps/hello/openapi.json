@@ -158,6 +158,119 @@
           }
         }
       }
+    },
+    "/hello/count": {
+      "post": {
+        "operationId": "Hello_count",
+        "description": "Counts the words of a text and of files. The form for it is in web/count.html, and works without a script.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request does not fit the contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invalid"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "There is no text to count, or the file is none.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoText"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": ""
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "description": "A file, with its bytes as base64.",
+                      "required": [
+                        "contents"
+                      ],
+                      "properties": {
+                        "contentType": {
+                          "type": "string"
+                        },
+                        "filename": {
+                          "type": "string"
+                        },
+                        "contents": {
+                          "type": "string",
+                          "contentEncoding": "base64"
+                        }
+                      }
+                    }
+                  },
+                  "isLong": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": [
+                  "files"
+                ],
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "default": ""
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "contentMediaType": "application/octet-stream"
+                    }
+                  },
+                  "isLong": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "unevaluatedProperties": {
+                  "not": {}
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -253,6 +366,79 @@
         "unevaluatedProperties": {
           "not": {}
         }
+      },
+      "CountedText": {
+        "type": "object",
+        "required": [
+          "name",
+          "words"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "words": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "longest": {
+            "type": "string",
+            "description": "Only when somebody has asked for it."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "Counted": {
+        "type": "object",
+        "required": [
+          "texts",
+          "words"
+        ],
+        "properties": {
+          "texts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CountedText"
+            }
+          },
+          "words": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
+      "NoText": {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "no_text"
+            ],
+            "description": "What went wrong, for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, for people."
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        },
+        "description": "There is no text to count, or the file is none."
       },
       "Invalid": {
         "type": "object",

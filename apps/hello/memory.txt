@@ -3,3 +3,4 @@
 GET /hello	1 KB
 GET /hello/languages	1 KB
 POST /hello/sum	1 KB
+POST /hello/count	2 KB

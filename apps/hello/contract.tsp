@@ -10,6 +10,9 @@ namespace Hello;
 
 model TooLoud is Failure<422, "too_loud">;
 
+/** There is no text to count, or the file is none. */
+model NoText is Failure<422, "no_text">;
+
 /** Ways to say hello. They stand in data/languages.json, and nobody writes them. */
 @data("languages")
 model Language {
@@ -39,9 +42,29 @@ interface Hello {
   @post
   @route("/sum")
   sum(@maxItems(100) numbers: int64[]): Total;
+
+  /** Counts the words of a text and of files. The form for it is in web/count.html, and works without a script. */
+  @form
+  @post
+  @route("/count")
+  @page("pages/counted.html")
+  count(@maxLength(2000) text?: string = "", files: File[], isLong?: boolean = false): Counted | NoText;
 }
 
 model Total {
   sum: int64;
   count: int32;
+}
+
+model Counted {
+  texts: CountedText[];
+  words: int32;
+}
+
+model CountedText {
+  name: string;
+  words: int32;
+
+  /** Only when somebody has asked for it. */
+  longest?: string;
 }

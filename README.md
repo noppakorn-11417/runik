@@ -51,7 +51,7 @@ $ ./serve notes
 | [`apps/shop/`](apps/shop) | Complex SQL queries: joins, aggregates, trees, and inventory |
 | [`apps/arena/`](apps/arena) | [HttpArena](https://http-arena.com) benchmarks (pages, JSON, timers, DB) |
 | [`apps/teams/`](apps/teams) | Logins, steps and WebSockets: notes that only the members of a team can read, who made them, every new one as soon as somebody makes it, and a search while somebody types |
-| [`apps/hello/`](apps/hello) | Database-free app using `@data` and embedded `web/` assets |
+| [`apps/hello/`](apps/hello) | Database-free app using `@data`, embedded `web/` assets, and a form with files that works without a script |
 
 ## Documentation
 

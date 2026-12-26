@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{words}} words</title>
+</head>
+<body>
+<h1>{{words}} words</h1>
+<ul>
+{{#texts}}
+<li>{{name}}: {{words}}{{#longest}}, and the longest is <b>{{longest}}</b>{{/longest}}</li>
+{{/texts}}
+</ul>
+<p><a href="/count.html">Count more</a></p>
+</body>
+</html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Count words</title>
+</head>
+<body>
+<form action="/hello/count" method="post" enctype="multipart/form-data">
+	<p><label>Your text<br><textarea name="text" rows="6" cols="60" maxlength="2000" autofocus></textarea></label></p>
+	<p><label>and files with text <input type="file" name="files" multiple></label></p>
+	<p><label><input type="checkbox" name="isLong"> show the longest word of each</label></p>
+	<button>Count</button>
+</form>
+</body>
+</html>
