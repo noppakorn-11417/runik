@@ -82,8 +82,6 @@ wrong_wish :: proc(ctx: ^http.Ctx, wish: live.Wish) -> (out: Outcome, is_wrong: 
 		return refuse(426, "upgrade_required", wish.why), true
 	case .Wrong:
 		return refuse(400, "invalid", wish.why), true
-	case .Not_Here:
-		return refuse(501, "not_implemented", wish.why), true
 	}
 	unreachable()
 }

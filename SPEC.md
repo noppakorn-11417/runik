@@ -143,7 +143,7 @@ What stands in the path and in the query comes once, with the `GET` that asks fo
 - **Who gets a WebSocket** is decided before it opens, and whoever gets none has an answer like any other: 401 without a login, 403 for a page of another site, 400 when the path or the query does not fit, 503 when there is no room for one more. A request that does not ask for a WebSocket gets a 426.
 - **The login is looked at again before every message.** When the token is over, or its key is not in the file any more, the connection ends with 4401. When it is older than `@every` says, that step runs first, and what it returns is who is calling from then on. When it fails, the connection ends with 4401 too. So somebody who has logged out is out as soon as anywhere else.
 - **A page of another site gets none, in every app.** It could read all that comes, because a browser does not keep that from it, as it does with the answer to a request. So here the rule of [the cookie](#the-cookie) also counts for a `GET` and without any login, and `--origin` names who may. Chromium says only `Origin` with a WebSocket and not `Sec-Fetch-Site`. So behind a proxy that does not pass on the `Host`, everything works but the WebSockets. The log says so, with both names. The proxy has to pass on `Upgrade` and `Connection` as well.
-- **Not over HTTPS yet.** On the port of `--https` the answer is 501. A proxy that has the certificate can take `wss` from a browser and speak plain HTTP to the app.
+- **Over HTTPS as well.** On the port of `--https` it is a `wss`, and all of this is the same. A browser opens a connection of its own for it.
 - **What does not go together** is refused by `./generate`: `@messages` with a verb such as `@post`, with `@page`, with `@waits`, with an answer that is a token, and at an address that has a `GET`.
 
 In `openapi.json` the address has the `GET` that asks for the WebSocket, and `x-messages` says what a client sends and what comes back, because OpenAPI has no words for that.
@@ -499,6 +499,6 @@ For an app on Postgres, `./check`, the stories and `./fuzz` use `runik_test` in 
 - A record keeps inputs and responses as text, secrets included. So it is for trying an app, and not for production.
 - An `id` does not say which row was saved first. A client that asks only for what is "newer than the last id I saw" may miss a row that was saved later. Let it ask for a few from before that as well.
 - There is no limit yet on a query that takes a lot of disk space in the database, only the 5 seconds.
-- WebSockets are not there over HTTPS yet, and what an operation tells is only heard in the same process.
+- What an operation tells is only heard in the same process.
 - Nobody outside can work out a random number, but a record has the seed. So a random number is not for passwords or tokens. `core:crypto` is not in `vocabulary.txt` yet.
 - The log has no limit per second yet, so a handler that writes a lot in a loop makes stderr long. In the sandbox there is the limit of 16 MB for each turn.

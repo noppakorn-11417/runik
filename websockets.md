@@ -1,6 +1,6 @@
 # WebSockets
 
-This is a design. All of it but `ring` and `wss` is built, and [SPEC.md](SPEC.md#websockets) says how it is. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
+This is a design. All of it but `ring` is built, and [SPEC.md](SPEC.md#websockets) says how it is. It comes out of a trial on 25 December 2026, with two servers in Odin next to uWebSockets. The programs and every number are in `review/websocket/`, which is not in git. [architecture.md](architecture.md) says how Runik is built today.
 
 ## In short
 
@@ -166,7 +166,7 @@ A `Live` stands where its first message is, and not at the model as in the first
 | Does Odin get one first? | A WebSocket server is on the list of future work of [`core:http/server`](https://github.com/odin-lang/Odin/pull/8672). Ask before building. What Odin has then is not needed here, and the codec, the rules above and the way of `ring` could go there |
 | Or no WebSocket at all? | When only the server has something to say, server-sent events can do it over the HTTP that is there, also with HTTPS. The right, the word and the story would be the same. Not tried |
 | Can one address both answer and tell? | No. So a client knows what a frame is without an envelope around it |
-| `wss`? | At first a proxy in front, as for HTTP/2. Later the server keeps the connection, and `direct` reads and sends through it, because it knows TLS. Odin's own example of an upgrade shows that way too |
+| `wss`? | The server hands over the TLS with the connection, and `direct` reads and sends through it. How `ring` would do that is open: with it the kernel writes into buffers that TLS has not seen |
 | What does a client get first? | Connecting is a turn as well: the GET of that address. Its answer is the first frame, such as the note as it is now. When it fails, the client gets the 404 and no WebSocket. It joins the room before that turn begins, and what the room is told meanwhile comes behind the first frame, so it misses nothing |
 | Who may connect? | The `GET` that asks for one is an operation, so `@useAuth` and its steps hold for it. After that the connection keeps its caller, and a token that is over has to end it. Whoever builds it also has to look at `Origin` here, because any page in a browser can open a WebSocket to the app |
 | Compression (`permessage-deflate`)? | No. A client that offers it goes on without. If it is wanted after all, it is better decided before the codec is built, because it changes how the codec is used |

@@ -47,7 +47,6 @@ App :: struct {
 	quiet:       bool, // serve writes no line for each request
 	compress:    bool, // serve sends answers and files of web as brotli or gzip, see compress.odin
 	has_cookies: bool, // an operation takes the token of its caller from a cookie, or gives one out, see cookie.odin
-	has_sockets: bool, // an operation has its turns from the messages of a WebSocket, or somebody can go on listening to one
 	hub:         ^live.Hub, // of whoever listens. nil while nobody serves the app
 	looks:       Looks, // when they are looked at again
 	plain_cookie: bool, // serve gives out one that works without HTTPS
@@ -228,7 +227,6 @@ read_contract :: proc(app: ^App, contract: proc(app: ^App), module: []byte) -> (
 	}
 	for r in app.routes {
 		app.has_cookies ||= .Cookie in r.takes || r.gives == .Cookie
-		app.has_sockets ||= r.messages || r.hears != nil
 	}
 	when MODULE != "" {
 		if module != nil {

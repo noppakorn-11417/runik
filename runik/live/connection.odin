@@ -19,6 +19,7 @@ import "core:sys/posix"
 import "core:time"
 
 import http "../http"
+import nbio_tls "../http/nbio_tls"
 import "../ws"
 
 // Hub is what the threads of one server share about their WebSockets. `make_hub` fills it.
@@ -84,6 +85,9 @@ Flag :: enum u8 {
 	Asked,      // the heartbeat has asked whether anybody is there, and nothing came since
 	Told,       // it stands in Worker.told
 	Over,       // it ends in the next tick, or when its last message is answered
+	Unread,     // these three are what TLS says, see direct.odin
+	Sends_First,
+	Reads_First,
 }
 
 // Connection is one WebSocket, or a free place for one. Its first two fields say which.
@@ -94,6 +98,7 @@ Connection :: struct #align (64) {
 	received: u32,             // messages
 	sent:     u32,
 	socket:   nbio.TCP_Socket,
+	tls:      ^nbio_tls.Connection, // nil without HTTPS
 	address:  ^Address,
 	data:     rawptr,          // of whoever opened it
 	reading:  ^nbio.Operation, // waits until something came
@@ -196,14 +201,18 @@ read :: proc(c: ^Connection) {
 				break
 			}
 		}
-		if count == IN_A_ROW {
+		if count >= IN_A_ROW {
 			go_on_later(c)
 			break
 		}
 		event := ws.next(&c.codec, MOST_IN_MESSAGE)
 		switch event.kind {
 		case .More:
-			break messages
+			// This counts as well: a client may send nothing but pongs, and faster than they are read.
+			count += 1
+			if .Unread not_in c.flags || !fill(c) {
+				break messages
+			}
 		case .Message:
 			count += 1
 			c.began = 0
@@ -396,8 +405,7 @@ end :: proc(c: ^Connection) {
 	give_back(c)
 	http.take_back(c.out.data)
 	if .Opening not_in c.flags {
-		nbio.close(c.socket)
-		http.connection_over()
+		http.connection_over(c.socket, c.tls)
 	}
 	if c.code == 0 {
 		c.code = NO_CLOSE

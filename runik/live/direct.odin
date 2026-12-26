@@ -7,11 +7,19 @@ import "core:net"
 import "core:time"
 
 import http "../http"
+import nbio_tls "../http/nbio_tls"
 import "../ws"
 
 // This is how the bytes of a connection travel. nbio waits, and says when something came or when the client has taken
 // something. Then `recv` and `send` are called here. So an idle connection has no buffer, nothing of it is ever in the
 // hands of the kernel, and it can end at any moment.
+//
+// With HTTPS the bytes go through TLS, in `take_bytes` and `give_bytes`. Everything else here is the same, but for three things that
+// TLS may say:
+//
+//	Unread        it has read more than it has given. The socket does not know of that, so nobody would call
+//	Sends_First   it cannot read on before the socket takes something
+//	Reads_First   it cannot send before more has come
 
 @(private)
 SHARED :: 128 * mem.Kilobyte
@@ -42,7 +50,14 @@ wait :: proc(c: ^Connection) {
 			return
 		}
 	}
-	c.reading = nbio.poll_poly(c.socket, {.Receive}, c, proc(op: ^nbio.Operation, c: ^Connection) {
+	events := nbio.Poll_Events{.Receive}
+	if .Sends_First in c.flags {
+		if c.writing != nil {
+			return // that waits for the same, and comes back here
+		}
+		events = {.Send}
+	}
+	c.reading = nbio.poll_poly(c.socket, events, c, proc(op: ^nbio.Operation, c: ^Connection) {
 		c.reading = nil
 		switch {
 		case .Leaving in c.flags:
@@ -54,29 +69,103 @@ wait :: proc(c: ^Connection) {
 
 @(private)
 receive :: proc(c: ^Connection) {
-	space, ok := make_room_to_receive(c)
-	if !ok {
-		leave(c, NO_ROOM)
-		return
-	}
-	n, err := net.recv_tcp(c.socket, space)
 	switch {
-	case err == .Would_Block || err == .Interrupted:
-		put_away(c)
-		wait(c)
-	case err != nil:
-		close(c)
-	case n == 0:
-		// The client says nothing more, and may still want its answers.
-		c.flags += {.Leaving, .Silent}
+	case fill(c):
+		read(c)
+	case .Over in c.flags:
+	case .Leaving in c.flags:
 		put_away(c)
 		flush(c)
 	case:
+		put_away(c)
+		wait(c)
+	}
+}
+
+// fill receives once, and says whether something came.
+@(private)
+fill :: proc(c: ^Connection) -> bool {
+	space, ok := make_room_to_receive(c)
+	if !ok {
+		say_goodbye(c, NO_ROOM)
+		return false
+	}
+	n, how := take_bytes(c, space)
+	switch how {
+	case .Done:
 		c.codec.tail += u32(n)
 		c.heard = now()
 		c.flags -= {.Asked}
-		read(c)
+		return true
+	case .Later:
+	case .Ended:
+		// The client says nothing more, and may still want its answers.
+		c.flags += {.Leaving, .Silent}
+	case .Broken:
+		close(c)
 	}
+	return false
+}
+
+// Try is what became of a try to receive or to send.
+@(private)
+Try :: enum u8 {
+	Done, // it took or gave some
+	Later, // that is not possible now
+	Ended, // the client has ended its half
+	Broken,
+}
+
+@(private)
+take_bytes :: proc(c: ^Connection, space: []u8) -> (n: int, how: Try) {
+	if c.tls == nil {
+		err: net.TCP_Recv_Error
+		n, err = net.recv_tcp(c.socket, space)
+		switch {
+		case err == .Would_Block || err == .Interrupted: how = .Later
+		case err != nil:                                 how = .Broken
+		case n == 0:                                     how = .Ended
+		}
+		return
+	}
+	more: bool
+	wants: nbio.Poll_Events
+	err: nbio_tls.Error
+	n, more, wants, err = c.tls.provider.vtable.recv_now(c.tls, space)
+	c.flags -= {.Unread, .Sends_First}
+	c.flags += {.Unread} if more else {.Sends_First} if .Send in wants else {}
+	switch {
+	case err == nbio_tls.TLS_Error.Close_Notify: how = .Ended
+	case err != nil:                             how = .Broken
+	case n == 0:                                 how = .Later
+	}
+	return
+}
+
+@(private)
+give_bytes :: proc(c: ^Connection, bytes: []u8) -> (n: int, how: Try) {
+	if c.tls == nil {
+		err: net.TCP_Send_Error
+		n, err = net.send_tcp(c.socket, bytes)
+		switch {
+		case n == len(bytes):
+		case err == .Would_Block || err == .Interrupted: how = .Later
+		case:                                            how = .Broken
+		}
+		return
+	}
+	wants: nbio.Poll_Events
+	err: nbio_tls.Error
+	n, wants, err = c.tls.provider.vtable.send_now(c.tls, bytes)
+	c.flags -= {.Reads_First}
+	switch {
+	case err != nil:
+		how = .Broken
+	case n < len(bytes):
+		how = .Later
+		c.flags += {.Reads_First} if .Receive in wants else {}
+	}
+	return
 }
 
 // make_room_to_receive finds the place where the next bytes go. Everybody receives into the same memory. What is left
@@ -171,13 +260,16 @@ flush :: proc(c: ^Connection) {
 	}
 	o := &c.out
 	if o.start < o.end {
-		n, err := net.send_tcp(c.socket, o.data[o.start:o.end])
+		n, how := give_bytes(c, o.data[o.start:o.end])
 		o.start += u32(n)
 		c.taken += n
-		if o.start < o.end {
-			if err != .Would_Block && err != .Interrupted {
-				close(c)
-				return
+		if how == .Broken {
+			close(c)
+			return
+		}
+		if how == .Later {
+			if .Reads_First in c.flags {
+				return // whatever comes ends in `read`, and that in here
 			}
 			c.writing = nbio.poll_poly(c.socket, {.Send}, c, proc(_: ^nbio.Operation, c: ^Connection) {
 				c.writing = nil
@@ -185,6 +277,8 @@ flush :: proc(c: ^Connection) {
 				if .Full in c.flags && waiting(c) <= MOST_WAITING / 2 {
 					c.flags -= {.Full}
 					go_on_later(c)
+				} else if .Sends_First in c.flags {
+					wait(c)
 				}
 			})
 			return
@@ -204,6 +298,9 @@ flush :: proc(c: ^Connection) {
 finish :: proc(c: ^Connection) {
 	if .Gone in c.flags {
 		return
+	}
+	if c.tls != nil {
+		c.tls.provider.vtable.end_now(c.tls)
 	}
 	if .Silent in c.flags || net.shutdown(c.socket, .Send) != nil {
 		close(c)

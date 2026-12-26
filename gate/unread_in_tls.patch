@@ -1,0 +1,18 @@
+TLS has read more than it has given, and nobody looks at that until the socket has something new.
+
+expect: test FAILED
+shows: :messages_come_back_whole_and_in_order()]
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -210,9 +210,7 @@
+ 		case .More:
+ 			// This counts as well: a client may send nothing but pongs, and faster than they are read.
+ 			count += 1
+-			if .Unread not_in c.flags || !fill(c) {
+-				break messages
+-			}
++			break messages
+ 		case .Message:
+ 			count += 1
+ 			c.began = 0
