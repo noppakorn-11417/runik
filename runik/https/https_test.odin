@@ -24,11 +24,8 @@ Running :: struct {
 	is_open:     sync.Sema,
 	dir:         string,
 	threads:     int, // 2 when this is 0
+	patience:    time.Duration, // for a handshake. A minute when this is 0, because the machine is busy with other tests
 }
-
-// Long enough for a handshake on a machine that is busy with other tests, or the server ends good ones too.
-@(private = "file")
-HANDSHAKE_TIMEOUT :: 2 * time.Second
 
 @(private = "file")
 hello := [?]http.Handler{proc(ctx: ^http.Ctx) {http.respond_plain(ctx, "hello")}}
@@ -52,7 +49,7 @@ start :: proc(t: ^testing.T, r: ^Running) -> bool {
 		port                  = http.OS_ASSIGNED_PORT,
 		tls                   = r.certificate.provider,
 		tls_port              = http.OS_ASSIGNED_PORT,
-		tls_handshake_timeout = HANDSHAKE_TIMEOUT,
+		tls_handshake_timeout = r.patience if r.patience > 0 else time.Minute,
 		thread_count          = r.threads if r.threads > 0 else 2,
 		handlers              = hello[:],
 	})
@@ -231,7 +228,7 @@ tls_11_is_refused :: proc(t: ^testing.T) {
 // A client that starts a handshake and stops holds up nobody, and is gone when the time for it is up.
 @(test)
 a_stalled_handshake_ends :: proc(t: ^testing.T) {
-	r: Running
+	r := Running{patience = 4 * time.Second}
 	if !start(t, &r) {
 		return
 	}
@@ -250,7 +247,7 @@ a_stalled_handshake_ends :: proc(t: ^testing.T) {
 	n, _ := net.recv_tcp(stalled, buf[:])
 	waited := time.tick_since(since)
 	testing.expect_value(t, n, 0)
-	testing.expectf(t, waited >= HANDSHAKE_TIMEOUT && waited < 15 * time.Second, "the stalled handshake ended after %v", waited)
+	testing.expectf(t, waited >= r.patience && waited < 15 * time.Second, "the stalled handshake ended after %v", waited)
 }
 
 // Clients that send new keys without end, and ask for those of the server, are work for nothing. But a thread looks after the
