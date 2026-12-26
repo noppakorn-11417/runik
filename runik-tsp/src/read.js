@@ -696,7 +696,8 @@ export function readContract(program, lib) {
     const places = placesAround(op);
     const seen = new Set();
     const read = (said, targets) => targets.flatMap((target) => said.get(target) ?? []).filter(({ step, at }) => {
-      if (!steps.has(step)) contradict(at, `${step.name} is no step: put @step on it`);
+      if (stepOps.has(step) && !steps.has(step)) contradict(at, `the step ${step.name} stands outside of ${namespace.name}, and only what is in there belongs to the app`);
+      else if (!steps.has(step)) contradict(at, `${step.name} is no step: put @step on it`);
       else if (seen.has(step)) contradict(op, `the step ${step.name} runs twice here`);
       else return seen.add(step);
       return false;
