@@ -1,0 +1,17 @@
+Something waited for a client, and it has taken it since. The heartbeat closes it without having asked anything.
+
+expect: test FAILED
+first: runik/live
+shows: :who_has_caught_up_is_asked_first()]
+
+--- a/runik/live/heartbeat.odin
++++ b/runik/live/heartbeat.odin
+@@ -52,7 +52,7 @@
+ 	switch {
+ 	case is_alive:
+ 		c.flags -= {.Asked, .Slow}
+-	case .Asked in c.flags, .Slow in c.flags && waits:
++	case .Asked in c.flags, .Slow in c.flags:
+ 		close(c)
+ 	case waits:
+ 		c.flags += {.Slow} // a ping would only stand behind what it does not take

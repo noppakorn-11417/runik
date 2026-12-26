@@ -1,0 +1,17 @@
+The heartbeat sends the pings of everybody in one go, and holds up all others meanwhile.
+
+expect: test FAILED
+first: runik/live
+shows: 128 clients got their ping within
+
+--- a/runik/live/heartbeat.odin
++++ b/runik/live/heartbeat.odin
+@@ -11,7 +11,7 @@
+ // hundredth of the places at a time. Without connections it does not beat.
+ 
+ @(private)
+-SLICES :: 100
++SLICES :: 1
+ 
+ @(private)
+ start_heartbeat :: proc(period: time.Duration) {

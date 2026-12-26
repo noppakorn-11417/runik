@@ -54,6 +54,8 @@ The server is a copy of Odin's own `core:http/server` with a few changes, which 
 
 [live](runik/live) takes over the connection of a request that wants a WebSocket, and keeps it on its thread. It knows what came and what waits to go out, but not what a message means: a procedure of the `Address` gets each one, and the next comes when that says so. [ws](runik/ws) finds the messages in the bytes. It does no I/O and takes no memory. For the server such a connection still counts: when it spreads new ones over the threads, for the memory that a thread may hold, and when the thread ends.
 
+No client can keep what the others need. A message has 1 MB, and as long to arrive as the body of a request. A client for whom 1 MB waits is not read until it has taken some of that. After 16 messages in a row the others have their turn. The heartbeat gets to everybody once in 30 seconds, a hundredth of them at a time, and closes who has given no sign of life since the last time: sometimes the kernel does not say that a client is gone. When the app ends, everybody hears 1001 and has a second to go.
+
 ## A turn
 
 ```

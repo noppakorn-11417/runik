@@ -3,6 +3,7 @@
 //
 //	upgrade.odin     a request asks for a WebSocket and gets it
 //	connection.odin  its messages, one after the other, and how it ends
+//	heartbeat.odin   who is still there
 //	direct.odin      how the bytes travel: recv and send of the socket, while nbio only waits
 //
 // A connection stays on the thread that its request came to, and everything here is called on that thread.
@@ -13,13 +14,34 @@ import "base:runtime"
 import "base:sanitizer"
 import "core:mem"
 import "core:nbio"
+import "core:sync"
+import "core:sys/posix"
 import "core:time"
 
 import http "../http"
 import "../ws"
 
+// Hub is what the threads of one server share about their WebSockets. `make_hub` fills it.
+Hub :: struct {
+	open:     int,           // atomic: how many there are now
+	most:     int,           // and how many there may be
+	period:   time.Duration, // in which the heartbeat gets to everybody once
+	patience: time.Duration, // for a message that has begun. Each 500 bytes of it are worth a second more
+}
+
+// make_hub allows three quarters of the files that the program may open, so that requests still get in.
+make_hub :: proc() -> Hub {
+	files: posix.rlimit
+	most := 768
+	if posix.getrlimit(.NOFILE, &files) == .OK {
+		most = int(min(u64(files.rlim_cur), 1 << 30)) / 4 * 3
+	}
+	return {most = most, period = 30 * time.Second, patience = 20 * time.Second}
+}
+
 // Address is one address of the app where WebSockets are. All of its connections share it.
 Address :: struct {
+	hub:        ^Hub,
 	// Somebody is connected, and may be sent something. nil when that is nothing special.
 	on_open:    proc(c: ^Connection),
 	// A message came. `payload` is lent until this returns. The next message of this connection comes after `go_on`,
@@ -34,6 +56,11 @@ MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
 MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
 IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
 AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
+BYTES_A_SECOND  :: 500               // so slowly may a message come at least, as the body of a request
+TAKES_A_SECOND  :: 4 * mem.Kilobyte  // and so slowly may a client take what waits for it, as the answer to one
+
+TOO_SLOW :: 4408 // the code for who takes too long
+NO_ROOM  :: 4503 // and for who needs more memory than their thread has left. They can come back
 
 Flag :: enum u8 {
 	Used,       // somebody has this place
@@ -41,10 +68,12 @@ Flag :: enum u8 {
 	Busy,       // its last message has no answer yet
 	Must_Leave, // it leaves as soon as that answer is there
 	Full,       // it does not take what it is sent, so nothing of it is read
+	Slow,       // it took too little of that between two visits of the heartbeat
 	Due,        // it stands in the line for the next tick
 	Leaving,    // nothing of it is read any more: a close frame waits or has gone, or the client has ended its half
 	Silent,     // the client has ended its half
 	Gone,       // all that waited has gone, and what still comes is thrown away
+	Asked,      // the heartbeat has asked whether anybody is there, and nothing came since
 	Over,       // it ends in the next tick, or when its last message is answered
 }
 
@@ -63,6 +92,8 @@ Connection :: struct #align (64) {
 	codec:    ws.Decoder,      // what came and was not read. Without a buffer when that is nothing
 	out:      Out,             // what waits to go out
 	heard:    i64,             // when something came the last time
+	taken:    int,             // bytes that the client took since the last visit of the heartbeat
+	began:    i64,             // when the message began whose end is not there yet, or 0
 	opened:   i64,
 }
 #assert(size_of(Connection) <= 192)
@@ -84,6 +115,10 @@ Worker :: struct {
 	is_closing:   bool,                 // nobody new gets in
 	last_call:    ^nbio.Operation,
 	current:      ^Connection,          // whose messages are read at the moment
+	beat:         ^nbio.Operation,
+	period:       time.Duration,
+	slice:        int,                  // of this round of the heartbeat
+	visited:      int,                  // places in this round
 }
 
 @(private, thread_local)
@@ -95,9 +130,15 @@ PLACES :: 256 // so many more when there is none
 @(private)
 take_place :: proc(address: ^Address, data: rawptr) -> ^Connection {
 	w := &worker
+	hub := address.hub
+	if sync.atomic_add(&hub.open, 1) >= hub.most {
+		sync.atomic_sub(&hub.open, 1)
+		return nil
+	}
 	if w.free == nil {
 		places, err := mem.make_aligned([]Connection, PLACES, align_of(Connection), runtime.heap_allocator())
 		if err != nil {
+			sync.atomic_sub(&hub.open, 1)
 			return nil
 		}
 		w.places.allocator = runtime.heap_allocator()
@@ -154,6 +195,7 @@ read :: proc(c: ^Connection) {
 			break messages
 		case .Message:
 			count += 1
+			c.began = 0
 			c.received += 1
 			c.flags += {.Busy}
 			c.address.on_message(c, event.opcode, event.payload)
@@ -238,7 +280,11 @@ put :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 	header := ws.header_size(len(payload))
 	space, ok := make_room_to_send(c, header + len(payload))
 	if !ok {
-		close(c)
+		if opcode == .Close {
+			close(c)
+		} else {
+			say_goodbye(c, NO_ROOM)
+		}
 		return
 	}
 	ws.put_header(space, opcode, len(payload))
@@ -256,10 +302,11 @@ make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
 	if used + n <= int(o.cap) && used <= int(o.start) {
 		intrinsics.mem_copy_non_overlapping(o.data, o.data[int(o.start):], used)
 	} else {
-		if used + n > int(max(i32)) {
+		size := max(used + n, min(2 * int(o.cap), MOST_WAITING))
+		if size > int(max(i32)) || !http.has_room(held_by(c), size) {
 			return
 		}
-		memory, err := http.lend(max(used + n, min(2 * int(o.cap), MOST_WAITING)))
+		memory, err := http.lend(size)
 		if err != nil {
 			return
 		}
@@ -270,6 +317,12 @@ make_room_to_send :: proc(c: ^Connection, n: int) -> (space: [^]u8, ok: bool) {
 	}
 	o.start, o.end = 0, u32(used)
 	return o.data[used:], true
+}
+
+// held_by is what a connection has of the memory of its thread.
+@(private)
+held_by :: proc(c: ^Connection) -> int {
+	return int(c.out.cap) + (int(c.codec.cap) if c.codec.buf != worker.shared else 0)
 }
 
 // leave ends a connection in good order: the close frame goes out behind everything that waits. When a message has no
@@ -311,6 +364,13 @@ close :: proc(c: ^Connection) {
 }
 
 @(private)
+give_up_place :: proc(c: ^Connection) {
+	sync.atomic_sub(&c.address.hub.open, 1)
+	worker.open -= 1
+	give_place(c)
+}
+
+@(private)
 end :: proc(c: ^Connection) {
 	give_back(c)
 	http.take_back(c.out.data)
@@ -321,8 +381,7 @@ end :: proc(c: ^Connection) {
 	if c.address.on_end != nil {
 		c.address.on_end(c)
 	}
-	worker.open -= 1
-	give_place(c)
+	give_up_place(c)
 }
 
 // leave_all ends every connection of this thread, and nobody gets a new one: the app ends. Who does not take what
@@ -359,6 +418,7 @@ forget_all :: proc() {
 	w := &worker
 	each(end)
 	nbio.remove(w.last_call)
+	nbio.remove(w.beat)
 	for places in w.places {
 		sanitizer.address_unpoison(raw_data(places), len(places) * size_of(Connection))
 		delete(places, runtime.heap_allocator())

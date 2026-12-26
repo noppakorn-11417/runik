@@ -1,0 +1,65 @@
+package live
+
+import "core:nbio"
+import "core:time"
+
+// Sometimes nobody says that a client is gone: its network went away, or the kernel lost the news. So the heartbeat
+// gets to everybody once in a period. Who was silent for half of it gets a ping, and who is still silent by the next time
+// is closed. Somebody for whom something waits is not read, maybe, so there it counts how much of that they have taken.
+//
+// Everybody at once would hold up all others: 20,000 pings took 0.17 s in a trial. So the heartbeat goes through a
+// hundredth of the places at a time. Without connections it does not beat.
+
+@(private)
+SLICES :: 100
+
+@(private)
+start_heartbeat :: proc(period: time.Duration) {
+	w := &worker
+	if w.beat != nil {
+		return
+	}
+	w.period = period
+	w.beat = nbio.timeout(period / SLICES, proc(_: ^nbio.Operation) {
+		w := &worker
+		w.beat = nil
+		w.slice += 1
+		for to := len(w.places) * PLACES * w.slice / SLICES; w.visited < to; w.visited += 1 {
+			if c := &w.places[w.visited / PLACES][w.visited % PLACES]; .Used in c.flags {
+				visit(c)
+			}
+		}
+		if w.slice == SLICES {
+			w.slice, w.visited = 0, 0
+		}
+		if w.open > 0 {
+			start_heartbeat(w.period)
+		}
+	})
+}
+
+@(private)
+visit :: proc(c: ^Connection) {
+	if c.flags & {.Opening, .Busy, .Gone, .Over} != {} {
+		return // these have a time of their own
+	}
+	waits := c.writing != nil
+	is_alive := time.Duration(now() - c.heard) < worker.period / 2
+	if waits {
+		is_alive = time.Duration(c.taken) * time.Second / TAKES_A_SECOND >= worker.period
+	}
+	c.taken = 0
+	switch {
+	case is_alive:
+		c.flags -= {.Asked, .Slow}
+	case .Asked in c.flags, .Slow in c.flags && waits:
+		close(c)
+	case waits:
+		c.flags += {.Slow} // a ping would only stand behind what it does not take
+	case:
+		c.flags += {.Asked}
+		c.flags -= {.Slow}
+		put(c, .Ping, nil)
+		flush(c)
+	}
+}
