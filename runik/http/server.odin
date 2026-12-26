@@ -67,6 +67,7 @@ Server :: struct {
 	shutting_down:   bool,
 	shutdown_mutex:  sync.Mutex,
 	_shutdown_op:    ^nbio.Operation,
+	_ending:         int, // atomic: how many threads are in `shutdown_async`
 	_has_event_loop: bool,
 	_owns_socket:    bool,
 	_serve_err:      Serve_Error,
@@ -836,6 +837,10 @@ Example:
 	defer terminal.set_termination_handler(nil, nil)
 */
 shutdown_async :: proc "contextless" (s: ^Server) -> bool {
+	// nbio puts the operation into the queue of the event loop, and wakes the loop after that. The server can have ended by
+	// then, so `serve` waits for whoever is still in here.
+	sync.atomic_add(&s._ending, 1)
+	defer sync.atomic_sub(&s._ending, 1)
 	if sync.atomic_load(&s.shutting_down) {
 		return false
 	}
@@ -1699,6 +1704,9 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		nbio.reattach(op)
 	}
 	sync.wait(&s.running_threads)
+	for sync.atomic_load(&s._ending) > 0 {
+		thread.yield()
+	}
 	return s._serve_err
 }
 

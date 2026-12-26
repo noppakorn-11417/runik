@@ -1866,6 +1866,33 @@ an_encoder_that_fails_says_so :: proc(t: ^testing.T) {
 	forget_encoders()
 }
 
+// A server may end faster than whoever told it to is back. Its event loop is there until they are.
+@(test)
+a_server_ends_after_who_told_it_to :: proc(t: ^testing.T) {
+	Running :: struct {
+		server:  ^http.Server,
+		is_open: sync.Sema,
+	}
+	@(static) running: Running
+	for _ in 0 ..< 50 {
+		thread_of_server := thread.create_and_start(proc() {
+			server := http.server_make({port = 0, thread_count = 1, handlers = {http.handler_404}}, runtime.heap_allocator())
+			defer http.server_destroy(&server)
+			running.server = &server
+			defer running.server = nil
+			err := http.listen(&server)
+			fmt.assertf(err == nil, "%v", err)
+			sync.post(&running.is_open)
+			serve_err := http.serve(&server)
+			fmt.assertf(serve_err == nil, "%v", serve_err)
+		})
+		sync.wait(&running.is_open)
+		testing.expect(t, http.shutdown_async(running.server))
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+}
+
 // RFC 9112 3.2.2: a server accepts the absolute-form of a target, takes the host from it instead of Host,
 // and turns an empty path into "/".
 @(test)

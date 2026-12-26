@@ -1,0 +1,29 @@
+A server has ended before whoever told it to has woken its event loop, which is gone then. They are slow here, so that it
+happens every time.
+
+expect: test FAILED
+shows: runtime assertion: err == nil
+
+--- a/runik/http/server.odin
++++ b/runik/http/server.odin
+@@ -845,7 +845,10 @@
+ 		return false
+ 	}
+ 	if op := sync.atomic_exchange(&s._shutdown_op, nil); op != nil {
++		loop := op.l
+ 		if nbio.exec_urgent(op) {
++			time.sleep(2 * time.Millisecond) // whoever is slow here comes too late
++			nbio.wake_up(loop)
+ 			return true
+ 		}
+ 		sync.atomic_compare_exchange_strong(&s._shutdown_op, nil, op)
+@@ -1704,9 +1707,6 @@
+ 		nbio.reattach(op)
+ 	}
+ 	sync.wait(&s.running_threads)
+-	for sync.atomic_load(&s._ending) > 0 {
+-		thread.yield()
+-	}
+ 	return s._serve_err
+ }
+ 
