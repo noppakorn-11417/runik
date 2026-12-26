@@ -1,6 +1,7 @@
 Postgres stands still while a connection is made, and whoever waits for that connection waits without an end.
 
 expect: test FAILED
+first: runik/postgres
 shows: :a_database_that_stands_still_at_the_door()]
 
 --- a/runik/postgres/line.odin

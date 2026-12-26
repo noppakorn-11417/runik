@@ -1,6 +1,7 @@
 The machine has slept for a while. The answers of Postgres are there, and the app takes them for lost.
 
 expect: test FAILED
+first: runik/postgres
 shows: :a_database_that_stands_still()] expected late.step to be Done
 
 --- a/runik/postgres/line.odin

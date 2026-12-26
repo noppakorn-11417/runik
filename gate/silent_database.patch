@@ -1,6 +1,7 @@
 Postgres stands still, and whoever has asked it something waits for it without an end.
 
 expect: test FAILED
+first: runik/postgres
 shows: :a_database_that_stands_still()] turn 0 heard something: false
 
 --- a/runik/postgres/line.odin
