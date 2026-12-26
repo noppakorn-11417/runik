@@ -1,0 +1,17 @@
+A number that somebody left empty in a form is a mistake, although the contract says that it may be missing.
+
+expect: test FAILED
+first: runik
+shows: :a_form_gives_the_input_of_json()]
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -251,8 +251,6 @@
+ 	text := string(part.contents)
+ 	if is_text(type) {
+ 		text, _ = strings.replace_all(text, "\r\n", "\n")
+-	} else if text == "" {
+-		return false, true
+ 	} else if _, is_box := runtime.type_info_base(type).variant.(^runtime.Type_Info_Boolean); is_box && text == "on" {
+ 		text = "true"
+ 	}

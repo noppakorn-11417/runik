@@ -1,0 +1,17 @@
+A text out of a form keeps the \r\n that a browser makes of a line break. Then @maxLength counts more characters than the browser did, and the same text is another one than from a script.
+
+expect: test FAILED
+first: runik
+shows: :a_form_gives_the_input_of_json()]
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -250,7 +250,7 @@
+ 	}
+ 	text := string(part.contents)
+ 	if is_text(type) {
+-		text, _ = strings.replace_all(text, "\r\n", "\n")
++		_ = text
+ 	} else if text == "" {
+ 		return false, true
+ 	} else if _, is_box := runtime.type_info_base(type).variant.(^runtime.Type_Info_Boolean); is_box && text == "on" {
