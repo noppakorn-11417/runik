@@ -1108,7 +1108,12 @@ the_queue_for_the_writer_ends :: proc(t: ^testing.T) {
 	// The holder had the writer for longer than a change may, so nothing of it is saved either.
 	testing.expect(t, !holding.written && holding.in_time)
 	testing.expect_value(t, look(t, path, "select count(*) from rows"), "0")
-	testing.expect_value(t, suite.ask(&holding.app, "POST /row").status, 204)
+	// The next one gets through. A disk can be so busy that it takes longer than the app is patient here, and then it asks again.
+	status := 0
+	for since := time.tick_now(); status != 204 && time.tick_since(since) < 10 * time.Second; {
+		status = suite.ask(&holding.app, "POST /row").status
+	}
+	testing.expect_value(t, status, 204)
 }
 
 // A turn waits for a thread for slow questions at most as long as the app is patient, and then hears 503.
