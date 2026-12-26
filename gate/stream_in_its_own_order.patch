@@ -1,0 +1,17 @@
+What a stream has written stands in a story in the order of its pieces, which nobody can know who writes one.
+
+expect: test FAILED
+first: apps/teams
+shows: apps/teams/stories/all.tsv
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -568,7 +568,7 @@
+ 		if a.told != nil || b.told != nil {
+ 			return a.told == nil && b.told != nil // what it tells stands behind the rows, as it is
+ 		}
+-		return a.id < b.id if a.table == b.table else a.table.number < b.table.number
++		return false
+ 	})
+ }
+ 

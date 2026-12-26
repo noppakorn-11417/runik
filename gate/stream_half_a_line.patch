@@ -1,0 +1,16 @@
+The beginning of a line whose end has not come yet is forgotten. So it depends on the network which lines arrive.
+
+expect: test FAILED
+first: runik
+shows: :a_body_comes_piece_by_piece()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -150,7 +150,6 @@
+ 		case end >= 0:
+ 			line, flow.text = flow.text[:end], flow.text[end + 1:]
+ 		case !flow.is_end:
+-			append(&flow.rest, ..flow.text)
+ 			flow.text = nil
+ 			if len(flow.rest) > LONGEST_LINE {
+ 				return wrong_line(flow.lines + 1, TOO_LONG)

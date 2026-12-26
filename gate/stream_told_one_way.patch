@@ -1,0 +1,17 @@
+A story cuts a stream in one way only. So a handler gets through that depends on how the network cuts a body.
+
+expect: test FAILED
+first: runik
+shows: :a_story_has_a_stream_as_a_list()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -582,7 +582,7 @@
+ 	written := t.out.writes
+ 	if got == told.expected && succeeded(t) {
+ 		take_back(app, before)
+-		whole, got_whole := tell_in_pieces(app, told, at, native, attempt, .Whole)
++		whole, got_whole := tell_in_pieces(app, told, at, native, attempt, .Growing)
+ 		if succeeded(whole) && whole.out.response == t.out.response && write_writes(whole.writes) == write_writes(t.writes) {
+ 			t.needed, t.attempt.work = max(t.needed, whole.needed), max(t.attempt.work, whole.attempt.work)
+ 		} else {

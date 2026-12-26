@@ -1,0 +1,17 @@
+A handler may keep as much as it likes from one piece to the next, so a long body fills the memory after all.
+
+expect: test FAILED
+first: runik
+shows: :a_handler_keeps_little_between_two_pieces()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -246,7 +246,7 @@
+ 	empty_memory(kept) // an earlier run of this turn may have been here
+ 	if r.stream == .In {
+ 		type := type_info_of(r.data)
+-		if size := type.size + size_behind(data, type); size > MOST_BETWEEN {
++		if size := type.size + size_behind(data, type); size > 1000 * MOST_BETWEEN {
+ 			fail(t, fmt.aprintf("it keeps %d KB for the next piece in what it returns, and %d KB are the most", (size + 1023) / 1024, MOST_BETWEEN / 1024))
+ 			return false
+ 		}

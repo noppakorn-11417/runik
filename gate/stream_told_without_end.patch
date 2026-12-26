@@ -1,0 +1,17 @@
+A story waits for the end of an answer that has none, and so does ./check.
+
+expect: test FAILED
+first: runik
+shows: :a_story_has_a_stream_as_a_list()] an answer without an end
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -651,7 +651,7 @@
+ 			fail(t, fmt.aprintf("it returns %d %s, and caps.sent.room is %d. One that finds everything at once has no memory for a large table", flow.rows, "bytes" if told.route.pieces == .Bytes else "rows", flow.count))
+ 			break
+ 		}
+-		if strings.builder_len(flow.response) > len(told.line.response) + 4 * mem.Kilobyte {
++		if strings.builder_len(flow.response) > len(told.line.response) + 4 * mem.Gigabyte {
+ 			fail(t, "its answer goes on far behind what the line has: a handler returns nothing when there are no more rows")
+ 			break
+ 		}

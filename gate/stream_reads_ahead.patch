@@ -1,0 +1,16 @@
+A client may send on while a piece of its body is not saved yet.
+
+expect: test FAILED
+first: runik
+shows: :a_client_waits_until_a_piece_is_saved()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -111,7 +111,6 @@
+ 	http.body(ctx, proc(ctx: ^http.Ctx, piece: []byte, is_partial: bool) {
+ 		p := http.context_get(ctx, Pipe)
+ 		if !p.is_over {
+-			http.body_pause(ctx) // nothing more is read before all of this is saved
+ 			p.text, p.is_end = piece, !is_partial
+ 			go_on(p)
+ 		}

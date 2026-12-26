@@ -1,0 +1,16 @@
+A contract has a body that comes piece by piece, and nobody hears that it needs a limit.
+
+expect: test FAILED
+first: emitter
+shows: a body that comes piece by piece needs a limit, so say how much it may be
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -1062,7 +1062,6 @@
+   function readSize(op, verb, isStreamed) {
+     const said = sizes.get(op);
+     if (said === undefined) {
+-      if (isStreamed) contradict(op, 'a body that comes piece by piece needs a limit, so say how much it may be: @maxSize("1GB")');
+       return undefined;
+     }
+     const [, number, unit] = /^([1-9][0-9]{0,3})(KB|MB|GB)$/.exec(said) ?? [];

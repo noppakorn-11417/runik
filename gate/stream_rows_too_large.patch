@@ -1,0 +1,17 @@
+SQLite does not say that only the size of the rows was too much. So an answer with large rows is a failure, and is not made again with fewer of them.
+
+expect: test FAILED
+first: runik/sqlite
+shows: :streams()]
+
+--- a/runik/sqlite/turns.odin
++++ b/runik/sqlite/turns.odin
+@@ -954,7 +954,7 @@
+ 			}
+ 		}
+ 		if bytes > LIMIT {
+-			q.problem, q.is_too_large = fmt.aprintf("the answer has more than %d bytes", LIMIT), true
++			q.problem, q.is_too_large = fmt.aprintf("the answer has more than %d bytes", LIMIT), false
+ 			return .Refused
+ 		}
+ 		append(&got, row)

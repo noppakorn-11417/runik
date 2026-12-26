@@ -1,0 +1,18 @@
+A line that never ends is kept until all of the body has come, which can be a gigabyte.
+
+expect: test FAILED
+first: runik
+shows: :a_line_that_never_ends_is_refused()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -152,9 +152,6 @@
+ 		case !flow.is_end:
+ 			append(&flow.rest, ..flow.text)
+ 			flow.text = nil
+-			if len(flow.rest) > LONGEST_LINE {
+-				return wrong_line(flow.lines + 1, TOO_LONG)
+-			}
+ 			return ""
+ 		case len(flow.rest) + len(flow.text) == 0:
+ 			return ""

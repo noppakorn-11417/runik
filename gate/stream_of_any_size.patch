@@ -1,0 +1,17 @@
+An operation may take a body that comes piece by piece, and does not say how large it may be.
+
+expect: test FAILED
+first: runik
+shows: :a_contract_with_a_wrong_stream_does_not_open()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -477,7 +477,7 @@
+ 		return "an answer that goes out piece by piece has the status 200"
+ 	case r.stream == .In && (!has_body(r) || has_whole):
+ 		return "a stream comes in the body of a request, and is all of it"
+-	case r.stream == .In && r.max_size <= 0:
++	case r.stream == .In && r.max_size < 0:
+ 		return "a body that comes piece by piece needs a number of bytes that it may have: max_size"
+ 	case r.stream == .Out && r.max_size != 0:
+ 		return "it has no body, so nobody needs to know how large that may be"

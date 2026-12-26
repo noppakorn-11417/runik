@@ -1,0 +1,17 @@
+A record says nothing of the rows that a stream has written that did not come to its end. So the lines after it cannot be played again.
+
+expect: test FAILED
+first: runik
+shows: :the_rows_of_half_a_stream_are_in_the_record()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -412,7 +412,7 @@
+ 		}
+ 		text, _ := to_json({input, request_type(p.route).id})
+ 		line = fmt.aprintf("%s\n", line_of(t, p.route, text))
+-	} else if len(p.writes) > 0 {
++	} else if len(p.writes) > 0 && t != nil {
+ 		now, _ := time_text(p.now)
+ 		line = fmt.aprintf("# %s did not come to its end\n%s\t-\t-\t-\t-\t-\t%s\n", p.route.pattern, now, write_writes(p.writes[:]))
+ 	}

@@ -1,0 +1,32 @@
+The next rows are made before the client has taken these. So all of an answer waits in memory for a client that takes its time.
+
+expect: test FAILED
+first: runik
+shows: :nothing_piles_up_for_a_slow_client()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -285,21 +285,8 @@
+ 		end_answer(p, nil)
+ 		return false
+ 	}
+-	sent := Sent_By_Now.Not_Yet
+-	p.sent = &sent
+-	http.send_chunk(p.ctx, {piece}, proc(ctx: ^http.Ctx, err: http.Send_Error) {
+-		p := http.context_get(ctx, Pipe)
+-		if p.sent != nil {
+-			p.sent^ = .Yes if err == nil else .Never
+-			p.sent = nil
+-		} else if err == nil {
+-			go_on(p)
+-		}
+-	})
+-	if sent == .Not_Yet {
+-		p.sent = nil // it is on its way, so the request is still there
+-	}
+-	return sent == .Yes
++	http.send_chunk(p.ctx, {transmute([]byte)strings.clone(string(piece), http.temp_allocator(p.ctx))})
++	return true
+ }
+ 
+ @(private = "file")

@@ -1,0 +1,16 @@
+The lines of a stream stay in memory when it is over, so the app needs more with every import.
+
+expect: test FAILED
+first: runik
+shows: :a_stream_leaves_nothing_behind()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -378,7 +378,6 @@
+ 		free_memory(&p.job.memory) // the answer that was sent lay in there
+ 	}
+ 	http.arena_destroy(&p.own)
+-	http.arena_destroy(&p.piece)
+ 	close_flow(p)
+ 	free_memory(&p.login)
+ }

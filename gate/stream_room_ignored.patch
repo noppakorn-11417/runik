@@ -1,0 +1,17 @@
+No story notices a handler that finds all rows of a table at once for an answer that goes out piece by piece.
+
+expect: test FAILED
+first: runik
+shows: :a_story_has_a_stream_as_a_list()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -647,7 +647,7 @@
+ 			break
+ 		}
+ 		// Two mistakes that a client of a small app does not see. A story has to.
+-		if told.route.stream == .Out && flow.rows > flow.count {
++		if told.route.stream == .Out && flow.rows > flow.count + MOST_ELEMENTS {
+ 			fail(t, fmt.aprintf("it returns %d %s, and caps.sent.room is %d. One that finds everything at once has no memory for a large table", flow.rows, "bytes" if told.route.pieces == .Bytes else "rows", flow.count))
+ 			break
+ 		}

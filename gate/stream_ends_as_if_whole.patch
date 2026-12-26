@@ -1,0 +1,17 @@
+When something goes wrong in the middle of an answer, it ends like one that is whole, and the client does not notice.
+
+expect: test FAILED
+first: runik
+shows: :an_answer_that_goes_wrong_breaks_off()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -317,7 +317,7 @@
+ break_off :: proc(p: ^Pipe, status: int) {
+ 	p.is_over = true
+ 	say(p, int(p.ctx.res.status), fmt.tprintf("it broke off with a %d", status))
+-	http.connection_close(p.ctx)
++	http.respond(p.ctx)
+ }
+ 
+ // answer_with_turn is for an answer like any other: that of the last turn, or of one that has failed.

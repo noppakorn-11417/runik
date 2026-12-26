@@ -1,0 +1,18 @@
+A piece that takes too much work in the sandbox is a failure for the client, and does not go into smaller ones.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :a_stream_is_the_same_in_the_sandbox()]
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -784,9 +784,6 @@
+ 	#partial switch code {
+ 	case .Out_Of_Fuel:
+ 		what = "it does too much: a loop in it does not end, or it goes through far too many rows"
+-		if v.turn != nil {
+-			v.turn.is_too_large = true
+-		}
+ 		if v.is_late {
+ 			what = "it does too much: after each answer of the database it starts again from its first line, and all its starts together take too long. Ask for more at once, or do the work after the last question"
+ 		}

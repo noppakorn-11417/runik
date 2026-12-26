@@ -1,0 +1,16 @@
+Every piece of a stream counts for @atMost, and not only the request.
+
+expect: test FAILED
+first: runik
+shows: :a_stream_counts_once()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -187,6 +187,7 @@
+ 	t.caller = who.caller if p.route.caller != nil else nil
+ 	t.is_old, t.by, t.ends = who.is_old, who.by, who.ends
+ 	t.ctx, t.over = p, turn_is_over
++	_, _ = count_turn(t)
+ 	if !runs_here(t) {
+ 		run_elsewhere(p.front, new_clone(Job{turn = t^, over = proc(job: ^Job) {
+ 			(^Pipe)(job.turn.ctx).job = job

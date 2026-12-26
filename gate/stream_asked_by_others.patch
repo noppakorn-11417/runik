@@ -1,0 +1,17 @@
+A module may ask what came of the pieces before, also when its operation has no stream.
+
+expect: test FAILED
+first: runik/sandbox_test
+shows: :a_module_is_not_trusted()]
+
+--- a/runik/sandbox.odin
++++ b/runik/sandbox.odin
+@@ -984,7 +984,7 @@
+ 		return prepare(v, {type = type_info_of(r.caller), values = one_value(v, caller_of(t))})
+ 	case .State:
+ 		if r.state == nil || t.flow == nil {
+-			return stop(v, "it asks what came of the pieces before, and its operation has no stream")
++			return prepare(v, {type = request_type(r), values = one_value(v, input_of(t))})
+ 		}
+ 		return prepare(v, {type = type_info_of(r.state), values = one_value(v, t.flow.state)})
+ 	case .Gift:

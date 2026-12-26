@@ -1,0 +1,17 @@
+A piece that is too much for one turn is a failure for the client, and does not go into smaller ones.
+
+expect: test FAILED
+first: runik
+shows: :a_piece_that_is_too_much_gets_smaller()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -321,7 +321,7 @@
+ // out, so nobody has to hear of this.
+ @(private)
+ is_made_again :: proc(t: ^Turn) -> bool {
+-	return t.flow != nil && t.is_too_large && t.flow.count > 1
++	return t.flow != nil && t.is_too_large && t.flow.count > MOST_ELEMENTS
+ }
+ 
+ @(private)

@@ -1,0 +1,17 @@
+The token is looked at for the first piece only. So a stream goes on when the login is over.
+
+expect: test FAILED
+first: runik
+shows: :a_login_ends_in_the_middle_of_a_stream()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -172,7 +172,7 @@
+ 	who := &p.who
+ 	if who.caller != nil {
+ 		holds: bool
+-		if who.is_old, holds = still_holds(p.app, who, time_now()); !holds {
++		if who.is_old, holds = still_holds(p.app, who, time_now()); !holds && p.turns == 0 {
+ 			when DEV {
+ 				dev_leave()
+ 			}

@@ -1,0 +1,18 @@
+An empty line does not count. So whoever has a wrong line behind one hears the number of another line.
+
+expect: test FAILED
+first: runik
+shows: :a_wrong_line_has_its_number()]
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -182,7 +182,8 @@
+ 			(^string)(room_for_next(&flow.come, &size, &list))^ = text
+ 		} else {
+ 			if strings.trim_space(text) == "" {
+-				continue // it counts, and has nothing in it
++				flow.lines -= 1
++				continue
+ 			}
+ 			row := room_for_next(&flow.come, &size, &list)
+ 			if problem = read_into(text, r.piece, row); problem == "" && r.ruled {
