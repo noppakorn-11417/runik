@@ -994,6 +994,10 @@ mixed_again :: proc(caps: ^Mixed_Caps) {
 		runik.update(&caps.mixed, row)
 	}
 }
+// mixed_all says what every row holds, as text: no answer can have the hash of a password.
+mixed_all :: proc(caps: ^Mixed_Caps) -> string {
+	return fmt.aprint(runik.find(&caps.mixed))
+}
 marks_create :: proc(caps: ^Marks_Caps, input: Many_Request) -> []Mark {
 	marks := make([]Mark, input.rows)
 	runik.create_many(&caps.marks, marks)
@@ -1109,6 +1113,34 @@ many_rows :: proc(t: ^testing.T, address: string) {
 	testing.expect_value(t, show(ask(&app, "POST /tags/ordered", Many_Request{5000})), "200 true")
 	testing.expect_value(t, show(ask(&app, "POST /marks", Many_Request{3})), `200 [{"id":2001},{"id":2002},{"id":2003}]`)
 	testing.expect_value(t, show(ask(&app, "POST /marks", Many_Request{1})), `200 [{"id":2004}]`)
+}
+
+// tables_are_found_again opens an app a second time, on the tables that it has made itself. They have a column of every type, and
+// its rows are what they were.
+tables_are_found_again :: proc(t: ^testing.T, address: string) {
+	context.allocator = context.temp_allocator
+	nbio.ensure_thread_event_loop()
+	said: [2]string
+	for &rows, i in said {
+		app: runik.App
+		problem := runik.open(&app, proc(app: ^runik.App) {
+			many_contract(app)
+			runik.route(app, "GET /mixed", type_of(mixed_all), mixed_all)
+		}, address)
+		if !testing.expectf(t, problem == "", "the app opens for time %d: %s", i + 1, problem) {
+			return
+		}
+		if i == 0 {
+			made := ask(&app, "POST /mixed", Mixed_Request{how = .many})
+			for tries := 0; made.status != 200 && tries < 20; tries += 1 {
+				made = ask(&app, "POST /mixed", Mixed_Request{how = .many}) // a busy machine takes longer than a change may, and nothing is saved
+			}
+			testing.expectf(t, made.status == 200, "%s %s", show(made), made.fault)
+		}
+		rows = show(ask(&app, "GET /mixed"))
+		runik.close(&app)
+	}
+	testing.expectf(t, said[0] == said[1] && strings.contains(said[0], "leaf"), "the first time\n%s\nand then\n%s", said[0], said[1])
 }
 
 // many_rows_at_once: several threads make rows with one question for a few of them, and each turn changes a row that all of them

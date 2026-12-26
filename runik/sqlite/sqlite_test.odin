@@ -91,6 +91,14 @@ many_rows :: proc(t: ^testing.T) {
 }
 
 @(test)
+tables_are_found_again :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("again")
+	defer remove_files(path)
+	suite.tables_are_found_again(t, path)
+}
+
+@(test)
 many_rows_at_once :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	path := file_for("rows")

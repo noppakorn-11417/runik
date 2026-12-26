@@ -1,0 +1,18 @@
+The column of a float32 is a double precision. The app makes that itself, and says the next time that a float32 cannot
+hold every value of it. So it opens once and never again.
+
+expect: test FAILED
+first: runik/postgres
+shows: :tables_are_found_again()] the app opens for time 2: 
+
+--- a/runik/postgres/values.odin
++++ b/runik/postgres/values.odin
+@@ -85,7 +85,7 @@
+ 	case ^runtime.Type_Info_Integer:
+ 		return "bigint"
+ 	case ^runtime.Type_Info_Float:
+-		return "real" if runik.plain_type(type).size == 4 else "double precision"
++		return "double precision"
+ 	case ^runtime.Type_Info_Boolean:
+ 		return "boolean"
+ 	case ^runtime.Type_Info_String, ^runtime.Type_Info_Enum:

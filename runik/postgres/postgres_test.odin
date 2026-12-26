@@ -190,6 +190,16 @@ opens :: proc(url: string, contract: proc(app: ^runik.App)) -> (problem: string)
 // The rows are in the tables of the contract, as anybody sees them who looks with SQL, and they are there
 // when the app opens again. Ids that were given are not given again.
 @(test)
+tables_are_found_again :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "again", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	suite.tables_are_found_again(t, url)
+}
+
+@(test)
 the_rows_stay :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	admin: Database

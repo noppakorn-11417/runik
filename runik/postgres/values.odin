@@ -28,6 +28,7 @@ BYTEAS :: 1001
 INT4S :: 1007
 TEXTS :: 1009
 INT8S :: 1016
+FLOAT4S :: 1021
 FLOAT8S :: 1022
 TIMESTAMPTZS :: 1185
 JSONBS :: 3807
@@ -84,7 +85,7 @@ column_type :: proc(type: ^runtime.Type_Info) -> string {
 	case ^runtime.Type_Info_Integer:
 		return "bigint"
 	case ^runtime.Type_Info_Float:
-		return "double precision"
+		return "real" if runik.plain_type(type).size == 4 else "double precision"
 	case ^runtime.Type_Info_Boolean:
 		return "boolean"
 	case ^runtime.Type_Info_String, ^runtime.Type_Info_Enum:
@@ -267,6 +268,8 @@ element_of :: proc(oid: u32) -> u32 {
 		return BOOL
 	case BYTEAS:
 		return BYTEA
+	case FLOAT4S:
+		return FLOAT4
 	case FLOAT8S:
 		return FLOAT8
 	case TIMESTAMPTZS:
