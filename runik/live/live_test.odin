@@ -261,7 +261,20 @@ goodbye :: proc() -> []u8 {
 }
 
 expect_message :: proc(t: ^testing.T, c: ^Client, want: []u8, loc := #caller_location) -> bool {
+	return is_message(t, hear(c), want, loc)
+}
+
+// expect_answer passes over the pings in front of it. Whoever was quiet for half a period gets one, and how much of that has
+// passed depends on how fast the machine is.
+expect_answer :: proc(t: ^testing.T, c: ^Client, want: []u8, loc := #caller_location) -> bool {
 	event := hear(c)
+	for event.kind == .Ping {
+		event = hear(c)
+	}
+	return is_message(t, event, want, loc)
+}
+
+is_message :: proc(t: ^testing.T, event: ws.Event, want: []u8, loc: runtime.Source_Code_Location) -> bool {
 	return testing.expectf(t, event.kind == .Message && slice.equal(event.payload, want), "got %v with %d bytes and code %d, and not the message of %d bytes", event.kind, len(event.payload), event.code, len(want), loc = loc)
 }
 
@@ -779,7 +792,7 @@ who_gives_no_sign_of_life_is_closed :: proc(t: ^testing.T) {
 	testing.expect_value(t, sync.atomic_load(&trial.ended), 3)
 	testing.expect_value(t, sync.atomic_load(&trial.slow), 2)
 	say(&stays, frame(TEXT, transmute([]u8)string("still here")))
-	expect_message(t, &stays, transmute([]u8)string("still here"))
+	expect_answer(t, &stays, transmute([]u8)string("still here"))
 }
 
 // Something waited for somebody at one visit of the heartbeat, and they have taken it by the next. They are asked then, before
@@ -1311,7 +1324,7 @@ who_fills_the_kernel_has_to_go :: proc(t: ^testing.T) {
 		testing.expect(t, n == 0, "whoever has the most in the kernel is still there")
 		sync.atomic_store(&kept, 0)
 		say(&quiet, frame(TEXT, transmute([]u8)string("a word")))
-		expect_message(t, &quiet, transmute([]u8)string("a word"))
+		expect_answer(t, &quiet, transmute([]u8)string("a word"))
 	}
 }
 
