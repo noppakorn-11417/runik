@@ -220,26 +220,9 @@ jobs:
         run: |
           $repository = "${{ github.server_url }}/${{ github.repository }}"
           $sha = "${{ github.sha }}"
-          wsl --distribution Debian -- bash -lc @"
-          set -eu
-          export DEBIAN_FRONTEND=noninteractive
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends build-essential clang llvm-dev lld libclang-rt-dev libpq5 curl git openssl tar ca-certificates
-
-          curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
-          export NVM_DIR=`"`$HOME/.nvm`"
-          . `"`$NVM_DIR/nvm.sh`"
-          nvm install 22.18.0
-          nvm use 22.18.0
-
-          mkdir -p `"`$HOME/src`"
-          rm -rf `"`$HOME/src/runik`"
-          git clone "$repository" `"`$HOME/src/runik`"
-          git -C `"`$HOME/src/runik`" checkout "$sha"
-          cd `"`$HOME/src/runik`"
-          export LLVM_CONFIG=`$(command -v llvm-config)
-          ./setup
-          ./setup --check
-          npm ci --no-fund --no-audit
-          ./check --strict hello
-          "@
+          wsl --distribution Debian -- apt-get update -q
+          wsl --distribution Debian -- apt-get install -yq --no-install-recommends build-essential clang llvm-dev lld libclang-rt-dev libpq5 curl git openssl tar ca-certificates
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; nvm install 22.18.0"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; mkdir -p ~/src; rm -rf ~/src/runik; git clone '$repository' ~/src/runik; git -C ~/src/runik checkout '$sha'"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; cd ~/src/runik; export LLVM_CONFIG=`$(command -v llvm-config); ./setup; ./setup --check; npm ci --no-fund --no-audit; ./check --strict hello"
