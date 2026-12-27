@@ -953,6 +953,17 @@ export function readContract(program, lib) {
         refuse(op, `${segment}: a parameter takes up a whole part of the path, and its name is letters and digits`);
       }
     }
+    const parts = http.path.split("/").slice(1);
+    for (const [i, part] of parts.entries()) {
+      if (/[{}]/.test(part)) {
+        if (parts.indexOf(part) < i) contradict(op, `the path has ${part} twice, and a request gives it one value`);
+      } else if (part.startsWith(":")) {
+        refuse(op, `${part}: a parameter is written as {${part.slice(1) || "name"}}`);
+      } else if (!/^([A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-F]{2})*$/.test(part)) {
+        // The path of a request is compared as it comes, and a browser sends such letters as %E0%B8%84.
+        refuse(op, `${part}: a path has letters, digits and . _ ~ ! $ & ' ( ) * + , ; = : @ -, and everything else as it is sent: ${encodeURI(part).replace(/[?#]/g, encodeURIComponent)}`);
+      }
+    }
     if (/\{[+/#.;]/.test(http.uriTemplate)) refuse(op, "a parameter stands for one part of the path and nothing more");
     if (verb === "head") refuse(op, "the framework cannot do HEAD");
     if (http.path.split("{").length - 1 > MOST_PARAMETERS) refuse(op, `a path has at most ${MOST_PARAMETERS} parameters`);
@@ -1144,6 +1155,7 @@ export function readContract(program, lib) {
         refuse(op, `${model.name} is told, and it is no model of the service`);
         return [];
       }
+      if (holds(model, isFile)) contradict(op, `${model.name} is told as a message, which has no place for a File: take bytes`);
       const type = models.get(model);
       const name = snake(type);
       if ([...tables.values(), ...OF_CAPS, ...gifts.map((gift) => gift.name)].includes(name) || KEYWORDS.has(name)) contradict(op, `a handler tells ${type} with caps.${name}, and that is something else already: give the model another name`);

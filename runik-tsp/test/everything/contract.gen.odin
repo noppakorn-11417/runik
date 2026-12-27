@@ -753,6 +753,18 @@ Forms_Rename_Request :: struct {
 	is_loud: bool `json:"isLoud" default:"false"`,
 }
 
+// POST /forms/:id/press
+// Has nothing in it but a button, so there is no body. All headers can be there beside a form.
+// It gets all headers of the request but those with a login, so no cache keeps its answer for anybody else.
+Forms_Press :: #type proc(caps: ^Forms_Press_Caps, input: Forms_Press_Request)
+Forms_Press_Caps :: struct {
+	now: runik.Time,
+}
+Forms_Press_Request :: struct {
+	id:     Customer_Id,
+	fields: []runik.Header `from:"headers"`,
+}
+
 // PUT /files/:id
 // Takes any file, as it is.
 Files_Keep :: #type proc(caps: ^Files_Keep_Caps, input: Files_Keep_Request)
@@ -1016,6 +1028,7 @@ contract :: proc(app: ^runik.App) {
 	runik.route(app, "GET /headers/:id/page", Headers_Show, headers_show, says = {{"cache-control", "private, max-age=60"}}, page = "pages/customer.html")
 	runik.route(app, "POST /forms/:id", Forms_Keep, forms_keep, form = true, status = 303)
 	runik.route(app, "PUT /forms", Forms_Rename, forms_rename, form = true)
+	runik.route(app, "POST /forms/:id/press", Forms_Press, forms_press, form = true)
 	runik.route(app, "PUT /files/:id", Files_Keep, files_keep)
 	runik.route(app, "GET /files/:id", Files_Show, files_show, says = {{"cache-control", "private"}})
 	runik.route(app, "GET /files/bare", Files_Bare, files_bare)

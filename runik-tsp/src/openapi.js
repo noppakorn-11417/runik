@@ -182,7 +182,7 @@ export async function writeOpenApi(program, contract) {
       continue;
     }
     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
-    if (form) describeForm(document, operation.requestBody.content, input);
+    if (form && operation.requestBody) describeForm(document, operation.requestBody.content, input); // one with a button alone has no body
     if (streamsIn) {
       describeStream(operation.requestBody.content, pieces);
       operation.requestBody.required = false;

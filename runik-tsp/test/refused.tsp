@@ -255,6 +255,26 @@ interface Inputs {
   @route("/l/{a}/{b}/{c}/{d}/{e}/{f}/{g}/{h}/{i}/{j}/{k}/{l}/{m}/{n}/{o}/{p}/{q}")
   @get
   deep(@path a: int32, @path b: int32, @path c: int32, @path d: int32, @path e: int32, @path f: int32, @path g: int32, @path h: int32, @path i: int32, @path j: int32, @path k: int32, @path l: int32, @path m: int32, @path n: int32, @path o: int32, @path p: int32, @path q: int32): void; //! a path has at most 16 parameters
+
+  @route("/m/ค้นหา")
+  @get
+  thai(): void; //! ค้นหา: a path has letters, digits and . _ ~ ! $ & ' ( ) * + , ; = : @ -, and everything else as it is sent: %E0%B8%84%E0%B9%89%E0%B8%99%E0%B8%AB%E0%B8%B2
+
+  @route("/m/two words")
+  @get
+  space(): void; //! two words: a path has letters, digits and . _ ~ ! $ & ' ( ) * + , ; = : @ -, and everything else as it is sent: two%20words
+
+  @route("/m/what#now")
+  @get
+  hash(): void; //! what#now: a path has letters, digits and . _ ~ ! $ & ' ( ) * + , ; = : @ -, and everything else as it is sent: what%23now
+
+  @route("/m/:id")
+  @get
+  colon(): void; //! :id: a parameter is written as {id}
+
+  @route("/m/{id}/of/{id}")
+  @get
+  idTwice(@path id: int32): void; //! the path has {id} twice, and a request gives it one value
 }
 
 @route("/answers")
@@ -654,6 +674,9 @@ model Listener {
 model Things {
   text: string;
 }
+model Pictured {
+  photo: File;
+}
 
 @step
 @tells(Told)
@@ -722,6 +745,15 @@ interface Listening {
   @route("/l")
   @get
   things(): Live<Plain, Things>;
+
+  @route("/n")
+  @get
+  sees(): Live<Plain, Pictured>;
+
+  @route("/n")
+  @post
+  @tells(Pictured)
+  pictures(): void; //! Pictured is told as a message, which has no place for a File: take bytes
 }
 model Heard1 { text: string; }
 model Heard2 { text: string; }

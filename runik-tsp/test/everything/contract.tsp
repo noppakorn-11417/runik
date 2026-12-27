@@ -450,6 +450,12 @@ interface Forms {
   @form
   @put
   rename(@body form: Renaming): void;
+
+  /** Has nothing in it but a button, so there is no body. All headers can be there beside a form. */
+  @form
+  @post
+  @route("/{id}/press")
+  press(@path id: Customer.id, @headers fields: Header[]): void;
 }
 
 @route("/files")

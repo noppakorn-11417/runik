@@ -346,6 +346,10 @@ customer_orders_read :: proc(caps: ^Customer_Orders_Read_Caps, input: Customer_O
 	return {id = order.id, state = order.state, lines = order.lines, name = caps.in_good_standing.name if found else ""}
 }
 
+forms_press :: proc(caps: ^Forms_Press_Caps, input: Forms_Press_Request) {
+	log.infof("%d with %d headers", i64(input.id), len(input.fields))
+}
+
 admin_note_admin :: proc(caps: ^Admin_Note_Admin_Caps) {
 	log.infof("%s at %d", caps.operation, i64(caps.now))
 }

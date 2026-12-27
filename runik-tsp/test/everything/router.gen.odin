@@ -97,6 +97,15 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 											if method == .POST {return 43}
 											runik.other_methods(found, "POST, OPTIONS")
 										}
+										if runik.goes_on(target, end_3) {
+											if runik.has_text(target, end_3, "/press") {
+												if runik.ends(target, end_3 + 6) { // /forms/:id/press
+													found.end = end_3 + 6
+													if method == .POST {return 45}
+													runik.other_methods(found, "POST, OPTIONS")
+												}
+											}
+										}
 									}
 								}
 							}
@@ -105,15 +114,15 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 									if runik.has_text(target, 6, "/bare") {
 										if runik.ends(target, 11) { // /files/bare
 											found.end = 11
-											if method == .GET {return 47}
+											if method == .GET {return 48}
 											runik.other_methods(found, "GET, HEAD, OPTIONS")
 										}
 									}
 									if end_4 := runik.number_part(target, 7, &found.values[0]); end_4 > 7 {
 										if runik.ends(target, end_4) { // /files/:id
 											found.end = end_4
-											if method == .PUT {return 45}
-											if method == .GET {return 46}
+											if method == .PUT {return 46}
+											if method == .GET {return 47}
 											runik.other_methods(found, "PUT, GET, HEAD, OPTIONS")
 										}
 									}
@@ -329,7 +338,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/little") {
 													if runik.ends(target, 12) { // /rows/little
 														found.end = 12
-														if method == .POST {return 53}
+														if method == .POST {return 54}
 														runik.other_methods(found, "POST, OPTIONS")
 													}
 												}
@@ -337,7 +346,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/count") {
 													if runik.ends(target, 11) { // /rows/count
 														found.end = 11
-														if method == .POST {return 49}
+														if method == .POST {return 50}
 														runik.other_methods(found, "POST, OPTIONS")
 													}
 												}
@@ -347,14 +356,14 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/orders") {
 													if runik.ends(target, 12) { // /rows/orders
 														found.end = 12
-														if method == .GET {return 50}
+														if method == .GET {return 51}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 													if runik.goes_on(target, 12) {
 														if runik.has_text(target, 12, "/numbers") {
 															if runik.ends(target, 20) { // /rows/orders/numbers
 																found.end = 20
-																if method == .GET {return 51}
+																if method == .GET {return 52}
 																runik.other_methods(found, "GET, HEAD, OPTIONS")
 															}
 														}
@@ -364,7 +373,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/customers.csv") {
 													if runik.ends(target, 19) { // /rows/customers.csv
 														found.end = 19
-														if method == .GET {return 52}
+														if method == .GET {return 53}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 												}
@@ -376,7 +385,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 											if runik.has_text(target, end_8, "/orders") {
 												if runik.ends(target, end_8 + 7) { // /rows/:customer/orders
 													found.end = end_8 + 7
-													if method == .POST {return 48}
+													if method == .POST {return 49}
 													runik.other_methods(found, "POST, OPTIONS")
 												}
 											}
@@ -395,7 +404,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/clock") {
 													if runik.ends(target, 11) { // /talk/clock
 														found.end = 11
-														if method == .GET {return 59}
+														if method == .GET {return 60}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 												}
@@ -403,7 +412,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/echo") {
 													if runik.ends(target, 10) { // /talk/echo
 														found.end = 10
-														if method == .GET {return 55}
+														if method == .GET {return 56}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 												}
@@ -413,7 +422,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/hammer") {
 													if runik.ends(target, 12) { // /talk/hammer
 														found.end = 12
-														if method == .GET {return 60}
+														if method == .GET {return 61}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 												}
@@ -421,7 +430,7 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 												if runik.has_text(target, 5, "/tick") {
 													if runik.ends(target, 10) { // /talk/tick
 														found.end = 10
-														if method == .GET {return 56}
+														if method == .GET {return 57}
 														runik.other_methods(found, "GET, HEAD, OPTIONS")
 													}
 												}
@@ -433,15 +442,15 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 											if runik.has_text(target, end_9, "/orders") {
 												if runik.ends(target, end_9 + 7) { // /talk/:customer/orders
 													found.end = end_9 + 7
-													if method == .GET {return 54}
-													if method == .PUT {return 58}
+													if method == .GET {return 55}
+													if method == .PUT {return 59}
 													runik.other_methods(found, "GET, HEAD, PUT, OPTIONS")
 												}
 											}
 											if runik.has_text(target, end_9, "/live") {
 												if runik.ends(target, end_9 + 5) { // /talk/:customer/live
 													found.end = end_9 + 5
-													if method == .GET {return 57}
+													if method == .GET {return 58}
 													runik.other_methods(found, "GET, HEAD, OPTIONS")
 												}
 											}
@@ -470,5 +479,5 @@ router :: proc "contextless" (target: string, method: runik.Method, found: ^runi
 
 @(init, private = "file")
 use_router :: proc "contextless" () {
-	runik.routed_by(router, 0x9cebe5aa8d93f838)
+	runik.routed_by(router, 0xbeedd8758c6227c8)
 }
