@@ -256,15 +256,26 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 		http.context_add(ctx, accepted(ctx))
 	}
 	method := method_of(ctx)
-	body, ok := http.body_parser_collect(ctx)
-	if !ok {
-		refused(app, ctx, refuse(400, "invalid", "the body cannot be read"), now, id, method, nil, since)
-		return
-	}
 	admitted: Admitted
 	known := http.context_get(ctx, Admitted)
 	if known != nil {
 		admitted = known^
+	}
+	body: []byte
+	if known == nil || admitted.route != nil { // otherwise nobody has read it, see admit
+		ok: bool
+		if body, ok = http.body_parser_collect(ctx); !ok {
+			refused(app, ctx, refuse(400, "invalid", "the body cannot be read"), now, id, method, nil, since)
+			return
+		}
+	}
+	if admitted.caller != nil && len(body) > 0 {
+		// It may have taken hours to come, and the login can be over since then.
+		holds: bool
+		if admitted.is_old, holds = still_holds(app, &admitted, now); !holds {
+			refused(app, ctx, {status = 303} if is_sent_to_login(ctx, admitted.route, admitted.by) else unauthenticated(), now, id, method, admitted.route, since)
+			return
+		}
 	}
 	if admitted.route != nil && admitted.route.messages {
 		if out := connect(front, ctx, admitted, id); out.status != 101 {
@@ -340,6 +351,9 @@ answer :: proc(data: rawptr, ctx: ^http.Ctx) {
 			}
 			for &header in t.out.headers {
 				header[1] = strings.clone(header[1]) // for the same reason as below
+			}
+			if t.out.is_file {
+				t.out.content = strings.clone(t.out.content)
 			}
 			set_headers(ctx, t)
 			// The copy is made here, on the thread of the server. It keeps the memory of a request for the next one on its
@@ -513,13 +527,10 @@ respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 	if out.allow != "" {
 		http.set_header(ctx, "Allow", out.allow)
 	}
-	body, content := out.page, out.content
+	body, content := what_goes_out(out)
 	if content == "" {
-		if out.response == "" || out.is_empty {
-			http.respond(ctx)
-			return
-		}
-		body, content = out.response, "application/json"
+		http.respond(ctx)
+		return
 	}
 	http.set_header(ctx, "Content-Type", content)
 	if out.is_secret {
@@ -533,4 +544,16 @@ respond :: proc(ctx: ^http.Ctx, out: Outcome, id: u64) {
 		return
 	}
 	http.respond_bytes(ctx, compress(ctx, transmute([]byte)body))
+}
+
+// what_goes_out is the body of an answer and its type, which is "" for one without a body.
+@(private)
+what_goes_out :: proc(out: Outcome) -> (body, content: string) {
+	switch {
+	case out.content != "":
+		return out.page, out.content
+	case out.response == "" || out.is_empty:
+		return "", ""
+	}
+	return out.response, "application/json"
 }

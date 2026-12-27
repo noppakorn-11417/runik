@@ -476,7 +476,8 @@ admit :: proc(data: rawptr, ctx: ^http.Ctx, next: []http.Handler) {
 	route := find_route(app, method, ctx.req.line.target, &found)
 	if route == nil {
 		if !is_friend || !answer_ahead(app, ctx, found.allow, now, since) {
-			http.handle(next, ctx) // a file, or 404 or 405
+			http.context_add(ctx, Admitted{})
+			answer(data, ctx) // with a file, or 404 or 405. Nobody has to send a body for that
 		}
 		return
 	}

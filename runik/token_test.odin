@@ -3,6 +3,7 @@ package runik
 
 import "core:fmt"
 import http "http"
+import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -243,12 +244,47 @@ a_body_waits_for_the_login :: proc(t: ^testing.T) {
 		testing.expect_value(t, header(answer, "Connection"), "close")
 		testing.expect(t, time.tick_since(since) < 5 * time.Second, "it waited for the body")
 	}
+	// Where nothing is, nobody needs a body either.
+	for c in ([][2]string{{"POST /nowhere", "404"}, {"PUT /upload", "405"}, {"OPTIONS /upload", "200"}}) {
+		since := time.tick_now()
+		answer := exchange(w.server.endpoint.port, fmt.tprintf("%s HTTP/1.1\r\nHost: x\r\nContent-Length: 10000000\r\n\r\n", c[0]))
+		testing.expectf(t, strings.has_prefix(answer, fmt.tprintf("HTTP/1.1 %s ", c[1])) && header(answer, "Connection") == "close", "%s: %q", c[0], answer)
+		testing.expectf(t, time.tick_since(since) < 5 * time.Second, "%s waited for the body", c[0])
+	}
 	// With a login the body is read, and one that is too large is refused as ever.
 	good := sealed_with(key)
 	answer := ask_with(&w, "POST /upload\r\nContent-Length: 0", good)
 	testing.expect(t, strings.has_prefix(answer, "HTTP/1.1 400 "), answer)
 	fits := exchange(w.server.endpoint.port, fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: 12\r\n\r\n{{\"nick\":\"a\"}}", good))
 	testing.expect(t, strings.has_prefix(fits, "HTTP/1.1 204 "), fits)
+}
+
+// A body can take hours to come. When the login is over by then, nothing is done with it.
+@(test)
+a_login_is_over_before_its_body_is_there :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	old, new := new_key(), new_key()
+	start_with_keys(t, &w, old)
+	defer stop_with_keys(&w)
+	lasting := context.allocator
+	defer context.allocator = lasting // before stop_with_keys, which gives back what start_with_keys took
+	context.allocator = context.temp_allocator
+	short, long := sealed_with(old, life = 2 * time.Second), sealed_with(old) // the first one ends by itself
+	sockets: [2]net.TCP_Socket
+	for token, i in ([]string{short, long}) {
+		sockets[i], _ = net.dial_tcp(net.IP4_Loopback, w.server.endpoint.port)
+		net.send_tcp(sockets[i], transmute([]byte)fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: 12\r\n\r\n{{\"nick\"", token))
+	}
+	time.sleep(100 * time.Millisecond) // until both of them are let in
+	write_keys(&w, new)
+	for i := 0; i < 200 && (is_let_in(&w, short) || is_let_in(&w, long)); i += 1 {
+		time.sleep(50 * time.Millisecond)
+	}
+	for socket, i in sockets {
+		net.send_tcp(socket, transmute([]byte)string(`:"a"}`))
+		answer := rest_of(socket)
+		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 401 "), "body %d: %s", i, answer)
+	}
 }
 
 // A new key comes as the second line, moves to the first, and the old one goes. Nobody who has a login notices, until

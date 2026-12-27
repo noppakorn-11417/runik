@@ -40,8 +40,8 @@ USAGE :: `usage:
     --header <line>     put this header into the answer with every page and every file of web, such as
                         "Content-Security-Policy: default-src 'self'". It can be there more than once
     --data <folder>     read the rows of @data from <folder>/<name>.json, and not from inside the program
-    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers. There
-                        are no WebSockets on it yet
+    --https <port>      answer HTTPS on this port as well, on the same address and with the same handlers. A
+                        WebSocket is a wss there
     --certificate <file> the certificate of --https with its chain, and
     --key <file>        its key, both PEM files. When they change, the next connections get the new pair,
                          without a restart

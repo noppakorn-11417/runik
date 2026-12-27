@@ -113,6 +113,9 @@ read_parts :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct
 	}
 	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
 	if text, is_there := body.?; is_there {
+		if _, count := header_of(sent, "content-type"); count > 1 {
+			return wrong(reader, "the body has two types: Content-Type is there twice") // and a proxy may have gone by the other one
+		}
 		if r.form && form_in(sent) != .None {
 			read_form(reader, r, fields, input, given, sent, text) or_return
 		} else if r.whole >= 0 {
@@ -159,6 +162,30 @@ Form :: enum {
 	Multipart,
 }
 
+// says_other_letters tells whether a Content-Type names a charset in which a text of these bytes is not what it is in UTF-8.
+@(private = "file")
+says_other_letters :: proc(content_type: string, text: []byte) -> bool {
+	_, _, rest := strings.partition(content_type, ";")
+	for parameter in strings.split_iterator(&rest, ";") {
+		name, _, value := strings.partition(parameter, "=")
+		if !strings.equal_fold(strings.trim_space(name), "charset") {
+			continue
+		}
+		switch strings.to_lower(strings.trim(value, " \t\"'")) {
+		case "utf-8", "utf8", "us-ascii":
+		case "iso-8859-1": // which the client of Apache says with every text
+			for c in text {
+				if c >= 0x80 {
+					return true
+				}
+			}
+		case:
+			return true
+		}
+	}
+	return false
+}
+
 // form_in tells by the Content-Type how a body comes. Everything that is no form counts as JSON.
 @(private = "file")
 form_in :: proc(sent: Request_Headers) -> Form {
@@ -185,9 +212,11 @@ form_in :: proc(sent: Request_Headers) -> Form {
 @(private = "file")
 read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct, input: rawptr, given: []bool, sent: Request_Headers, body: string) -> bool {
 	parts: []Form_Part
+	content_type, _ := header_of(sent, "content-type")
 	if form_in(sent) == .Multipart {
-		content_type, _ := header_of(sent, "content-type")
 		parts, reader.problem = read_multipart(transmute([]byte)body, content_type)
+	} else if says_other_letters(content_type, transmute([]byte)body) {
+		reader.problem = "a form is UTF-8, and its Content-Type says something else"
 	} else {
 		parts, reader.problem = read_urlencoded(transmute([]byte)body)
 	}
@@ -195,6 +224,7 @@ read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct,
 		return false
 	}
 	rooms := make([]int, len(given)) // in each list
+	came := make([]bool, len(given)) // also when it was empty
 	for part in parts {
 		append(&reader.path, part.name)
 		i := -1
@@ -218,11 +248,11 @@ read_form :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Struct,
 			is_there = read_form_value(reader, part, t.elem, room_for_next(list, &rooms[i], t)) or_return
 			pop(&reader.path)
 			list.len += int(is_there)
-		} else if given[i] {
+		} else if given[i] || came[i] {
 			return wrong(reader, "given twice")
 		} else {
 			is_there = read_form_value(reader, part, type, out) or_return
-			given[i] = is_there
+			given[i], came[i] = is_there, true
 		}
 		if is_there && is_maybe(fields.types[i]) {
 			reflect.set_union_variant_raw_tag({out, fields.types[i].id}, 1)
@@ -243,21 +273,23 @@ read_form_value :: proc(reader: ^Reader, part: Form_Part, type: ^runtime.Type_In
 		if !is_file {
 			return false, wrong(reader, `not a file: the form needs enctype="multipart/form-data"`)
 		}
-		if filename == "" && len(part.contents) == 0 {
-			return false, true
+		if filename == "" {
+			// A browser sends that when nobody has picked a file. With bytes in it, one reader has a file and another one nothing.
+			return false, len(part.contents) == 0 || wrong(reader, "a file without a name")
 		}
 		file := (^File)(out)
-		file^ = {contents = Bytes(part.contents)}
-		if filename != "" {
-			file.filename = filename
-		}
+		file^ = {contents = Bytes(part.contents), filename = filename}
 		if part.content_type != "" {
 			file.content_type = part.content_type
 		}
 		return true, true
 	}
-	if is_file {
+	kind, _, _ := strings.partition(part.content_type, ";")
+	if is_file || strings.equal_fold(strings.trim_space(kind), "application/octet-stream") { // which is a file for some, also without a name
 		return false, wrong(reader, "this is a file, and the field takes none")
+	}
+	if says_other_letters(part.content_type, part.contents) {
+		return false, wrong(reader, "a text is UTF-8, and its Content-Type says something else")
 	}
 	text := string(part.contents)
 	if is_text(type) {
@@ -266,6 +298,8 @@ read_form_value :: proc(reader: ^Reader, part: Form_Part, type: ^runtime.Type_In
 		return false, true
 	} else if _, is_box := runtime.type_info_base(type).variant.(^runtime.Type_Info_Boolean); is_box && text == "on" {
 		text = "true"
+	} else {
+		text = typed_number(text, type)
 	}
 	return true, read_url_text(reader, text, type, out)
 }
@@ -282,10 +316,11 @@ wrong_form :: proc(r: ^Route) -> (problem: string) {
 		if t, is_list := runtime.type_info_base(type).variant.(^runtime.Type_Info_Slice); is_list && type.id != Bytes {
 			type = t.elem
 		}
+		place := place_of(fields, i)
 		switch {
-		case place_of(fields, i) == "body":
+		case place == "body":
 			return fmt.aprintf("%s: a form has fields with names, so the body cannot be one value", fields.names[i])
-		case type.id != File && !is_one_value(type):
+		case place == "" && type.id != File && !is_one_value(type):
 			return fmt.aprintf("%s: a field of a form is one value, a runik.File, or a list of these", fields.names[i])
 		}
 	}

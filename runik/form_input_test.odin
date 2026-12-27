@@ -78,6 +78,11 @@ multipart :: proc(fields: ..string) -> string {
 }
 
 @(private = "file")
+a_title_that_says :: proc(content_type: string, title := "a") -> string {
+	return fmt.tprintf("--x\r\nContent-Disposition: form-data; name=\"title\"\r\nContent-Type: %s\r\n\r\n%s\r\n--x--\r\n", content_type, title)
+}
+
+@(private = "file")
 send :: proc(app: ^App, target, content_type, body: string) -> string {
 	out, _ := call(app, "POST", target, body, headers = {{"Content-Type", content_type}, {"X-Key", "k"}})
 	return out.response
@@ -127,9 +132,9 @@ a_form_gives_the_input_of_json :: proc(t: ^testing.T) {
 				want = `"title":"a\nb\r\n\ncd\r","count":1,"isNew":false,"tags":["\n",""],"counts":[],"more":[]`,
 			},
 			{
-				json = `{"title":"ก","isOld":true,"photo":{"filename":"ภาพ.png","contentType":"image/png","contents":"AP8="},"tags":[],"counts":[],"more":[{"contents":"MQ=="},{"filename":"b","contentType":"text/plain","contents":""}]}`,
-				multipart = {"title|ก", "isOld|true", "photo|ภาพ.png|image/png|\x00\xff", "more||text/x|1", "more|b|text/plain|"},
-				want = `"title":"ก","count":1,"isNew":false,"isOld":true,"tags":[],"counts":[],"photo":{"contents":"AP8=","contentType":"image/png","filename":"ภาพ.png"},"more":[{"contents":"MQ==","contentType":"text/x"},{"contents":"","contentType":"text/plain","filename":"b"}]`,
+				json = `{"title":"ก","isOld":true,"photo":{"filename":"ภาพ.png","contentType":"image/png","contents":"AP8="},"tags":[],"counts":[],"more":[{"contents":"MQ==","contentType":"text/x","filename":"c"},{"filename":"b","contentType":"text/plain","contents":""}]}`,
+				multipart = {"title|ก", "isOld|true", "photo|ภาพ.png|image/png|\x00\xff", "more|c|text/x|1", "more|b|text/plain|"},
+				want = `"title":"ก","count":1,"isNew":false,"isOld":true,"tags":[],"counts":[],"photo":{"contents":"AP8=","contentType":"image/png","filename":"ภาพ.png"},"more":[{"contents":"MQ==","contentType":"text/x","filename":"c"},{"contents":"","contentType":"text/plain","filename":"b"}]`,
 			},
 		}) {
 		want := got(strings.concatenate({FIRST, c.want}))
@@ -139,6 +144,14 @@ a_form_gives_the_input_of_json :: proc(t: ^testing.T) {
 			testing.expect_value(t, send(&app, "/filled/7", "application/json", c.json), want)
 			testing.expect_value(t, send(&app, "/json/7", "application/json", c.json), want)
 		}
+	}
+	// A browser sends a number as somebody has typed it.
+	for typed in ([][2]string{{"count=1e3&price=.5", `"count":1000,"price":0.5`}, {"count=5.0&price=-.5", `"count":5,"price":-0.5`}, {"count=-7&price=2", `"count":-7,"price":2.0`}}) {
+		testing.expect_value(t, send(&app, "/filled/7", URLENCODED, fmt.tprintf("title=a&%s", typed[0])), got(fmt.tprintf(`%s"title":"a",%s,"isNew":false,"tags":[],"counts":[],"more":[]`, FIRST, typed[1])))
+	}
+	// Some clients say with every text what it is written in. As long as that comes to the same, it is no problem.
+	for said in ([]string{"text/plain", "text/plain; charset=utf-8", "text/plain; charset=\"UTF-8\"", "text/plain; charset=ISO-8859-1", "application/json"}) {
+		testing.expect_value(t, send(&app, "/filled/7", MULTIPART, a_title_that_says(said)), send(&app, "/filled/7", URLENCODED, "title=a"))
 	}
 	// The path, the query and the headers are what they are without a form.
 	testing.expect(t, strings.has_prefix(send(&app, "/filled/9?next=/b", "Application/X-WWW-Form-Urlencoded ; charset=UTF-8", "title=x"), `{"input":{"id":9,"next":"/b","x-key":"k","title":"x"`))
@@ -174,6 +187,19 @@ what_does_not_fit_into_a_field_is_named :: proc(t: ^testing.T) {
 			{"/filled/7", MULTIPART, multipart("title|a", "photo|a.png"), `photo: not a file: the form needs enctype="multipart/form-data"`},
 			{"/filled/7", MULTIPART, multipart("title|a.txt|text/plain|a"), "title: this is a file, and the field takes none"},
 			{"/filled/7", MULTIPART, multipart("title|a", "photo|a|b|c", "photo|a|b|c"), "photo: given twice"},
+			{"/filled/7", URLENCODED, "title=a&count=5&count=", "count: given twice"},
+			{"/filled/7", URLENCODED, "title=a&count=&count=5", "count: given twice"},
+			// What one reader takes for something, and another one for something else.
+			{"/filled/7", MULTIPART, multipart("title|a", "photo||text/x|1"), "photo: a file without a name"},
+			{"/filled/7", URLENCODED + "; charset=utf-16", "title=a", "a form is UTF-8, and its Content-Type says something else"},
+			{"/filled/7", URLENCODED + ";charset=IBM037", "title=a", "a form is UTF-8, and its Content-Type says something else"},
+			{"/filled/7", MULTIPART, a_title_that_says("text/plain; charset=ibm037"), "title: a text is UTF-8, and its Content-Type says something else"},
+			{"/filled/7", MULTIPART, a_title_that_says("text/plain; charset=iso-8859-1", "é"), "title: a text is UTF-8, and its Content-Type says something else"},
+			{"/filled/7", MULTIPART, a_title_that_says("application/octet-stream"), "title: this is a file, and the field takes none"},
+			// Nobody knows where the clock of <input type="datetime-local"> hangs.
+			{"/filled/7", URLENCODED, "title=a&until=2026-12-26T16%3A23", "until: not a time such as 2026-12-23T09:00:00Z, with at most 6 digits after the second"},
+			{"/filled/7", URLENCODED, "title=a&count=1.5", "count: wrong type"},
+			{"/filled/7", URLENCODED, "title=a&count=.", "count: wrong type"},
 			{"/filled/7", MULTIPART, "--x\r\n", "the form breaks off before its last boundary"},
 			{"/filled/7", "multipart/form-data", multipart("title|a"), "the Content-Type says no boundary"},
 			{"/picture", MULTIPART, multipart("title|a", "photo||application/octet-stream|"), "photo: missing"},
@@ -184,6 +210,11 @@ what_does_not_fit_into_a_field_is_named :: proc(t: ^testing.T) {
 			{"/json/7", MULTIPART, multipart("title|a"), "this route takes JSON, and no form"},
 		}) {
 		testing.expectf(t, send(&app, c.target, c.content_type, c.body) == wrong(c.message), "%s with %q: expected %s, got %s", c.target, c.body, wrong(c.message), send(&app, c.target, c.content_type, c.body))
+	}
+	// Of two types nobody knows which one a proxy has gone by.
+	for types in ([][2]string{{URLENCODED, "application/json"}, {"application/json", URLENCODED}, {"application/json", "application/json"}}) {
+		out, _ := call(&app, "POST", "/filled/7", "title=a", headers = {{"Content-Type", types[0]}, {"content-type", types[1]}})
+		testing.expect_value(t, out.response, wrong("the body has two types: Content-Type is there twice"))
 	}
 	// A script that has nothing to say about its body says JSON all the same.
 	testing.expect_value(t, send(&app, "/json/7", URLENCODED, `{"title":"a","tags":[],"counts":[],"more":[]}`), send(&app, "/filled/7", "", `{"title":"a","tags":[],"counts":[],"more":[]}`))
@@ -249,4 +280,12 @@ bad_forms_are_named :: proc(t: ^testing.T) {
 		problem := open(&app, c.contract)
 		testing.expectf(t, strings.has_suffix(problem, c.problem), "expected %q, got %q", c.problem, problem)
 	}
+	// What does not come in the form can be anything.
+	Beside :: struct {
+		fields: []Header `from:"headers"`,
+		text:   string,
+	}
+	beside :: proc(caps: ^Nobody, input: Beside) {}
+	app: App
+	testing.expect_value(t, open(&app, proc(app: ^App) {route(app, "POST /a", type_of(beside), beside, form = true)}), "")
 }

@@ -466,6 +466,33 @@ read_number :: proc(r: ^Reader) -> (text: string, is_integer, ok: bool) {
 	return r.text[start:r.at], is_integer, true
 }
 
+// typed_number is what JSON calls a number that somebody has typed into a form. A browser sends it as it was typed, such as .5 or
+// 1e3, once it is one.
+@(private)
+typed_number :: proc(text: string, type: ^runtime.Type_Info) -> string {
+	_, wants_integer := runtime.type_info_base(type).variant.(^runtime.Type_Info_Integer)
+	_, wants_float := runtime.type_info_base(type).variant.(^runtime.Type_Info_Float)
+	if type.id == Time || !wants_integer && !wants_float {
+		return text
+	}
+	number := text
+	switch {
+	case strings.has_prefix(text, "."):
+		number = fmt.aprintf("0%s", text)
+	case strings.has_prefix(text, "-."):
+		number = fmt.aprintf("-0%s", text[1:])
+	}
+	if !json.is_valid_number(number, .JSON) {
+		return text
+	}
+	if wants_integer && strings.contains_any(number, ".eE") {
+		if whole, is_whole := whole_number(number); is_whole {
+			return whole
+		}
+	}
+	return number
+}
+
 // whole_number writes 5.0 as 5 and 12e1 as 120. JSON has one kind of number, so those are integers too,
 // and some clients send them. A number with a fraction is not.
 @(private = "file")
