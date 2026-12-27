@@ -7,9 +7,9 @@ shows: and not the message of 100000 bytes
 
 --- a/runik/live/direct.odin
 +++ b/runik/live/direct.odin
-@@ -181,7 +181,7 @@
- 	if .Gone in c.flags {
- 		return
+@@ -490,7 +490,7 @@
+ 	if c.tls != nil {
+ 		c.tls.provider.vtable.end_now(c.tls)
  	}
 -	if .Silent in c.flags || net.shutdown(c.socket, .Send) != nil {
 +	if true || net.shutdown(c.socket, .Send) != nil {

@@ -6,14 +6,14 @@ shows: :who_listens_hears_what_is_told()]
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -683,9 +683,7 @@
- 	if app.record != nil && !t.stays {
- 		write_record(t)
+@@ -717,9 +717,7 @@
+ 	if t.kept && app.trail.is_kept {
+ 		append_to_trail(app, t.out.writes)
  	}
 -	if succeeded(t) {
 -		tell_others(t)
 -	}
 +	tell_others(t)
  	next: ^Turn
- 	if app.tries {
- 		sync.guard(&app.line)
+ 	if app.tries && !(t.flow != nil && t.flow.has_store) {
+ 		next = next_in_line(app)

@@ -6,9 +6,9 @@ shows: More came to somebody who answers every ping
 
 --- a/runik/live/upgrade.odin
 +++ b/runik/live/upgrade.odin
-@@ -109,7 +109,6 @@
- 	c.flags -= {.Opening}
+@@ -110,7 +110,6 @@
  	c.opened = now()
+ 	worker.now = c.opened
  	c.heard = c.opened
 -	start_heartbeat(c.address.hub.period)
  

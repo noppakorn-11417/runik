@@ -2,7 +2,7 @@ A stream that breaks off frees the memory of its last turn, and then looks into 
 handler has run on another thread.
 
 expect: test FAILED
-first: runik
+first: runik -debug -sanitize:address
 shows: AddressSanitizer: use-after-poison
 
 --- a/runik/pipe.odin

@@ -6,8 +6,8 @@ shows: and not the message of 5 bytes
 
 --- a/runik/live/upgrade.odin
 +++ b/runik/live/upgrade.odin
-@@ -112,7 +112,7 @@
- 	c.heard = c.opened
+@@ -113,7 +113,7 @@
+ 	start_heartbeat(c.address.hub.period)
  
  	// What came with the request is read before anything else.
 -	if len(early) > 0 {

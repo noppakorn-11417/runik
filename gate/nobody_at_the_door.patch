@@ -6,7 +6,7 @@ shows: :a_page_of_another_site_gets_no_websocket()]
 
 --- a/runik/serve.odin
 +++ b/runik/serve.odin
-@@ -247,8 +247,8 @@
+@@ -305,8 +305,8 @@
  		when DEV {
  			dev_leave()
  		}
@@ -16,4 +16,4 @@ shows: :a_page_of_another_site_gets_no_websocket()]
 +		answer(front, ctx)
  		return
  	}
- 	seconds: int
+ 	assert(turn.route == nil || turn.route.stream == .None, "a stream has its answer before its body is read")

@@ -5,7 +5,7 @@ shows: /many answers
 
 --- a/runik/serve.odin
 +++ b/runik/serve.odin
-@@ -185,9 +185,7 @@
+@@ -252,9 +252,7 @@
  		}
  	}
  	since, now, id := tick_now(), time_now(), next_request()
@@ -14,5 +14,5 @@ shows: /many answers
 -	}
 +	http.context_add(ctx, accepted(ctx))
  	method := method_of(ctx)
- 	body, ok := http.body_parser_collect(ctx)
- 	if !ok {
+ 	admitted: Admitted
+ 	known := http.context_get(ctx, Admitted)

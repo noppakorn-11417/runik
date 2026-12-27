@@ -6,9 +6,9 @@ shows: :an_address_says_what_it_can_do()]
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -369,8 +369,6 @@
+@@ -373,8 +373,6 @@
  		switch {
- 		case allow == "":
+ 		case found.allow == "":
  			out^ = refuse(404, "not_found", "no such route")
 -		case method == "OPTIONS":
 -			out^ = {status = 200} // this only asks what the address can do

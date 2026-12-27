@@ -6,7 +6,7 @@ shows: :a_file_has_a_type_and_a_name()] "application/x-javascript"
 
 --- a/runik/file.odin
 +++ b/runik/file.odin
-@@ -40,7 +40,7 @@
+@@ -46,7 +46,7 @@
  	case "jscript", "livescript":
  		return PLAIN_TEXT
  	}
@@ -14,4 +14,4 @@ shows: :a_file_has_a_type_and_a_name()] "application/x-javascript"
 +	if second == "javascript" {
  		return PLAIN_TEXT
  	}
- 	return fmt.aprintf("%s; %s", kind, parameters) if parameters != "" else kind
+ 	if parameters == "" || strings.index_byte(parameters, ',') >= 0 {

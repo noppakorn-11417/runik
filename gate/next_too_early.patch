@@ -6,9 +6,9 @@ shows: :an_answer_can_come_later()]
 
 --- a/runik/live/connection.odin
 +++ b/runik/live/connection.odin
-@@ -132,7 +132,7 @@
+@@ -206,7 +206,7 @@
  @(private)
- read :: proc(c: ^Connection) {
+ answer_all :: proc(c: ^Connection) {
  	worker.current = c
 -	messages: for count := 0; c.flags & {.Busy, .Leaving, .Over} == {}; {
 +	messages: for count := 0; c.flags & {.Leaving, .Over} == {}; {

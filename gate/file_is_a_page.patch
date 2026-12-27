@@ -6,12 +6,12 @@ shows: :a_file_is_no_page_of_the_app()] text/html
 
 --- a/runik/headers.odin
 +++ b/runik/headers.odin
-@@ -256,7 +256,7 @@
- 			http.set_header(ctx, header[0], header[1])
- 		}
+@@ -306,7 +306,7 @@
+ 	if t.out.is_secret {
+ 		http.set_header(ctx, .Cache_Control, "no-store") // whatever the contract says: a new cookie goes out with this answer
  	}
 -	if r.content != "" || t.out.is_file {
 +	if r.content != "" {
  		http.set_header(ctx, "X-Content-Type-Options", "nosniff")
- 		if runs_scripts(t.out.content) {
+ 		if !is_no_page(t.out.content) {
  			// Opened by itself it would run in the name of the app. This one is on top of what the contract may say.

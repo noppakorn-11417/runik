@@ -5,7 +5,7 @@ shows: an_old_token_is_looked_up_again()] without a user: 0 times
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -381,9 +381,7 @@
+@@ -401,9 +401,7 @@
  		}
  		fields := runtime.type_info_base(type_info_of(app.token.type)).variant.(^runtime.Type_Info_Struct)
  		for needed in look_up.fields {
@@ -15,4 +15,4 @@ shows: an_old_token_is_looked_up_again()] without a user: 0 times
 +			_ = field_named(fields, needed.name)
  		}
  	}
- 	// One that was made ahead of now comes from a server whose clock is wrong. That may be a minute, and no more.
+ 	is_old = look_up != nil && (!fits || is_stale(app, claims.made, now))

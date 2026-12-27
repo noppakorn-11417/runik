@@ -6,12 +6,12 @@ shows: no operation names what the step with @every fails with
 
 --- a/runik-tsp/src/openapi.js
 +++ b/runik-tsp/src/openapi.js
-@@ -122,7 +122,7 @@
+@@ -222,7 +222,7 @@
          headers: { Location: { required: true, description: "The page for the login.", schema: { type: "string" } } },
        };
      }
 -    if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401, loggedOut);
 +    if (takes.includes("Bearer") || (takes.length > 0 && !isSent)) alsoAnswers(responses, 401);
      if (hasCookies && verb !== "GET") alsoAnswers(responses, 403);
-     if (limit !== undefined) {
-       alsoAnswers(responses, 429);
+     if (hears !== undefined) {
+       // The same request can ask for a WebSocket. Then the answer is its first message.

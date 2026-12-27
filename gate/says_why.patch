@@ -5,7 +5,7 @@ shows: every_stranger_hears_the_same
 
 --- a/runik/token.odin
 +++ b/runik/token.odin
-@@ -457,7 +457,7 @@
+@@ -504,7 +504,7 @@
  		} else if is_sent_to_login(ctx, route, admitted.by) {
  			out = {status = 303}
  		} else {
@@ -13,4 +13,4 @@ shows: every_stranger_hears_the_same
 +			out = refuse(401, "unauthenticated", WHY[stranger])
  		}
  		id := next_request()
- 		say_stranger(stranger, route, out.status, now, id)
+ 		@(static) said: [Stranger]Last_Said

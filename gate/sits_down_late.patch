@@ -15,8 +15,8 @@ shows: :what_is_told_meanwhile_comes_behind_the_answer()]
  }
  
 @@ -186,6 +185,7 @@
- 	if t.out.status < 300 && t.out.fault == "" {
- 		l.first = strings.clone(t.out.page if t.out.content != "" else t.out.response, store_allocator())
+ 	if succeeded(t) {
+ 		l.first = strings.clone(t.out.response, store_allocator()) // JSON, also where a GET has a bare text
  		keep_what_was_found(&l.talk, t)
 +		live.sit_down(&l.front.hub, &l.seat, room_of(t.route, t.input))
  		if live.open(ctx, l.wish, &l.front.listeners, l) {

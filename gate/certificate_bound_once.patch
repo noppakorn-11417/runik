@@ -6,13 +6,13 @@ shows: the new certificate is not taken over
 
 --- a/runik/serve.odin
 +++ b/runik/serve.odin
-@@ -64,9 +64,6 @@
- 		}
+@@ -182,9 +182,6 @@
+ 		nbio.release_thread_event_loop()
  	}
  	defer http.server_destroy(&server)
 -	if certificate.provider.vtable != nil {
 -		tls.watch(&certificate)
 -	}
  	defer tls.stop_watching(&certificate) // while the event loop of this thread is there
- 
- 	native: ^thread.Thread
+ 	if app.token.type != nil {
+ 		watch_keys(&key_file)

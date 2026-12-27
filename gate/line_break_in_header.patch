@@ -6,8 +6,8 @@ shows: :what_cannot_stand_in_a_header_fails()] /any with "a\r\nSet-Cookie
 
 --- a/runik/headers.odin
 +++ b/runik/headers.odin
-@@ -205,7 +205,7 @@
- @(private = "file")
+@@ -252,7 +252,7 @@
+ @(private)
  fits_in_header :: proc(text: string) -> bool {
  	for c in transmute([]byte)text {
 -		if c < ' ' || c > '~' {

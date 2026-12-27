@@ -6,11 +6,11 @@ shows: a_handler_that_starts_again_logs_once()] line 2 is
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -392,7 +392,6 @@
- run_handler :: proc(t: ^Turn) {
- 	t.asked, t.stop = 0, .No
+@@ -602,7 +602,6 @@
+ forget_run :: proc(t: ^Turn) {
+ 	t.asked, t.told, t.stop, t.place, t.is_too_large = 0, 0, .No, 0, false
  	t.failure, t.out = nil, {}
 -	clear(&t.logged.buf)
  	t.chance = nil
- 	if t.heard.allocator.procedure == nil {
- 		t.heard.allocator = t.memory
+ }
+ 

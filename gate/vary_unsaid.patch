@@ -6,8 +6,8 @@ shows: :a_get_says_which_headers_it_reads()]
 
 --- a/runik/headers.odin
 +++ b/runik/headers.odin
-@@ -430,7 +430,7 @@
- 			append(&names, field.name)
+@@ -484,7 +484,7 @@
+ 			return
  		}
  	}
 -	r.varies = strings.join(names[:], ", ")
