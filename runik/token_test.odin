@@ -135,6 +135,7 @@ start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key, 
 		fmt.assertf(problem == "", "%s", problem)
 	})
 	sync.wait(&w.is_open)
+	sync.one_shot_event_wait(&w.server.serve) // it is open before it has its threads, and some tests look into them
 }
 
 @(private)
