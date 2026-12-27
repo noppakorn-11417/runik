@@ -2103,3 +2103,62 @@ thai_words :: proc(t: ^testing.T) {
 	same := "ไก่"
 	testing.expect_value(t, th_compare(nil, c.int(len(same)), raw_data(same), c.int(len(same)), raw_data(same)), 0)
 }
+
+// ---- a stream into a table that is slow
+
+@(private = "file")
+Line_Id :: distinct runik.Id
+@(private = "file")
+Line :: struct {id: Line_Id, text: string}
+@(private = "file")
+Brings :: struct {
+	now:    runik.Time,
+	so_far: i64,
+	lines:  runik.Cap(Line, Line_Id, {.Create}, runik.No_Failure),
+}
+@(private = "file")
+Brought :: struct {lines: []string `from:"stream"`}
+@(private = "file")
+bring :: proc(caps: ^Brings, input: Brought) -> i64 {
+	rows := make([]Line, len(input.lines))
+	for line, i in input.lines {
+		rows[i].text = line
+	}
+	runik.create_many(&caps.lines, rows)
+	return caps.so_far + i64(len(rows))
+}
+
+@(private = "file")
+bring_slowly :: proc(caps: ^Brings, input: Brought) -> i64 {
+	count := bring(caps, input)
+	time.sleep(time.Duration(len(input.lines)) * time.Millisecond) // it has the writer meanwhile
+	return count
+}
+
+// A piece that has the writer for too long is undone and made again with fewer lines, and the client hears nothing of that. It
+// does not matter whether a question took so long, or what its handler did after the last one.
+@(test)
+a_slow_table_gets_small_pieces :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("slow_lines")
+	defer remove_files(path)
+	nbio.ensure_thread_event_loop()
+	app := runik.App {
+		patience = 200 * time.Millisecond,
+	}
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+			runik.table(app, "lines", Line)
+			runik.route(app, "POST /lines", type_of(bring), bring, max_size = 1 << 20)
+			runik.route(app, "POST /lines/slowly", type_of(bring_slowly), bring_slowly, max_size = 1 << 20)
+		}, path), "")
+	defer runik.close(&app)
+	slowly, _ := runik.call(&app, "POST", "/lines/slowly", strings.repeat("x\n", 600))
+	testing.expectf(t, slowly.status == 200 && slowly.page == "600", "slowly: %v", slowly)
+	testing.expect_value(t, look(t, path, "select count(*) from lines"), "600")
+	look(t, path, "delete from lines")
+	// A row takes some milliseconds, so 300 of them take longer than a turn may.
+	look(t, path, "create trigger slow before insert on lines begin select count(*) from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 10000) select i from n); end")
+	out, _ := runik.call(&app, "POST", "/lines", strings.repeat("x\n", 300))
+	testing.expectf(t, out.status == 200 && out.page == "300", "%v", out)
+	testing.expect_value(t, look(t, path, "select count(*) from lines"), "300")
+}

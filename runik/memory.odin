@@ -53,6 +53,15 @@ empty_memory :: proc(memory: ^Memory) {
 }
 
 @(private)
+size_of_memory :: proc(memory: ^Memory) -> int {
+	when SANITIZED {
+		return 0 // nobody has counted it
+	} else {
+		return int(memory.arena.total_capacity)
+	}
+}
+
+@(private)
 store_allocator :: proc() -> runtime.Allocator {
 	when SANITIZED {
 		return {exact_allocator_proc, nil}

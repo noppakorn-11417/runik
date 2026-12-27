@@ -128,6 +128,13 @@ write_limit :: proc(store: ^Store) -> time.Duration {
 	return store.app.patience if store.tries else min(WRITE_LIMIT, store.app.patience)
 }
 
+// too_long says so of the last question of a turn that has the writer. With fewer rows it could be fast enough.
+@(private = "file")
+too_long :: proc(store: ^Store, q: ^runik.Ask) {
+	q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
+	q.is_too_large = true
+}
+
 // At most so many turns wait for the writer, and so many for the threads for slow questions. One that waits
 // longer than the app is patient hears 503: see watch_queues.
 MOST_WAITING :: 4096
@@ -583,7 +590,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	conn := h.conn
 	switch {
 	case h.writes && time.tick_diff(h.until, time.tick_now()) >= 0:
-		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
+		too_long(store, q)
 		return .Refused
 	case h.writes:
 		conn.until = h.until
@@ -600,7 +607,7 @@ ask :: proc(t: ^runik.Turn, q: ^runik.Ask) -> runik.Step {
 	}
 	if conn.stopped {
 		conn.stopped = false
-		q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
+		too_long(store, q)
 		step = .Refused
 	}
 	if store.tries && h.writes {
@@ -646,7 +653,7 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 	defer sync.sema_post(&store.ended)
 	if keep && time.tick_diff(h.until, time.tick_now()) >= 0 {
 		// Its handler had the writer for longer than a change may: every other change waited for it.
-		runik.say_lost(fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, write_limit(store)))
+		runik.say_too_slow(t, fmt.tprintf("%s held the file for longer than %v, so its change is not saved", t.route.pattern, write_limit(store)))
 		keep = false
 	}
 	broken, most: c.int
@@ -807,6 +814,7 @@ read_what_is_slow :: proc(slow: ^Slow) {
 			if conn.stopped {
 				conn.stopped = false
 				q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", store.app.patience)
+				q.is_too_large = true
 				step = .Refused
 			}
 			context.allocator = heap()

@@ -375,19 +375,19 @@ _holds :: proc(is_tls: bool) -> int {
 // answered meanwhile. What it holds itself does not count against it: one large request always fits.
 @(private)
 _has_room :: proc(c: ^Connection) -> bool {
-	own := 0
-	for block := c.transaction_arena.tail; block != nil; block = block.prev {
-		own += len(block.data)
-	}
-	return has_room(own)
+	return has_room(arena_size(&c.transaction_arena))
 }
 
 /*
 Says whether somebody who holds `own` bytes of this server thread may take `more` with `lend`. It is the same for a connection
-that was taken over as for a request.
+that was taken over as for a request. One that `has_begun` to answer, or to save what it gets, may go on for longer than a new one
+may come in. Otherwise each new one would end one of these.
 */
-has_room :: proc(own: int, more := 0) -> bool {
-	most := _td.s.opts.memory / 2 if own + more > 2 * ARENA_SIZE else _td.s.opts.memory
+has_room :: proc(own: int, more := 0, has_begun := false) -> bool {
+	most := _td.s.opts.memory
+	if own + more > 2 * ARENA_SIZE {
+		most = most / 4 * 3 if has_begun else most / 2
+	}
 	others := _td.held - own
 	if others <= most {
 		_td.is_full &&= others > most / 2
@@ -482,6 +482,14 @@ kept_by_kernel_for :: proc(socket: nbio.TCP_Socket) -> int {
 }
 
 /*
+Has this thread of the server count so many bytes more, or less, for whoever keeps something for a client that is in no arena. It
+counts like what the requests hold.
+*/
+hold :: proc(bytes: int) {
+	_td.held += bytes
+}
+
+/*
 Has a socket lose everything that is on its way when it is closed. Otherwise the kernel keeps what the client has not taken, and
 tries for minutes to deliver it.
 */
@@ -528,6 +536,7 @@ Connection :: struct {
 	curr_recv:         ^nbio.Operation,
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
+	_breaks_off:       bool, // see connection_break_off
 	_tls:              ^_Tls, // nil on a plain connection
 	holds:             int, // see CONNECTION_HOLDS
 	transaction_arena: Arena,
@@ -1211,6 +1220,19 @@ connection_close_ctx :: proc(ctx: ^Ctx) {
 	connection_close_connection(_connection_of_context(ctx))
 }
 
+/*
+Ends a connection in the middle of an answer, so that the client notices. In HTTP/1.1 the last chunk is missing. In HTTP/1.0 an
+answer has no other end than that of its connection, so the client gets a reset there, and over TLS no goodbye.
+*/
+connection_break_off :: proc(ctx: ^Ctx) {
+	c := _connection_of_context(ctx)
+	if c.req.line.version == {1, 0} && c.socket != {} {
+		let_go(c.socket)
+		c._breaks_off = true
+	}
+	connection_close(c)
+}
+
 connection_close_connection :: proc(c: ^Connection) {
 	c.res._state   = .Error
 	c.scanner.scan = {}
@@ -1221,6 +1243,11 @@ connection_close_connection :: proc(c: ^Connection) {
 		return
 	}
 	if c.socket == {} {
+		_connection_destroy(c)
+		return
+	}
+
+	if c._breaks_off {
 		_connection_destroy(c)
 		return
 	}

@@ -241,6 +241,14 @@ arena_free_all :: proc(a: ^Arena) {
 	}
 }
 
+// arena_size is how many bytes the blocks of an arena have.
+arena_size :: proc(a: ^Arena) -> (size: int) {
+	for block := a.tail; block != nil; block = block.prev {
+		size += len(block.data)
+	}
+	return
+}
+
 // arena_of_thread is for what is over before the thread of the server turns to anything else. Whoever takes it gives it back
 // with `arena_start_again`.
 arena_of_thread :: proc() -> ^Arena {

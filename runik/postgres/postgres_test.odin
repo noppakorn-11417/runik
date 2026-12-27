@@ -1867,3 +1867,169 @@ a_database_that_stands_still_at_the_door :: proc(t: ^testing.T) {
 	testing.expectf(t, line.state == .Down && time.tick_since(since) < 4 * time.Second, "after %v the line is %v", time.tick_since(since), line.state)
 	testing.expect(t, strings.contains(line.problem, "the database has said nothing for"), line.problem)
 }
+
+// ---- a stream into a table that is slow, or that refuses late
+
+@(private = "file")
+Line_Id :: distinct runik.Id
+@(private = "file")
+Line :: struct {id: Line_Id, text: string}
+@(private = "file")
+Brings :: struct {
+	now:    runik.Time,
+	so_far: i64,
+	lines:  runik.Cap(Line, Line_Id, {.Create}, runik.No_Failure),
+}
+@(private = "file")
+Brought :: struct {lines: []string `from:"stream"`}
+@(private = "file")
+bring :: proc(caps: ^Brings, input: Brought) -> i64 {
+	rows := make([]Line, len(input.lines))
+	for line, i in input.lines {
+		rows[i].text = line
+	}
+	runik.create_many(&caps.lines, rows)
+	return caps.so_far + i64(len(rows))
+}
+@(private = "file")
+contract_with_lines :: proc(app: ^runik.App) {
+	runik.table(app, "lines", Line)
+	runik.route(app, "POST /lines", type_of(bring), bring, max_size = 1 << 20)
+}
+
+// A piece gets shorter when its rows take long, so that nobody waits for it. One that the database stops all the same is made
+// again with fewer lines, and the client hears nothing of that.
+@(test)
+a_slow_table_gets_small_pieces :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "slow_lines", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	for patience in ([]time.Duration{0, 200 * time.Millisecond}) { // 0 is the usual one
+		app := runik.App {
+			patience = patience,
+		}
+		testing.expect_value(t, runik.open(&app, contract_with_lines, url), "")
+		defer runik.close(&app)
+		connect_first(&app)
+		// Each row takes a millisecond, or longer when the machine is busy.
+		tell(t, &admin, "create or replace function slow() returns trigger language plpgsql as $$ declare till timestamptz := clock_timestamp() + interval '1 ms'; begin while clock_timestamp() < till loop end loop; return new; end $$; create or replace trigger slow before insert on lines for each row execute function slow(); truncate lines")
+		b := strings.builder_make()
+		for i in 0 ..< 900 {
+			fmt.sbprintf(&b, "%d\n", i)
+		}
+		out, _ := runik.call(&app, "POST", "/lines", strings.to_string(b))
+		testing.expectf(t, out.status == 200 && out.page == "900", "%v: %v", patience, out)
+		testing.expect_value(t, tell(t, &admin, "select count(*) || ' ' || count(distinct text) from lines"), "900 900")
+		// The first one has 500 lines. With half a second behind it, no other gets more than half as many.
+		sizes := tell(t, &admin, "select max(n) from (select count(*) n from lines where text::int >= 500 group by xmin::text) as pieces")
+		testing.expectf(t, sizes != "" && len(sizes) < 4 && sizes <= "250", "%v: a piece has %s lines", patience, sizes)
+	}
+}
+
+// Whoever hears that a piece is not saved has to hear that those before it are, or they send all of it again.
+@(test)
+a_refused_piece_is_not_all_of_it :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "late_lines", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, contract_with_lines, url), "")
+	defer runik.close(&app)
+	// The database looks at a row when its transaction ends.
+	tell(t, &admin, "create function late() returns trigger language plpgsql as $$ begin if new.text = 'bad' then raise exception 'no'; end if; return new; end $$; create constraint trigger late after insert on lines deferrable initially deferred for each row execute function late()")
+	first, _ := runik.call(&app, "POST", "/lines", "bad\n")
+	testing.expect_value(t, first.response, `{"error":"unavailable","message":"the database did not take the change, so nothing is saved"}`)
+	later, _ := runik.call(&app, "POST", "/lines", strings.concatenate({strings.repeat("good\n", 600), "bad\n"}))
+	testing.expect_value(t, later.response, `{"error":"unavailable","message":"the database did not take this piece, so it is not saved. Those before it are"}`)
+	testing.expect_value(t, tell(t, &admin, "select count(*) from lines"), "500")
+}
+
+// ---- rows in pieces
+
+@(private = "file")
+Result_Sizes :: struct {
+	most:       int, // rows in one result, of those that this thread has got
+	is_on:      bool,
+}
+@(private = "file", thread_local)
+sizes: Result_Sizes
+@(private = "file")
+libpq_gives: proc "c" (conn: rawptr) -> rawptr
+
+@(private = "file")
+Many :: struct {count: int}
+@(private = "file")
+Adding :: struct {
+	now:   runik.Time,
+	lines: runik.Cap(Line, Line_Id, {.Create}, runik.No_Failure),
+}
+@(private = "file")
+add_lines :: proc(caps: ^Adding, input: Many) {
+	rows := make([]Line, input.count)
+	for &row in rows {
+		row.text = "a"
+	}
+	runik.create_many(&caps.lines, rows)
+}
+@(private = "file")
+Looking :: struct {
+	now:   runik.Time,
+	lines: runik.Cap(Line, Line_Id, {.Read}, runik.No_Failure),
+}
+
+@(private = "file")
+count_lines :: proc(caps: ^Looking) -> int {
+	return len(runik.find(&caps.lines))
+}
+
+// The rows of a question come in pieces, so that nobody takes a whole table into memory before it is clear that a turn may not
+// read so much. Also when it is the first question of its turn: then `begin` and the role stand in front of it.
+@(test)
+rows_come_in_pieces :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "pieces", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	nbio.ensure_thread_event_loop()
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, proc(app: ^runik.App) {
+			runik.table(app, "lines", Line)
+			runik.table(app, "photos", suite.Photo)
+			runik.route(app, "POST /lines", type_of(add_lines), add_lines)
+			runik.route(app, "GET /lines", type_of(count_lines), count_lines)
+			runik.route(app, "POST /photos", type_of(suite.photos_create), suite.photos_create)
+			runik.route(app, "POST /photos/named", type_of(suite.photos_named), suite.photos_named)
+		}, url), "")
+	defer runik.close(&app)
+	connect_first(&app)
+	testing.expect_value(t, suite.ask(&app, "POST /lines", Many{600}).status, 204)
+	for _ in 0 ..< 4 {
+		testing.expect_value(t, suite.ask(&app, "POST /photos", suite.Photo{name = "same", data = suite.made_of(1000)}).status, 200)
+	}
+
+	libpq_gives = pq.getResult
+	pq.getResult = proc "c" (conn: rawptr) -> rawptr { // the other tests of this program come through here too
+		result := libpq_gives(conn)
+		if sizes.is_on && result != nil {
+			sizes.most = max(sizes.most, int(pq.ntuples(result)))
+		}
+		return result
+	}
+	defer pq.getResult = libpq_gives
+	for c in ([]struct {pattern: string, input: any, most: int} {
+			{"GET /lines", nil, CHUNK},
+			{"POST /photos/named", suite.By_Name{name = "same"}, 1}, // a row with bytes may have 10 MB
+		}) {
+		sizes = {is_on = true}
+		answer := suite.ask(&app, c.pattern, c.input)
+		sizes.is_on = false
+		testing.expectf(t, answer.status == 200 && sizes.most > 0 && sizes.most <= c.most, "%s: %d, and %d rows came at once, where %d are the most", c.pattern, answer.status, sizes.most, c.most)
+	}
+}

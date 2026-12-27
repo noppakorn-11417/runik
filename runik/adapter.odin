@@ -92,7 +92,7 @@ Ask :: struct {
 	changed: i64, // rows that SQL changed, when it counts
 	taken:   ^Index, // for Taken
 	problem: string, // for Refused and Lost
-	is_too_large: bool, // for Refused: only because there are too many rows, or too much in them. Fewer could be all right
+	is_too_large: bool, // for Refused: only because there are too many rows, or too much in them, or because it took too long. Fewer could be all right
 }
 
 // Query is the SQL of one file in the folder queries of the app.
@@ -180,6 +180,15 @@ say_lost :: proc(why: string) {
 	}
 	fmt.eprintln("runik: the database:", why)
 	said.why, said.at, said.more = key, time.tick_now(), 0
+}
+
+// say_too_slow is `say_lost` for a turn whose change is not saved because it took longer than it may. A piece of a stream is made
+// again with less then, and nobody has to hear of it.
+say_too_slow :: proc(t: ^Turn, why: string) {
+	t.is_too_large = true
+	if !is_made_again(t) {
+		say_lost(why)
+	}
 }
 
 // memory_of is where the answers of a turn go. It lasts until the turn is over.

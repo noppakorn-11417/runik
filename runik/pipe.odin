@@ -22,6 +22,7 @@ Pipe :: struct {
 	is_renewed: bool, // it was, and the client has not heard of that
 	own:        http.Arena, // the memory of one turn
 	piece:      http.Arena, // and of the lines that it gets
+	counted:    int, // so much is not in these two, and the thread of the server counts it with them
 	is_open:    bool, // the head of the answer is on its way
 	is_over:    bool, // the client has its answer, or never gets the rest of it
 	is_inside:  bool, // go_on starts a turn, which may be over at once
@@ -152,6 +153,9 @@ read_more :: proc(p: ^Pipe) -> (goes_on: bool) {
 	case problem != "":
 		answer_alone(p, refuse(400, "invalid", problem))
 		return false
+	case !has_room(p):
+		answer_alone(p, no_room(p))
+		return false
 	case p.come.len == 0 && !p.is_end:
 		http.body_resume(p.ctx) // this may find what is there already, and come back here
 		return false
@@ -225,6 +229,10 @@ after_turn :: proc(p: ^Pipe) -> (goes_on: bool) {
 	case .Goes_On:
 		if is_out {
 			page := strings.clone(t.out.page, allocator_of(&p.kept[p.which])) // next to the state that belongs to it
+			if !has_room(p) {
+				answer_alone(p, no_room(p))
+				return false
+			}
 			open_answer(p, t)
 			forget_turn(p)
 			http.arena_free_all(&p.own)
@@ -248,6 +256,22 @@ after_turn :: proc(p: ^Pipe) -> (goes_on: bool) {
 	}
 	forget_turn(p)
 	return true
+}
+
+@(private = "file")
+no_room :: proc(p: ^Pipe) -> Outcome {
+	is_later := p.route.stream == .In && p.turns > 0
+	return refuse(503, "unavailable", "there is no memory for this piece at the moment, so it is not saved. Those before it are" if is_later else "there is no memory for this at the moment")
+}
+
+// has_room has the thread count what this stream keeps for later besides its arenas: a line without its end, what the next turn
+// gets, and the piece that is on its way. It says whether there is still room for that, as for a request.
+@(private = "file")
+has_room :: proc(p: ^Pipe) -> bool {
+	keeps := cap(p.rest) + size_of_memory(&p.kept[0]) + size_of_memory(&p.kept[1])
+	http.hold(keeps - p.counted)
+	p.counted = keeps
+	return http.has_room(keeps + http.arena_size(&p.own) + http.arena_size(&p.piece), has_begun = p.is_open || p.route.stream == .In && p.turns > 0)
 }
 
 @(private = "file")
@@ -303,7 +327,7 @@ send_piece :: proc(p: ^Pipe, piece: []byte) -> (goes_on: bool) {
 @(private = "file")
 end_answer :: proc(p: ^Pipe, t: ^Turn) {
 	p.is_over = true
-	if p.app.record != nil && t != nil {
+	if p.app.record != nil {
 		record_stream(p, t)
 	}
 	say(p, int(p.ctx.res.status))
@@ -314,8 +338,28 @@ end_answer :: proc(p: ^Pipe, t: ^Turn) {
 @(private = "file")
 break_off :: proc(p: ^Pipe, status: int) {
 	p.is_over = true
+	if p.app.record != nil {
+		record_stream(p, nil)
+	}
 	say(p, int(p.ctx.res.status), fmt.tprintf("it broke off with a %d", status))
-	http.connection_close(p.ctx)
+	give_back(p)
+	http.connection_break_off(p.ctx)
+}
+
+// give_back frees what a stream has when nothing of it is needed any more, but for its request. Its connection takes a while to
+// end, and until then all of this would count for everybody who looks for room. When there is none, every stream would end, where
+// one of them is enough.
+@(private = "file")
+give_back :: proc(p: ^Pipe) {
+	forget_turn(p) // it lies in p.own
+	free_memory(&p.kept[0])
+	free_memory(&p.kept[1])
+	delete(p.rest)
+	p.rest = nil
+	http.hold(-p.counted)
+	p.counted = 0
+	http.arena_free_all(&p.own)
+	http.arena_free_all(&p.piece)
 }
 
 // answer_with_turn is for an answer like any other: that of the last turn, or of one that has failed.
@@ -347,6 +391,9 @@ answer_alone :: proc(p: ^Pipe, out: Outcome) {
 		record_stream(p, nil)
 	}
 	say(p, out.status)
+	out := out
+	out.response = strings.clone(out.response, http.temp_allocator(p.ctx)) // it lies in what goes back now
+	give_back(p)
 	respond(p.ctx, out, p.id)
 }
 
@@ -377,6 +424,7 @@ end_pipe :: proc(ctx: ^http.Ctx, p: ^Pipe) {
 	}
 	http.arena_destroy(&p.own)
 	http.arena_destroy(&p.piece)
+	http.hold(-p.counted)
 	close_flow(p)
 	free_memory(&p.login)
 }

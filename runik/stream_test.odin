@@ -1,6 +1,7 @@
 #+build !freestanding
 package runik
 
+import "base:runtime"
 import "core:fmt"
 import "core:net"
 import "core:strconv"
@@ -475,7 +476,197 @@ an_answer_that_goes_wrong_breaks_off :: proc(t: ^testing.T) {
 		body: string
 		body, is_whole = body_of(later)
 		testing.expect(t, status_of(later) == "200" && !is_whole && body == "row\nrow\nrow\n", later)
+		// HTTP/1.0 has no chunks, and an answer is whole there when the connection ends in order. So it must not.
+		socket, _ := net.dial_tcp(net.IP4_Loopback, w.server.endpoint.port)
+		defer net.close(socket)
+		net.send_tcp(socket, transmute([]byte)fmt.tprintf("GET /fails?rows=3&how=%s HTTP/1.0\r\n\r\n", c[0]))
+		room: [1024]byte
+		for {
+			n, err := net.recv_tcp(socket, room[:])
+			if err != nil {
+				break
+			}
+			if !testing.expectf(t, n > 0, "%s: a client of HTTP/1.0 takes what it has for the whole answer", c[0]) {
+				break
+			}
+		}
 	}
+}
+
+// largest_chunk is the number of bytes in the largest piece of an answer.
+@(private = "file")
+largest_chunk :: proc(answer: string) -> (largest: int) {
+	_, _, rest := strings.partition(answer, "\r\n\r\n")
+	for rest != "" {
+		size, _, behind := strings.partition(rest, "\r\n")
+		n := strconv.parse_int(size, 16) or_else 0
+		largest = max(largest, n)
+		rest = behind[min(n + 2, len(behind)):]
+	}
+	return
+}
+
+// The first piece has a hundred rows, whatever is in them. When that is too much to keep for a client, it is made again.
+@(test)
+a_piece_of_large_rows_gets_smaller :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	start_with_keys(t, &w, contract = contract_with_streams)
+	defer stop_with_keys(&w)
+	context.allocator = context.temp_allocator
+	answer := ask_on(w.server.endpoint.port, "GET /rows?sizes=100000*30&key=13")
+	body, is_whole := body_of(answer)
+	testing.expectf(t, is_whole && strings.count(body, "\n") == 30, "%d of 30 rows, whole: %v", strings.count(body, "\n"), is_whole)
+	testing.expectf(t, largest_chunk(answer) <= 512 * 1024, "a piece has %d bytes", largest_chunk(answer))
+	at := 0
+	for line in strings.split_lines_iterator(&body) {
+		at += 1
+		testing.expectf(t, strings.has_prefix(line, fmt.tprintf(`{{"id":%d,`, at)), "row %d is %s", at, line[:min(20, len(line))])
+	}
+	// One row goes out, however large it is.
+	alone := ask_on(w.server.endpoint.port, "GET /rows?sizes=2000000*2&key=13")
+	body, is_whole = body_of(alone)
+	testing.expectf(t, is_whole && len(body) > 4_000_000 && strings.count(body, "\n") == 2, "%d bytes, whole: %v", len(body), is_whole)
+}
+
+// settles waits until what the thread of the server holds stays between these for a while, and gives the last that it has seen. In
+// the middle of a turn it can be anything.
+@(private = "file")
+settles :: proc(w: ^With_Keys, least, most: int) -> (held: int, ok: bool) {
+	good := 0
+	for _ in 0 ..< 2000 {
+		held = sync.atomic_load(&w.server.threads[0].held)
+		good = good + 1 if held >= least && held <= most else 0
+		if good == 30 {
+			return held, true
+		}
+		time.sleep(20 * time.Millisecond)
+	}
+	return held, false
+}
+
+// What a stream keeps for its client counts with the memory of the requests: a line whose end has not come, and a piece that nobody
+// takes. So many slow clients cannot fill it, and nothing of it stays when they are gone. When there is no room, new ones are turned
+// away, and whoever has begun gets everything.
+@(test)
+what_a_stream_keeps_is_counted :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	w.app.threads = 1
+	start_with_keys(t, &w, contract = contract_with_streams)
+	defer stop_with_keys(&w)
+	context.allocator = context.temp_allocator
+	when SANITIZED {
+		return // there nobody knows how much it is
+	}
+	// Nobody is sent away for being slow, however busy this machine is, or for what the kernel of Linux keeps for them.
+	w.server.opts.body_limits.min, w.server.opts.response_limits.min = time.Hour, time.Hour
+	w.server.opts.kept_by_kernel = nil
+	clients: [40]net.TCP_Socket
+	come :: proc(w: ^With_Keys, clients: []net.TCP_Socket, text: string) {
+		for &client in clients {
+			client, _ = net.dial_tcp(net.IP4_Loopback, w.server.endpoint.port)
+			net.set_option(client, .Receive_Timeout, 60 * time.Second)
+			net.send_tcp(client, transmute([]byte)text)
+		}
+	}
+	leave :: proc(clients: []net.TCP_Socket) {
+		for &client in clients {
+			if client != {} {
+				net.close(client)
+			}
+			client = {}
+		}
+	}
+	are_forgotten :: proc(t: ^testing.T, w: ^With_Keys, clients: []net.TCP_Socket) -> bool {
+		leave(clients)
+		held, has_room := settles(w, 0, 1 << 20)
+		return testing.expectf(t, has_room, "%d KB are still held when all have gone", held / 1024)
+	}
+	defer leave(clients[:])
+
+	BEGUN :: 100_000 // bytes of a line
+	head := "POST /texts HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n"
+	come(&w, clients[:], strings.concatenate({head, strings.repeat("x", BEGUN)}))
+	held, is_so := settles(&w, len(clients) * BEGUN, max(int))
+	if !testing.expectf(t, is_so, "%d clients have sent %d KB of a line each, and %d KB are counted", len(clients), BEGUN / 1000, held / 1024) || !are_forgotten(t, &w, clients[:]) {
+		return
+	}
+
+	LIMIT :: 4 << 20
+	ROWS :: 1000 // of 20 KB each, which is more than the buffers of the system take
+	ASKS :: "GET /rows?sizes=20000*%d&key=12 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	w.server.opts.memory = LIMIT
+	come(&w, clients[:], fmt.tprintf(ASKS, ROWS))
+	first: [len(clients)][12]byte
+	served := 0
+	for client, i in clients {
+		net.recv_tcp(client, first[i][:]) // and nothing of the rest
+		served += int(string(first[i][:]) == "HTTP/1.1 200")
+	}
+	// Each of them has a row at least on its way, which nobody takes.
+	held, is_so = settles(&w, min(served * 20_000, LIMIT / 4), LIMIT)
+	if !testing.expectf(t, is_so && served > 0 && served < len(clients), "%d clients of %d were let in, %d KB are held, and %d KB are the limit", served, len(clients), held / 1024, LIMIT / 1024) {
+		return
+	}
+	// Now they hold more than the half that a new one needs to be free, and less than three quarters.
+	w.server.opts.memory = held / 10 * 14
+	for &client, i in clients {
+		if string(first[i][:]) == "HTTP/1.1 200" {
+			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // it is 20 MB, several times
+			socket := client
+			client = {} // rest_of closes it. A second time it could be the socket of somebody else
+			body, is_whole := body_of(strings.concatenate({string(first[i][:]), rest_of(socket)}))
+			if !testing.expectf(t, is_whole && strings.count(body, "\n") == ROWS, "one that was let in got %d of %d rows, whole: %v", strings.count(body, "\n"), ROWS, is_whole) {
+				return
+			}
+		}
+	}
+	if !are_forgotten(t, &w, clients[:]) {
+		return
+	}
+
+	// All of these have begun, and then there is less room than they hold. When they go on some have to end, and not all of them.
+	w.server.opts.memory = 1 << 30
+	come(&w, clients[:], fmt.tprintf(ASKS, 3 * ROWS)) // and nobody takes all of it below
+	held, is_so = settles(&w, 2 * LIMIT, max(int))
+	if !testing.expectf(t, is_so, "%d clients take nothing, and %d KB are held", len(clients), held / 1024) {
+		return
+	}
+	w.server.opts.memory = LIMIT
+	taken := make([]byte, 64 * 1024)
+	for round := 0; round < 200 && sync.atomic_load(&w.server.threads[0].held) > LIMIT; round += 1 {
+		for client in clients {
+			net.recv_tcp(client, taken)
+		}
+	}
+	held, is_so = settles(&w, LIMIT / 4, LIMIT)
+	if testing.expectf(t, is_so, "those that are left hold %d KB, and %d KB are the limit", held / 1024, LIMIT / 1024) {
+		are_forgotten(t, &w, clients[:])
+	}
+}
+
+// ---- people who come with a password each
+
+@(private = "file")
+Hashing :: struct {now: Time, so_far: i64, passwords: Passwords(No_Failure)}
+@(private = "file")
+bring_people :: proc(caps: ^Hashing, input: Texts) -> i64 {
+	for line in input.lines {
+		_ = hash(&caps.passwords, line)
+	}
+	return caps.so_far + i64(len(input.lines))
+}
+
+// A turn may make ten hashes. A piece with more of them is made again with fewer.
+@(test)
+people_come_with_a_password_each :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	app: App
+	testing.expect_value(t, open(&app, proc(app: ^App) {
+			route(app, "POST /people", type_of(bring_people), bring_people, max_size = 1 << 20)
+		}), "")
+	defer close(&app)
+	out, _ := call(&app, "POST", "/people", strings.repeat("secret\n", 11))
+	testing.expectf(t, out.status == 200 && out.page == "11", "%v", out)
 }
 
 // wait_for waits until something is so, and says whether it came to that.
@@ -636,6 +827,12 @@ a_stream_leaves_nothing_behind :: proc(t: ^testing.T) {
 		testing.expect_value(t, status_of(ask_on(port, "GET /rows?sizes=60*3000&key=13")), "200")
 		testing.expect_value(t, status_of(post(port, "/items", "nonsense")), "400")
 		ask_on(port, "GET /fails?rows=2&how=failure")
+		// And one who goes away in the middle.
+		before := sync.atomic_load(&arrivals)
+		gone, _ := net.dial_tcp(net.IP4_Loopback, port)
+		net.send_tcp(gone, transmute([]byte)string("POST /items HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n{\"text\":\"arrived\"}\n"))
+		testing.expect(t, wait_for(&arrivals, before + 1))
+		net.close(gone)
 	}
 	testing.expect_value(t, comes_down(0), 0)
 	// Whoever takes their time holds little meanwhile.
@@ -1022,6 +1219,15 @@ one_table := Adapter {
 	trying = &Trying{changed = proc(t: ^Turn) -> []Write {return of_this_turn[:]}},
 }
 
+@(private = "file")
+Looks :: struct {now: Time, kept: Cap(Kept, Kept_Id, {.Create}, No_Failure)}
+@(private = "file")
+note_look :: proc(caps: ^Looks) {
+	looks := make([]Kept, 1) // one_table keeps where they are
+	looks[0].text = "look"
+	create_many(&caps.kept, looks)
+}
+
 // What a stream has saved before it broke off is there, and a record says so. Otherwise the lines after it could not be played
 // again.
 @(test)
@@ -1030,7 +1236,9 @@ the_rows_of_half_a_stream_are_in_the_record :: proc(t: ^testing.T) {
 	w.app.no_database = true // it gets one below
 	start_with_keys(t, &w, contract = proc(app: ^App) {
 		table(app, "kept", Kept)
+		step(app, "step noteLook", type_of(note_look), note_look)
 		route(app, "POST /kept", type_of(keep_all), keep_all, max_size = 1000)
+		route(app, "GET /fails", type_of(fail_after), fail_after, after = {"noteLook"})
 	}, records = true)
 	defer stop_with_keys(&w)
 	w.app.adapter, w.app.no_database = &one_table, false
@@ -1072,6 +1280,21 @@ the_rows_of_half_a_stream_are_in_the_record :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_suffix(line, expected), "%s\n  is not  %s", line, expected)
 	}
 	testing.expect_value(t, record, "")
+	// The same goes for an answer that breaks off, and for a HEAD, whose turn is the only one: a step has made rows.
+	for c in ([]struct {line: string, rows: int} {
+			{"GET /fails?rows=2&how=failure", 2},
+			{"HEAD /fails?rows=2&how=failure", 1},
+			{"GET /fails?rows=0&how=failure", 0}, // it answers with that failure, and has saved nothing
+		}) {
+		before, _ := lines_of_record(&w)
+		ask_on(port, c.line)
+		after, _ := lines_of_record(&w)
+		for i := 0; i < 200 && len(after) == len(before) && c.rows > 0; i += 1 {
+			time.sleep(5 * time.Millisecond)
+			after, _ = lines_of_record(&w)
+		}
+		testing.expectf(t, strings.count(after[len(before):], `["put","kept"`) == c.rows, "%s has made %d rows, and the record has: %s", c.line, c.rows, after[len(before):])
+	}
 }
 
 // ---- a contract that somebody wrote by hand

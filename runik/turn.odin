@@ -120,6 +120,7 @@ Turn :: struct {
 	told_size: int, // bytes in all of them
 	stays:    bool, // it only finds out whether somebody may go on listening. Nothing of it is saved
 	flow:     ^Flow, // that it is a piece of, for an operation with a stream, see stream.odin
+	began:    time.Tick, // for such a piece: when the database was there for it
 	is_too_large: bool, // it failed because it asked, read or did more than a turn may. With a smaller piece it may not
 	goes_on:  bool, // one of them in this program has returned, and the next one can run
 
@@ -558,11 +559,12 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 			finished(t)
 		case .Refused, .Lost:
 			if t.kept {
+				is_later := t.flow != nil && t.flow.turns > 0
 				if step == .Lost {
-					unavailable(t, "the database did not answer, so the change may not be saved")
+					unavailable(t, "the database did not answer, so this piece may not be saved. Those before it are" if is_later else "the database did not answer, so the change may not be saved")
 					tell_others(t, UNSURE)
 				} else {
-					unavailable(t, "the database did not take the change, so nothing is saved")
+					unavailable(t, "the database did not take this piece, so it is not saved. Those before it are" if is_later else "the database did not take the change, so nothing is saved")
 				}
 			}
 			finished(t)
@@ -576,6 +578,9 @@ take_step :: proc(t: ^Turn, step: Step, later := false) {
 run_handler :: proc(t: ^Turn) {
 	if t.heard.allocator.procedure == nil {
 		t.heard.allocator, t.tells.allocator = t.memory, t.memory // its first run
+		if t.flow != nil {
+			t.began = tick_now()
+		}
 	} else {
 		forget_run(t)
 	}

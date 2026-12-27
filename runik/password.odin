@@ -119,7 +119,7 @@ ask_of_hash :: proc(t: ^Turn, verb: Verb, hash, text: string) -> (answer: ^Hashe
 	}
 	if answer == nil {
 		if len(t.hashed) == MOST_HASHES {
-			fail(t, fmt.aprintf("it asks about passwords more than %d times", MOST_HASHES))
+			fail_too_large(t, fmt.aprintf("it asks about passwords more than %d times", MOST_HASHES))
 			t.stop = .Over
 			return nil, false
 		}

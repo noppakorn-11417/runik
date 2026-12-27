@@ -35,6 +35,10 @@ MOST_ELEMENTS :: 5000
 @(private = "file")
 A_PIECE :: 256 * mem.Kilobyte
 
+// So long a piece may take, because others may wait for what it holds in the database.
+@(private = "file")
+A_WHILE :: 250 * time.Millisecond
+
 // What a handler may keep from one piece to the next. A long stream would fill the memory in this way otherwise.
 @(private)
 MOST_BETWEEN :: 64 * mem.Kilobyte
@@ -165,6 +169,7 @@ read_on :: proc(flow: ^Flow) -> (problem: string) {
 			append(&flow.rest, ..line)
 			line = slice.clone(flow.rest[:])
 			clear(&flow.rest)
+			shrink(&flow.rest) // the next one is not that long, or not there for hours
 		}
 		flow.lines += 1
 		if len(line) > LONGEST_LINE {
@@ -256,6 +261,10 @@ take_piece :: proc(t: ^Turn, data: rawptr) -> (is_answer: bool) {
 	}
 	rows := (^runtime.Raw_Slice)(data)^
 	if t.out.page = write_piece(t, rows); t.out.fault != "" {
+		return false
+	}
+	if flow.cut == .As_It_Comes && r.pieces != .Bytes && len(t.out.page) > 2 * A_PIECE && rows.len > 1 && flow.count > 1 {
+		fail_too_large(t, "its rows are large") // so nobody hears of this, and it is made again with fewer of them
 		return false
 	}
 	t.out.content = content_of(r)
@@ -352,6 +361,7 @@ settle :: proc(flow: ^Flow, t: ^Turn) -> Settled {
 	}
 	if flow.next != nil {
 		flow.state, flow.next, flow.which = flow.next, nil, 1 - flow.which
+		empty_memory(&flow.kept[1 - flow.which]) // it would be there for as long as the client takes
 	}
 	if r.stream == .In {
 		flow.at += flow.count
@@ -361,7 +371,8 @@ settle :: proc(flow: ^Flow, t: ^Turn) -> Settled {
 }
 
 // room_after says how much the next piece may have, after what this one took: half of the questions of a turn at most, half of
-// the work and the memory, and an answer of the usual size. It grows slowly, because the next rows can be larger than these.
+// the work and the memory, a quarter of a second, and an answer of the usual size. It grows slowly, because the next rows can be
+// larger than these.
 @(private = "file")
 room_after :: proc(flow: ^Flow, t: ^Turn) -> (room: int) {
 	r := flow.route
@@ -372,11 +383,17 @@ room_after :: proc(flow: ^Flow, t: ^Turn) -> (room: int) {
 	if flow.cut != .As_It_Comes || r.pieces == .Bytes {
 		return
 	}
+	if took := time.tick_diff(t.began, tick_now()); took > A_WHILE {
+		room = min(room, int(i64(flow.count) * i64(A_WHILE) / i64(took)))
+	}
 	if r.stream == .Out {
 		return min(room, flow.rows * A_PIECE / len(t.out.page))
 	}
 	if asked := t.asked + t.told; asked > 0 {
 		room = min(room, flow.count * MOST_QUESTIONS / 2 / asked)
+	}
+	if len(t.hashed) > 0 {
+		room = min(room, flow.count * MOST_HASHES / 2 / len(t.hashed))
 	}
 	return
 }

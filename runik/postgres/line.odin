@@ -689,19 +689,30 @@ ask_line :: proc(h: ^Held, q: ^runik.Ask, statement: Statement, values: []any) -
 		pq.sendPrepare(line.conn, shape.name, strings.clone_to_cstring(shape.text, context.temp_allocator), c.int(len(shape.params)), raw_data(shape.params))
 		queue.push_back(&line.expects, Expected{h, .Order})
 	}
+	is_next := queue.len(line.expects) == 0
 	send_statement(line, shape, bytes, nulls)
-	if many && CHUNK > 0 {
-		if pq.setChunkedRowsMode != nil {
-			pq.setChunkedRowsMode(line.conn, c.int(shape.chunk))
-		} else {
-			pq.setSingleRowMode(line.conn)
-		}
-	}
 	queue.push_back(&line.expects, Expected{h, .Answer})
 	h.asking, h.shape, h.fit = q, shape, fit
+	if is_next {
+		ask_for_pieces(line)
+	}
 	h.rows, h.size, h.count, h.problem = {}, 0, 0, ""
 	send_off(line, h)
 	return .Waits
+}
+
+// ask_for_pieces has the rows of the statement whose answer is due come in pieces, when there may be many of them. libpq forgets
+// that with every statement, and takes it only for the one that is due.
+ask_for_pieces :: proc(line: ^Line) {
+	next := queue.front_ptr(&line.expects)
+	if q := next.held.asking; next.what != .Answer || CHUNK == 0 || q.verb != .Find && (q.verb != .Query || q.counts) {
+		return
+	}
+	if pq.setChunkedRowsMode != nil {
+		pq.setChunkedRowsMode(line.conn, c.int(next.held.shape.chunk))
+	} else {
+		pq.setSingleRowMode(line.conn)
+	}
 }
 
 // hear takes what came in. Turns whose answers are all there go on after the line listens again.
@@ -722,6 +733,7 @@ hear :: proc(_: ^nbio.Operation, line: ^Line, connection: int) {
 			if nothing += 1; nothing > 1 {
 				break
 			}
+			ask_for_pieces(line)
 			continue
 		}
 		nothing = 0
@@ -1089,6 +1101,7 @@ refused :: proc(h: ^Held, q: ^runik.Ask) -> runik.Step {
 			return .Again
 		}
 		q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", h.turn.app.patience)
+		q.is_too_large = true
 	}
 	return .Lost if is_cut(h.fault) else .Refused
 }
