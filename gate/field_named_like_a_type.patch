@@ -1,0 +1,18 @@
+A field is called string, next to another one that is a string. The generator writes that down as it is, and the app
+does not compile.
+
+expect: test FAILED
+first: emitter
+shows: a field can have the name of a type
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -328,7 +328,7 @@
+   const readField = (property, { wire = property.name, isInput = false, kind = property.kind } = {}) => {
+     checkDecorators(property, kind);
+     let name = snake(property.name);
+-    if (KEYWORDS.has(name) || TYPES.has(name)) name += "_";
++    if (KEYWORDS.has(name) || TYPES.has("")) name += "_";
+     if (!isPlain(name)) refuse(property, `${property.name} cannot be the name of a field: use letters and digits`);
+     const hasDefault = property.defaultValue !== undefined;
+     if (hasDefault && !isInput) refuse(property, "only what a client sends can have a default");

@@ -184,6 +184,16 @@ test("a cookie goes out without a body, and a page of another site hears no", as
   assert.deepEqual(Object.keys(JSON.parse(without.openApi).paths["/a"].post.responses), ["204", "401"], "no browser brings a header by itself");
 });
 
+test("a field can have the name of a type", async () => {
+  const { told, odin } = await generateText(`
+    import "@typespec/http"; import "runik-tsp"; using Http; using Runik;
+    @service namespace Names;
+    model Named { string: string; bool: boolean; runik: utcDateTime; other: string; }
+    @get op named(): Named;`);
+  assert.deepEqual(told, []);
+  for (const line of [/^\tstring_: +string `json:"string"`,$/m, /^\tbool_: +bool `json:"bool"`,$/m, /^\trunik_: +runik\.Time `json:"runik"`,$/m]) assert.match(odin, line);
+});
+
 test("only a cookie that goes out can make a login fresh for ever", async () => {
   const { told, odin } = await generateText(`
     import "@typespec/http"; import "runik-tsp"; using Http; using Runik;

@@ -31,7 +31,7 @@ import {
   isHeader,
   isStatusCode,
 } from "@typespec/http";
-import { KEYWORDS, isPlain, snake, typeName } from "./names.js";
+import { KEYWORDS, TYPES, isPlain, snake, typeName } from "./names.js";
 
 const SCALARS = {
   string: "string",
@@ -328,7 +328,7 @@ export function readContract(program, lib) {
   const readField = (property, { wire = property.name, isInput = false, kind = property.kind } = {}) => {
     checkDecorators(property, kind);
     let name = snake(property.name);
-    if (KEYWORDS.has(name)) name += "_";
+    if (KEYWORDS.has(name) || TYPES.has(name)) name += "_";
     if (!isPlain(name)) refuse(property, `${property.name} cannot be the name of a field: use letters and digits`);
     const hasDefault = property.defaultValue !== undefined;
     if (hasDefault && !isInput) refuse(property, "only what a client sends can have a default");

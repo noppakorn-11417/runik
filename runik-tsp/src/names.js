@@ -22,3 +22,6 @@ export const KEYWORDS = new Set(
    defer return proc struct union enum bit_set bit_field map dynamic auto_cast cast transmute distinct using
    context or_else or_return or_break or_continue asm matrix nil true false`.split(/\s+/),
 );
+
+// What a generated file calls by its name. A field called string, in a struct with another one that is a string, does not compile.
+export const TYPES = new Set("string bool i8 i16 i32 i64 u8 u16 u32 f32 f64 runik".split(" "));
