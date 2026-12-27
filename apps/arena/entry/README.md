@@ -31,10 +31,10 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## Where it is not the documented way
 
-- **Mode `tuned`:** the image is built from release v0.1.0 of the framework, by its commit, and with release dev-2026-12a of Odin. Neither has a patch. But two of the options below, `--quiet` and `--compress`, are not the defaults, and the documents of the framework say what they do without recommending them for production.
+- **Mode `standard`:** the image is built from release v0.1.0 of the framework, by its commit, and with release dev-2026-12a of Odin. Neither has a patch. Two of the options below, `--quiet` and `--compress`, are not the defaults. The README of the framework [recommends both for production](https://github.com/noppakorn-11417/runik#in-production).
 - **Its options**, all in `serve.sh`:
-  - `--quiet`: no line for each request. The default writes one.
-  - `--compress`: brotli or gzip for a client that takes it. The default is off, because of BREACH. The levels are the framework's.
+  - `--quiet`: no line for each request. The default writes one. What went wrong still has its line.
+  - `--compress`: brotli or gzip for a client that takes it. This is the framework's own compression, at its own levels. The default is off, because of BREACH: an answer that shows a secret next to something that a client sent should not be compressed. No answer here has a secret.
   - `--data /data`: read the rows of a `@data` model from this folder, and not from inside the program.
   - `--no-database`: only when there is no `DATABASE_URL`. The framework does not open an app with tables without its database otherwise.
   - `--address`, `--https`, `--certificate` and `--key`: where it can be reached.
