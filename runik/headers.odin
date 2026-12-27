@@ -18,7 +18,6 @@ import http "http"
 import "core:reflect"
 import "core:slice"
 import "core:strings"
-import "core:time"
 import "core:unicode/utf8"
 
 // Request_Headers is where they are: in the request itself, or in a list of names and values. A WebSocket keeps those that
@@ -85,11 +84,11 @@ read_headers :: proc(reader: ^Reader, r: ^Route, fields: ^runtime.Type_Info_Stru
 		}
 		given[i] = true
 		if plain_type(type).id == Time {
-			at, is_date := http.date_parse(text)
+			at, is_date := read_http_date(text)
 			if !is_date {
 				return wrong(reader, "not a time such as Sat, 26 Dec 2026 16:23:41 GMT")
 			}
-			(^Time)(out)^ = Time(time.to_unix_nanoseconds(at) / 1000)
+			(^Time)(out)^ = at
 			if is_maybe(type) {
 				reflect.set_union_variant_raw_tag({out, type.id}, 1)
 			}
@@ -214,13 +213,7 @@ answer_headers :: proc(t: ^Turn, data: rawptr) -> (fits: bool) {
 @(private = "file")
 header_text :: proc(value: any) -> (text: string, ok: bool) {
 	if value.id == Time {
-		at := i64((^Time)(value.data)^)
-		if abs(at) > max(i64) / 1000 {
-			return // core:time ends in the year 2262
-		}
-		date := make([]byte, http.DATE_LENGTH)
-		http.date_write(date, time.unix(0, at * 1000))
-		return string(date), true
+		return http_date((^Time)(value.data)^)
 	}
 	if _, is_enum := runtime.type_info_base(type_info_of(value.id)).variant.(^runtime.Type_Info_Enum); is_enum {
 		return reflect.enum_name_from_value_any(value)
@@ -310,9 +303,12 @@ set_answer_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 			http.set_header(ctx, header[0], header[1])
 		}
 	}
+	if t.out.is_secret {
+		http.set_header(ctx, .Cache_Control, "no-store") // whatever the contract says: a new cookie goes out with this answer
+	}
 	if r.content != "" || t.out.is_file {
 		http.set_header(ctx, "X-Content-Type-Options", "nosniff")
-		if runs_scripts(t.out.content) {
+		if !is_no_page(t.out.content) {
 			// Opened by itself it would run in the name of the app. This one is on top of what the contract may say.
 			http.headers_add(&ctx.res.headers, "Content-Security-Policy", "sandbox")
 		}
@@ -326,6 +322,10 @@ set_answer_headers :: proc(ctx: ^http.Ctx, t: ^Turn) {
 	}
 	ctx.res.status = .OK
 	if !t.out.is_secret && http.is_not_modified(ctx) {
+		if !t.out.is_file {
+			body, content := what_goes_out(t.out)
+			coding_for(ctx, content, len(body)) // so that it says the same as the answer that the client has
+		}
 		t.out = {status = 304}
 	}
 }
@@ -508,6 +508,9 @@ note_names :: proc(app: ^App) {
 			if field.place == "header" {
 				add(&asks, field.name)
 			}
+		}
+		if r.data == File {
+			add(&says, "Content-Disposition")
 		}
 		for said in r.says {
 			add(&says, said[0])

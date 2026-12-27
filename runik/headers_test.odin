@@ -3,6 +3,7 @@ package runik
 
 import "base:runtime"
 import "core:fmt"
+import http "http"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -101,6 +102,81 @@ contract_that_reads :: proc(app: ^App) {
 }
 @(private = "file")
 nothing :: proc(caps: ^Nobody) {}
+
+// A table of headers that grows keeps two values of one name in their order, wherever they lie in it.
+@(test)
+a_header_that_comes_twice_keeps_its_order :: proc(t: ^testing.T) {
+	for i in 0 ..< 2000 {
+		headers: http.Headers
+		headers.allocator = context.temp_allocator
+		name := fmt.tprintf("x-hop-%d", i)
+		http.headers_add(&headers, name, "first")
+		http.headers_add(&headers, name, "second")
+		for k in 0 ..< 30 {
+			http.headers_add(&headers, fmt.tprintf("x-other-%d", k), "")
+		}
+		values := http.headers_get_all_iterator(&headers, name)
+		for expected in ([]string{"first", "second"}) {
+			value, _ := http.headers_get_all_iter(&values)
+			if !testing.expectf(t, value == expected, "%s: %q comes where %q was", name, value, expected) {
+				return
+			}
+		}
+	}
+}
+
+// A cookie with a new login goes out with an answer that nobody keeps, whatever the contract says about it.
+@(test)
+a_new_login_is_in_no_cache :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	key := new_key()
+	start_with_keys(t, &w, key, contract = contract_that_says)
+	defer stop_with_keys(&w)
+	for path in ([]string{"/mine/on", "/mine/nothing", "/mine/rows"}) {
+		for from in ([]time.Duration{0, -10 * time.Minute}) {
+			token := sealed_with(key, `{"user":7`, from = from, kind = w.app.token.kind)
+			answer := ask_on(w.server.endpoint.port, fmt.tprintf("GET %s\r\nCookie: %s=%s", path, cookie_name(&w.app), token))
+			is_new := header(answer, "Set-Cookie") != ""
+			testing.expectf(t, is_new == (from != 0), "%s: %s", path, answer)
+			testing.expectf(t, strings.contains(answer, "no-store") == is_new && strings.contains(answer, "max-age") != is_new, "%s: %s", path, answer)
+		}
+	}
+}
+
+// The times of headers go from the year 1 to 9999, as those of JSON do.
+@(test)
+a_time_in_a_header :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for c in ([][2]string {
+			{"2026-12-26T16:23:41Z", "Sat, 26 Dec 2026 16:23:41 GMT"},
+			{"2024-02-29T00:00:00Z", "Thu, 29 Feb 2024 00:00:00 GMT"},
+			{"9999-12-31T23:59:59Z", "Fri, 31 Dec 9999 23:59:59 GMT"},
+			{"2300-01-01T00:00:00Z", "Mon, 01 Jan 2300 00:00:00 GMT"},
+			{"1969-12-31T23:59:59Z", "Wed, 31 Dec 1969 23:59:59 GMT"},
+			{"1601-01-01T00:00:00Z", "Mon, 01 Jan 1601 00:00:00 GMT"},
+			{"0001-01-01T00:00:00Z", "Mon, 01 Jan 0001 00:00:00 GMT"},
+		}) {
+		at, _ := read_time(c[0])
+		text, is_written := http_date(at)
+		testing.expectf(t, is_written && text == c[1], "%s is written as %q", c[0], text)
+		back, is_read := read_http_date(c[1])
+		testing.expectf(t, is_read && back == at, "%s is read as %v", c[1], back)
+	}
+	part, _ := http_date(1_798_302_221_999_999) // a header has no parts of a second
+	testing.expect_value(t, part, "Sat, 26 Dec 2026 16:23:41 GMT")
+	for never in ([]Time{min(Time), max(Time), 253_402_300_800_000_000}) {
+		_, is_written := http_date(never)
+		testing.expect(t, !is_written)
+	}
+	for text in ([]string {
+			"", "yesterday", "2026-12-26T16:23:41Z", "Sat, 26 Dec 2026 16:23:41", "Sat, 26 Dec 2026 16:23:41 UTC", "Say, 26 Dec 2026 16:23:41 GMT",
+			"atS, 26 Dec 2026 16:23:41 GMT", "Sat, 26 ecJ 2026 16:23:41 GMT", "Sat, 30 Feb 2026 16:23:41 GMT", "Sat, 26 Dec 2026 25:23:41 GMT",
+			"Sat, 26 Dec-2026 16:23:41 GMT", "Sat, 26xDecx2026 16:23:41 GMT", "Sat, +6 Dec 2026 16:23:41 GMT", "Sat, 26 Dec 2026 16.23.41 GMT",
+		}) {
+		_, is_read := read_http_date(text)
+		testing.expectf(t, !is_read, "%q is a time", text)
+	}
+}
 
 @(private = "file")
 status_of :: proc(answer: string) -> string {
@@ -406,6 +482,35 @@ any_caching :: proc(caps: ^Nobody, input: Wants) -> Any_Caching {
 own_caching :: proc(caps: ^Known, input: Wants) -> Any_Caching {
 	return {input.text, {5, "eggs"}}
 }
+@(private = "file")
+Long :: struct {
+	etag: string `from:"header"`,
+	text: string `from:"body"`,
+}
+@(private = "file")
+long_text :: proc(caps: ^Nobody) -> Long {
+	return {`"v5"`, strings.repeat("eggs ", 1000)}
+}
+@(private = "file")
+send_caller_on :: proc(caps: ^Known) -> Sent_On {
+	return {"/notes/5"}
+}
+@(private = "file")
+nothing_for_caller :: proc(caps: ^Known) {}
+@(private = "file")
+Rows :: struct {
+	caller: Person,
+	sent:   Sent(Note),
+}
+@(private = "file")
+rows_for_caller :: proc(caps: ^Rows) -> []Note {
+	if caps.sent.count > 0 {
+		return nil
+	}
+	notes := make([]Note, 1)
+	notes[0] = {5, "eggs"}
+	return notes
+}
 
 @(private = "file")
 person_now :: proc(caps: ^Nobody, input: Person) -> Person {
@@ -433,6 +538,10 @@ contract_that_says :: proc(app: ^App) {
 	route(app, "GET /any", type_of(any_header), any_header)
 	route(app, "GET /caching", type_of(any_caching), any_caching)
 	route(app, "GET /mine/caching", type_of(own_caching), own_caching, takes = {.Bearer})
+	route(app, "GET /long", type_of(long_text), long_text)
+	route(app, "GET /mine/on", type_of(send_caller_on), send_caller_on, status = 302, takes = {.Cookie}, says = {{"cache-control", "private, max-age=3600"}})
+	route(app, "GET /mine/nothing", type_of(nothing_for_caller), nothing_for_caller, takes = {.Cookie}, says = {{"cache-control", "private, max-age=3600"}})
+	route(app, "GET /mine/rows", type_of(rows_for_caller), rows_for_caller, takes = {.Cookie}, says = {{"cache-control", "private, max-age=3600"}})
 }
 
 // headers_in are the lines of an answer with these names, in the order of the answer.
@@ -562,6 +671,18 @@ a_client_that_has_it_hears_only_that :: proc(t: ^testing.T) {
 			testing.expectf(t, header(answer, "Cache-Control") == "no-cache" || header(answer, "cache-control") == "max-age=60", "%s: %s", c[0], answer)
 			testing.expectf(t, header(answer, "etag") != "" || header(answer, "last-modified") != "", "%s: %s", c[0], answer)
 		}
+	}
+	// What a 304 says about caches is what the whole answer says, also when that is compressed.
+	for coding in ([]string{"gzip", "identity"}) {
+		line := fmt.tprintf("GET /long\r\nAccept-Encoding: %s", coding)
+		whole, again := ask_on(port, line), ask_on(port, fmt.tprintf("%s\r\nIf-None-Match: \"v5\"", line))
+		testing.expectf(t, status_of(whole) == "200" && status_of(again) == "304", "%s\n%s", whole, again)
+		says :: proc(answer: string) -> string {
+			return headers_in(strings.to_lower(answer, context.temp_allocator), "etag", "vary", "cache-control")
+		}
+		tag := `w/"v5"` if coding == "gzip" else `"v5"`
+		testing.expect_value(t, says(whole), fmt.tprintf("etag: %s\nvary: accept-encoding\ncache-control: no-cache", tag))
+		testing.expect_value(t, says(again), says(whole))
 	}
 	// Whoever is logged in keeps an answer for themselves. When the login is made fresh, it goes along with the whole answer.
 	for from in ([]time.Duration{0, -10 * time.Minute}) {

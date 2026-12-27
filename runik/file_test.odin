@@ -14,6 +14,10 @@ Tagged :: struct {
 	etag:  string `from:"header"`,
 	photo: File `from:"body"`,
 }
+@(private = "file")
+Slow :: struct {wait: Wait}
+@(private = "file")
+Typed :: struct {type: string}
 
 @(private = "file")
 give_back :: proc(caps: ^Nobody, input: Whole) -> File {
@@ -28,8 +32,15 @@ letters :: proc(caps: ^Nobody) -> Tagged {
 	return {`"v1"`, {contents = Bytes(transmute([]byte)strings.repeat("abcdefghij", 200)), content_type = "text/plain"}}
 }
 
+// With `wait` a handler runs on a thread of its own when there is no sandbox.
+@(private = "file")
+from_another_thread :: proc(caps: ^Slow, input: Typed) -> File {
+	return {contents = Bytes(transmute([]byte)string("photo")), content_type = strings.clone(input.type)}
+}
+
 @(private = "file")
 contract_with_files :: proc(app: ^App) {
+	route(app, "GET /slow", type_of(from_another_thread), from_another_thread)
 	route(app, "PUT /back", type_of(give_back), give_back)
 	route(app, "POST /show", type_of(show), show)
 	route(app, "GET /letters", type_of(letters), letters)
@@ -121,6 +132,8 @@ a_file_is_no_page_of_the_app :: proc(t: ^testing.T) {
 	start_with_keys(t, &w, new_key(), contract = contract_with_files)
 	defer stop_with_keys(&w)
 	port := w.server.endpoint.port
+	LONG :: "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" +
+		"0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
 	SCRIPT :: "<script>steal()</script>"
 	for c in ([][3]string {
 			{"text/html", "text/html", "sandbox"},
@@ -129,6 +142,12 @@ a_file_is_no_page_of_the_app :: proc(t: ^testing.T) {
 			{"image/svg+xml", "image/svg+xml", "sandbox"},
 			{"text/xml", "text/xml", "sandbox"},
 			{"application/xml; charset=utf-8", "application/xml; charset=utf-8", "sandbox"},
+			{"text/xsl", "text/xsl", "sandbox"}, // Chromium shows it as XML
+			{"image/png;x=y,text/html", "application/octet-stream", ""}, // and takes the last one of these for the type
+			{"text/plain, text/html", "application/octet-stream", ""},
+			{"text/x-anything", "text/x-anything", "sandbox"},
+			{"image/png; a=" + LONG, "application/octet-stream", ""}, // no proxy takes a header without an end
+			{"application/pdf", "application/pdf", ""}, // Chrome shows none in a sandbox
 			{"text/javascript", "text/plain; charset=utf-8", ""},
 			{"image/png", "image/png", ""},
 			{"nonsense", "application/octet-stream", ""},
@@ -136,6 +155,21 @@ a_file_is_no_page_of_the_app :: proc(t: ^testing.T) {
 		answer := ask_on(port, fmt.tprintf("PUT /back\r\nContent-Type: %s\r\nAccept-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", c[0], len(SCRIPT), SCRIPT))
 		testing.expectf(t, status_of(answer) == "200" && body_of(answer) == SCRIPT, "%s: %s", c[0], answer)
 		testing.expectf(t, header(answer, "X-Content-Type-Options") == "nosniff" && header(answer, "Content-Type") == c[1] && header(answer, "Content-Security-Policy") == c[2], "%s: %s", c[0], answer)
+	}
+}
+
+@(test)
+a_file_from_another_thread_has_its_type :: proc(t: ^testing.T) {
+	@(static) w: With_Keys
+	w.app.origins = {"https://www.example.com"}
+	start_with_keys(t, &w, new_key(), contract = contract_with_files)
+	defer stop_with_keys(&w)
+	for i in 0 ..< 10 {
+		type := fmt.tprintf("image/a-long-name-for-number-%d", i)
+		answer := ask_on(w.server.endpoint.port, fmt.tprintf("GET /slow?type=%s\r\nOrigin: https://www.example.com", type))
+		testing.expectf(t, header(answer, "Content-Type") == type && body_of(answer) == "photo", "%s: %s", type, answer)
+		// A page of a site that --origin names can read what the file is called.
+		testing.expect(t, strings.contains(header(answer, "Access-Control-Expose-Headers"), ", Content-Disposition"), answer)
 	}
 }
 

@@ -533,8 +533,14 @@ _headers_grow :: proc(m: ^Headers) -> mem.Allocator_Error {
 	nm.spots = make([]_Header_Spot, max(len(m.spots)*2, _INITIAL_CAP), nm.allocator) or_return
 	nm.threshold = int(f32(len(nm.spots)) * f32(LOAD_FACTOR))
 
-	for spot in m.spots {
-		if spot.hash != 0 {
+	// Two values of one name have to stay in their order. Those that lie together may go over the end of the table and on at its
+	// beginning, so this starts behind an empty spot, and there always is one.
+	first := 0
+	for first < len(m.spots) && m.spots[first].hash != 0 {
+		first += 1
+	}
+	for i in 0 ..< len(m.spots) {
+		if spot := m.spots[(first + i) % len(m.spots)]; spot.hash != 0 {
 			_headers_add_with_hash(&nm, spot)
 		}
 	}

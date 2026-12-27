@@ -141,8 +141,15 @@ is_welcome :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 // the page send this? `allow` are the methods of the path.
 @(private)
 answer_ahead :: proc(app: ^App, ctx: ^http.Ctx, allow: string, now: Time, since: time.Tick) -> bool {
-	if ctx.req.line.method != .Options || allow == "" || http.headers_get(ctx.req.headers, .Access_Control_Request_Method) == "" {
+	allow := allow
+	if ctx.req.line.method != .Options || http.headers_get(ctx.req.headers, .Access_Control_Request_Method) == "" {
 		return false
+	}
+	if allow == "" {
+		if web_file(app, ctx) == nil {
+			return false
+		}
+		allow = WHAT_A_FILE_CAN_DO
 	}
 	http.set_header(ctx, .Access_Control_Allow_Methods, allow)
 	http.set_header(ctx, .Access_Control_Allow_Headers, app.asks_headers)

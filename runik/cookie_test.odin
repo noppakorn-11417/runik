@@ -345,6 +345,10 @@ a_site_that_is_named_may_call :: proc(t: ^testing.T) {
 	testing.expect(t, status_of(no) == "200" && header(no, "Allow") == "POST, PUT, DELETE, OPTIONS" && !strings.contains(no, "Access-Control-"), no)
 	testing.expect_value(t, status_of(ask_on(port, ahead("/nowhere", FRIEND))), "404")
 	testing.expect_value(t, status_of(ask_on(port, ahead("/nowhere", OTHER))), "404")
+	for each in ([][2]string{{"/login.html", "GET, HEAD, OPTIONS"}, {"/session", "POST, PUT, DELETE, OPTIONS"}}) {
+		answer := ask_on(port, ahead(each[0], FRIEND))
+		testing.expectf(t, status_of(answer) == "204" && header(answer, "Access-Control-Allow-Methods") == each[1], "%s: %s", each[0], answer)
+	}
 	// A friend asks the same without a request to follow.
 	only := ask_on(port, from("OPTIONS /session", FRIEND))
 	testing.expect(t, status_of(only) == "200" && header(only, "Allow") == "POST, PUT, DELETE, OPTIONS" && header(only, "Access-Control-Allow-Origin") == FRIEND, only)

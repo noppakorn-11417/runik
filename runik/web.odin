@@ -79,14 +79,12 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	if method != .Get && method != .Head && method != .Options {
 		return false
 	}
-	path, _, _ := strings.partition(ctx.req.line.target, "?")
-	decoded, ok := net.percent_decode(path, context.temp_allocator)
-	file := app.web[decoded] if ok else nil
+	file := web_file(app, ctx)
 	if file == nil {
 		return false
 	}
 	if method == .Options {
-		http.set_header(ctx, .Allow, "GET, HEAD, OPTIONS")
+		http.set_header(ctx, .Allow, WHAT_A_FILE_CAN_DO)
 		ctx.res.status = .OK
 		http.respond(ctx)
 		return true
@@ -117,6 +115,17 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	add_headers(app, ctx)
 	http.respond_file_content(ctx, file.path, data)
 	return true
+}
+
+@(private)
+WHAT_A_FILE_CAN_DO :: "GET, HEAD, OPTIONS"
+
+// web_file is the file of web that a request asks for, or nil.
+@(private)
+web_file :: proc(app: ^App, ctx: ^http.Ctx) -> ^Web_File {
+	path, _, _ := strings.partition(ctx.req.line.target, "?")
+	decoded, ok := net.percent_decode(path, context.temp_allocator)
+	return app.web[decoded] if ok else nil
 }
 
 @(private)

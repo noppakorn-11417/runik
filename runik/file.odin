@@ -27,13 +27,14 @@ answer_file :: proc(t: ^Turn, file: ^File) {
 @(private = "file")
 ANY_BYTES :: "application/octet-stream"
 
-// harmless_type is the type that a file goes out with. No page can load a script that says it is a plain text.
+// harmless_type is the type that a file goes out with. No page can load a script that says it is a plain text. A browser takes the
+// last one of several types, so what has a comma in it is none. And a proxy takes no header without an end.
 @(private = "file")
 harmless_type :: proc(said: string) -> string {
 	kind, _, parameters := strings.partition(said, ";")
 	kind, parameters = strings.to_lower(strings.trim_space(kind)), strings.trim_space(parameters)
 	first, slash, second := strings.partition(kind, "/")
-	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) {
+	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || strings.index_byte(said, ',') >= 0 || len(said) > MOST_NAME {
 		return ANY_BYTES
 	}
 	switch second {
@@ -49,14 +50,24 @@ harmless_type :: proc(said: string) -> string {
 @(private)
 PLAIN_TEXT :: "text/plain; charset=utf-8"
 
-// runs_scripts is for the types that a browser shows as a page, with the scripts in it.
+// is_no_page is for the types that no browser shows as a page with the scripts in it. Every other one goes into a sandbox, also
+// one that nobody has thought of: XML alone has many names, and text/xsl is one of them.
 @(private)
-runs_scripts :: proc(content: string) -> bool {
+is_no_page :: proc(content: string) -> bool {
 	kind, _, _ := strings.partition(content, ";")
-	return kind == "text/html" || strings.has_suffix(kind, "/xml") || strings.has_suffix(kind, "+xml")
+	first, _, second := strings.partition(kind, "/")
+	switch first {
+	case "image", "audio", "video", "font":
+		return !strings.has_suffix(second, "xml")
+	}
+	switch kind {
+	case "text/plain", "text/csv", "application/json", "application/pdf", ANY_BYTES:
+		return true
+	}
+	return false
 }
 
-// MOST_NAME is how many bytes of a name go out. No disk keeps a longer one.
+// MOST_NAME is how many bytes of a name go out, and of a type. No disk keeps a longer name.
 @(private = "file")
 MOST_NAME :: 255
 

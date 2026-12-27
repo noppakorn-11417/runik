@@ -1,6 +1,7 @@
 #+build !freestanding
 package runik
 
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -155,6 +156,64 @@ read_time :: proc(text: string) -> (t: Time, problem: string) {
 		return 0, "no such time"
 	}
 	return t, ""
+}
+
+@(private = "file", rodata)
+MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+@(private = "file", rodata)
+WEEKDAYS := [7]string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+
+// http_date writes a time as a header has it, as in Sat, 26 Dec 2026 16:23:41 GMT. core:time ends in the year 2262, and people
+// write the end of 9999 for "never".
+@(private)
+http_date :: proc(t: Time) -> (text: string, ok: bool) {
+	days, rest := i64(t) / DAY, i64(t) % DAY
+	if rest < 0 {
+		days, rest = days - 1, rest + DAY
+	}
+	day := datetime.Ordinal(days) + unix_epoch()
+	date, err := datetime.ordinal_to_date(day)
+	if err != .None || date.year < 1 || date.year > 9999 {
+		return
+	}
+	seconds := rest / SECOND
+	b := strings.builder_make(0, 29)
+	strings.write_string(&b, WEEKDAYS[int(datetime.day_of_week(day))])
+	strings.write_string(&b, ", ")
+	write_digits(&b, i64(date.day), 2)
+	strings.write_byte(&b, ' ')
+	strings.write_string(&b, MONTHS[date.month - 1])
+	strings.write_byte(&b, ' ')
+	write_digits(&b, date.year, 4)
+	for value, i in ([3]i64{seconds / 3600, seconds / 60 % 60, seconds % 60}) {
+		strings.write_byte(&b, ' ' if i == 0 else ':')
+		write_digits(&b, value, 2)
+	}
+	strings.write_string(&b, " GMT")
+	return strings.to_string(b), true
+}
+
+@(private)
+read_http_date :: proc(text: string) -> (t: Time, ok: bool) {
+	if len(text) != len("Sat, 26 Dec 2026 16:23:41 GMT") || text[3:5] != ", " || text[16] != ' ' || text[25:] != " GMT" {
+		return
+	}
+	month, is_month := slice.linear_search(MONTHS[:], text[8:11])
+	if !is_month || !slice.contains(WEEKDAYS[:], text[:3]) || text[7] != text[11] || text[7] != ' ' && text[7] != '-' {
+		return
+	}
+	b := strings.builder_make(0, 20)
+	strings.write_string(&b, text[12:16])
+	strings.write_byte(&b, '-')
+	write_digits(&b, i64(month + 1), 2)
+	strings.write_byte(&b, '-')
+	strings.write_string(&b, text[5:7])
+	strings.write_byte(&b, 'T')
+	strings.write_string(&b, text[17:25])
+	strings.write_byte(&b, 'Z')
+	problem: string
+	t, problem = read_time(strings.to_string(b))
+	return t, problem == ""
 }
 
 @(private = "file")

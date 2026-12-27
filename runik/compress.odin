@@ -174,15 +174,8 @@ pick :: proc(weights: Accepted, available: bit_set[Coding]) -> Coding {
 // The headers say so, and Vary says that the answer depends on Accept-Encoding. Otherwise it is the body itself.
 @(private)
 compress :: proc(ctx: ^http.Ctx, body: []byte) -> []byte {
-	weights := http.context_get(ctx, Accepted)
-	if weights == nil || len(body) < SHORTEST_COMPRESSED {
-		return body
-	}
-	if type, _ := http.response_content_type(ctx); !strings.has_prefix(type, "text/") && !strings.has_prefix(type, "application/json") {
-		return body
-	}
-	http.headers_add(&ctx.res.headers, .Vary, "Accept-Encoding")
-	coding := pick(weights^, {.gzip, .br})
+	type, _ := http.response_content_type(ctx)
+	coding := coding_for(ctx, type, len(body))
 	if coding == .identity {
 		return body
 	}
@@ -196,11 +189,24 @@ compress :: proc(ctx: ^http.Ctx, body: []byte) -> []byte {
 		return body
 	}
 	http.set_header(ctx, .Content_Encoding, CODING_NAMES[coding])
-	if etag := http.headers_get(ctx.res.headers, .ETag); strings.has_prefix(etag, `"`) {
+	return out[:size]
+}
+
+// coding_for picks how an answer of this type and length goes out, and puts into its headers what follows from that. A 304 has
+// the same headers as the answer that it stands for.
+@(private)
+coding_for :: proc(ctx: ^http.Ctx, type: string, length: int) -> (coding: Coding) {
+	weights := http.context_get(ctx, Accepted)
+	if weights == nil || length < SHORTEST_COMPRESSED || !strings.has_prefix(type, "text/") && !strings.has_prefix(type, "application/json") {
+		return .identity
+	}
+	http.headers_add(&ctx.res.headers, .Vary, "Accept-Encoding")
+	coding = pick(weights^, {.gzip, .br})
+	if etag := http.headers_get(ctx.res.headers, .ETag); coding != .identity && strings.has_prefix(etag, `"`) {
 		// These are other bytes than those that the ETag of the handler stands for, see RFC 9110, 8.8.3.3.
 		http.set_header(ctx, .ETag, strings.concatenate({"W/", etag}, http.temp_allocator(ctx)))
 	}
-	return out[:size]
+	return
 }
 
 // The encoders of a thread of the server. Brotli takes its memory from the region: a block starts with where the
