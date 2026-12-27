@@ -6,12 +6,12 @@ shows: :a_file_has_a_type_and_a_name()] "image
 
 --- a/runik/file.odin
 +++ b/runik/file.odin
-@@ -34,7 +34,7 @@
+@@ -36,7 +36,7 @@
  	kind, _, parameters := strings.partition(said, ";")
  	kind, parameters = strings.to_lower(strings.trim_space(kind)), strings.trim_space(parameters)
  	first, slash, second := strings.partition(kind, "/")
--	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || strings.index_byte(said, ',') >= 0 || len(said) > MOST_NAME {
+-	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || len(said) > MOST_NAME {
 +	if slash == "" || !http.headers_valid_key(first) && second == "" {
  		return ANY_BYTES
  	}
- 	switch second {
+ 	if first == "multipart" {

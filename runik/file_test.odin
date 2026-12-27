@@ -143,7 +143,9 @@ a_file_is_no_page_of_the_app :: proc(t: ^testing.T) {
 			{"text/xml", "text/xml", "sandbox"},
 			{"application/xml; charset=utf-8", "application/xml; charset=utf-8", "sandbox"},
 			{"text/xsl", "text/xsl", "sandbox"}, // Chromium shows it as XML
-			{"image/png;x=y,text/html", "application/octet-stream", ""}, // and takes the last one of these for the type
+			{"image/png;x=y,text/html", "image/png", ""}, // and takes the last one of these for the type
+			{"video/webm;codecs=vp8,opus", "video/webm", ""}, // which it says itself about a film that it has recorded
+			{"multipart/x-mixed-replace; boundary=b", "application/octet-stream", ""}, // its parts have types of their own
 			{"text/plain, text/html", "application/octet-stream", ""},
 			{"text/x-anything", "text/x-anything", "sandbox"},
 			{"image/png; a=" + LONG, "application/octet-stream", ""}, // no proxy takes a header without an end

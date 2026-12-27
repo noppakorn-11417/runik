@@ -28,14 +28,19 @@ answer_file :: proc(t: ^Turn, file: ^File) {
 ANY_BYTES :: "application/octet-stream"
 
 // harmless_type is the type that a file goes out with. No page can load a script that says it is a plain text. A browser takes the
-// last one of several types, so what has a comma in it is none. And a proxy takes no header without an end.
+// last one of several types, so what stands behind the first `;` stays away when it has a comma in it. To a browser
+// `image/png; a=b, text/html` is a page. But `video/webm;codecs=vp8,opus` is what it says itself about a film that it has recorded.
+// And a proxy takes no header without an end.
 @(private = "file")
 harmless_type :: proc(said: string) -> string {
 	kind, _, parameters := strings.partition(said, ";")
 	kind, parameters = strings.to_lower(strings.trim_space(kind)), strings.trim_space(parameters)
 	first, slash, second := strings.partition(kind, "/")
-	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || strings.index_byte(said, ',') >= 0 || len(said) > MOST_NAME {
+	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || len(said) > MOST_NAME {
 		return ANY_BYTES
+	}
+	if first == "multipart" {
+		return ANY_BYTES // each of its parts has a type of its own, and some browsers open them
 	}
 	switch second {
 	case "jscript", "livescript":
@@ -44,7 +49,10 @@ harmless_type :: proc(said: string) -> string {
 	if strings.contains(second, "javascript") || strings.contains(second, "ecmascript") {
 		return PLAIN_TEXT
 	}
-	return fmt.aprintf("%s; %s", kind, parameters) if parameters != "" else kind
+	if parameters == "" || strings.index_byte(parameters, ',') >= 0 {
+		return kind
+	}
+	return fmt.aprintf("%s; %s", kind, parameters)
 }
 
 @(private)

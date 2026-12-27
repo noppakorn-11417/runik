@@ -7,12 +7,12 @@ shows: :a_file_is_no_page_of_the_app()] image/png;x=y,text/html
 
 --- a/runik/file.odin
 +++ b/runik/file.odin
-@@ -34,7 +34,7 @@
- 	kind, _, parameters := strings.partition(said, ";")
- 	kind, parameters = strings.to_lower(strings.trim_space(kind)), strings.trim_space(parameters)
- 	first, slash, second := strings.partition(kind, "/")
--	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || strings.index_byte(said, ',') >= 0 || len(said) > MOST_NAME {
-+	if slash == "" || !http.headers_valid_key(first) || !http.headers_valid_key(second) || !fits_in_header(parameters) || len(said) > MOST_NAME {
- 		return ANY_BYTES
+@@ -49,7 +49,7 @@
+ 	if strings.contains(second, "javascript") || strings.contains(second, "ecmascript") {
+ 		return PLAIN_TEXT
  	}
- 	switch second {
+-	if parameters == "" || strings.index_byte(parameters, ',') >= 0 {
++	if parameters == "" {
+ 		return kind
+ 	}
+ 	return fmt.aprintf("%s; %s", kind, parameters)
