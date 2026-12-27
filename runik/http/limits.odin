@@ -19,6 +19,9 @@ so slow clients can finish a piece and refill their deadline:
 - `min = 10s`, `min_rate = 10`, `rate_add = 1s`: `(10 / 2) * 10 = 50 B` pieces (very small syscalls; hurts throughput for all clients).
 
 Use `NO_LIMITS` or a fixed `max` deadline (leaving `min_rate = 0`) to avoid chunked sends.
+
+A send that finds no room is looked at four times in `min`. What the client has confirmed since the last look counts as
+transferred then, where the system can say it (Linux), because it may find no room for much longer than `min` on a slow line.
 */
 Limits :: struct {
 	// The maximum amount of bytes to potentially transfer.
@@ -152,20 +155,34 @@ budget_update :: proc(b: ^Budget, transferred: int, dur: time.Duration) {
 	assert(transferred > 0)
 	assert(dur >= 0)
 
-	l := b.limits != nil ? b.limits^ : {}
 	b.transferred += transferred
-	b.total += dur
 
 	if b.max > 0 {
 		b.max -= transferred
 		b.max  = max(0, b.max)
 	}
 
+	_budget_spend(b, transferred, dur)
+}
+
+// budget_wait is for time in which nothing could be transferred. What the other side has `confirmed` meanwhile, of all that was
+// transferred before, gives it more time as a transfer does.
+budget_wait :: proc(b: ^Budget, confirmed: int, dur: time.Duration) {
+	assert(confirmed >= 0)
+	assert(dur >= 0)
+	_budget_spend(b, confirmed, dur)
+}
+
+@(private="file")
+_budget_spend :: proc(b: ^Budget, bytes: int, dur: time.Duration) {
+	l := b.limits != nil ? b.limits^ : {}
+	b.total += dur
+
 	if l.min > 0 {
 		b.timeout -= dur
 
 		if l.min_rate > 0 && l.rate_add > 0 {
-			add := (f64(transferred) / f64(l.min_rate)) * f64(l.rate_add)
+			add := (f64(bytes) / f64(l.min_rate)) * f64(l.rate_add)
 			if add >= f64(l.min) - f64(b.timeout) {
 				b.timeout = l.min
 			} else {

@@ -202,7 +202,7 @@ When a connection ends, the close frame says why:
 
 Whoever comes again waits a moment first, longer each time, and not as long as all the others: when an app starts again, all of its clients come back to it.
 
-The log has a line for the request with a 101, one for every message, and one for the end, which has the id of the first: `4k2-a17 WS /ws closed 1001 after 12.3s, messages: 5 in, 5 out`. A 1005 there is a goodbye without a code, and a 1006 is an end without a goodbye. A 4408 is also there when the client did not read what waits for it, or gave no sign of life. Then the connection ends without a word. What was told counts as out, and a look at somebody who listens has no line.
+The log has a line for the request with a 101, one for every message, and one for the end, which has the id of the first: `4k2-a17 WS /ws closed 1001 after 12.3s, messages: 5 in, 5 out`. A 1005 there is a goodbye without a code, and a 1006 is an end without a goodbye. A 4408 is also there when the client did not read what waits for it, or gave no sign of life. Then the connection ends without a word. Somebody who takes at least 4 KB in a second is only slow, and stays. What was told counts as out, and a look at somebody who listens has no line.
 
 - A message can have 1 MB, and has 20 seconds to arrive, and one more for each 500 bytes that have come. But nobody waits longer than 20 seconds for the next byte.
 - What waits to be read or to go out counts with the requests of the thread. Who needs more than there is has to leave, and half of it is for those who need little.
@@ -216,6 +216,7 @@ The log has a line for the request with a 101, one for every message, and one fo
 - The kernel holds what a client sent and the app has not read yet, and what a client has not taken of its answer. That comes on top. On Linux all of it together may be a quarter of the memory. When it is more, those with more than an equal part of that lose their connection, and nobody else. Runik looks ten times a second, and a small container can be full before that: in one of 256 MB, 2,048 clients on the same machine that each sent 1 MB as fast as they could had the app killed. So put a proxy that limits connections in front of a small one.
 - A thread with 512 connections or more closes the connection of a client right after it refused it. Who still sends then may find it closed before reading why.
 - Whoever sends slowly is cut off: a header and a body have 20 seconds each, and one more for each 500 bytes that come. A header has 40 at most.
+- Whoever takes an answer slowly has 20 seconds too, and one more for each 4 KB that has arrived. So a line of 4 KB a second gets an answer of any size, and who takes nothing for 20 seconds is cut off. The same goes for a file of `web/` and for a stream. This is about the line. A program that reads so slowly itself, such as `curl --limit-rate 5k`, lets its system say for a long time that there is no room, and is cut off too.
 - A `Host` that cannot be the name of a host gets 400, and so does a request without one, or with two.
 
 ## The SQL of an app

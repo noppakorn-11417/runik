@@ -1125,6 +1125,129 @@ many_clients_on_one_thread :: proc(t: ^testing.T) {
 	testing.expectf(t, wrong == 0, "%d of %d clients did not get their two answers", wrong, CLIENTS)
 }
 
+// Linux says that there is room for more only when a third of its buffer is free. On a slow line that takes longer than a client has
+// for the next piece. So before the server blames somebody it asks how much they have confirmed meanwhile, whatever it sends and
+// from where. Who confirms nothing has as much time as without that, and no more.
+@(test)
+who_takes_slowly_is_served :: proc(t: ^testing.T) {
+	SIZE :: 20_000_000 // more than the buffers of the system take
+	PIECE :: 1000
+	Running :: struct {
+		server:    ^http.Server,
+		is_open:   sync.Sema,
+		is_over:   sync.Sema, // an answer
+		body:      []byte,
+		path:      string, // of a file with the same
+		file:      ^os.File, // that is open for an answer
+		looks:     int, // atomic: how often the server has asked
+		confirmed: int, // atomic
+		more:      int, // atomic: so many bytes of it with each look
+	}
+	@(static) running: Running
+	running = {body = make([]byte, SIZE)}
+	defer delete(running.body)
+	for &b, i in running.body {
+		b = u8('a' + i % 26 + i / PIECE % 2)
+	}
+	path := fmt.tprintf("%s/runik-slow-%d", os.temp_directory(context.temp_allocator) or_else "/tmp", os.get_pid())
+	testing.expect_value(t, os.write_entire_file(path, running.body), nil)
+	defer os.remove(path)
+	running.path = path
+
+	send_pieces :: proc(ctx: ^http.Ctx, err: http.Send_Error) {
+		at := http.context_get(ctx, int)
+		if err != nil {
+			return
+		}
+		if at^ == SIZE {
+			http.respond(ctx)
+			return
+		}
+		at^ += PIECE
+		http.send(ctx, {running.body[at^ - PIECE:][:PIECE]}, send_pieces)
+	}
+	thread_of_server := thread.create_and_start(proc() {
+		server := http.server_make({
+			port = 0,
+			thread_count = 1,
+			response_limits = {min = 200 * time.Millisecond, min_rate = 1000, rate_add = time.Millisecond}, // a look each 50 ms
+			confirmed_by_client = proc(_: nbio.TCP_Socket) -> int {
+				sync.atomic_add(&running.looks, 1)
+				return sync.atomic_add(&running.confirmed, sync.atomic_load(&running.more)) + 1000
+			},
+			handlers = {http.handler(nil, proc(_: rawptr, ctx: ^http.Ctx) {
+				http.response_defer(ctx, &running, proc(_: ^http.Ctx, running: ^Running) {
+					os.close(running.file)
+					running.file = nil
+					sync.post(&running.is_over)
+				})
+				switch ctx.req.line.target {
+				case "/memory":
+					http.respond_bytes(ctx, running.body)
+				case "/pieces":
+					http.set_content_length_header(ctx, SIZE)
+					http.context_add(ctx, int(0))
+					send_pieces(ctx, nil)
+				case "/file":
+					err: os.Error
+					running.file, err = os.open(running.path)
+					fmt.assertf(err == nil && http.respond_file(ctx, running.file) == nil, "%v", err)
+				}
+			})},
+		}, runtime.heap_allocator())
+		defer http.server_destroy(&server)
+		running.server = &server
+		defer running.server = nil
+		err := http.listen(&server)
+		fmt.assertf(err == nil, "%v", err)
+		sync.post(&running.is_open)
+		serve_err := http.serve(&server)
+		fmt.assertf(serve_err == nil, "%v", serve_err)
+	})
+	sync.wait(&running.is_open)
+	defer {
+		http.shutdown_async(running.server)
+		thread.join(thread_of_server)
+		thread.destroy(thread_of_server)
+	}
+
+	for way in ([]string{"/memory", "/pieces", "/file"}) {
+		ask :: proc(way: string) -> net.TCP_Socket {
+			sync.atomic_store(&running.looks, 0)
+			socket, err := net.dial_tcp(net.IP4_Loopback, running.server.endpoint.port)
+			fmt.assertf(err == nil, "%v", err)
+			net.send_tcp(socket, transmute([]byte)fmt.tprintf("GET %s HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", way))
+			return socket
+		}
+		// Somebody who confirms nothing has four looks after the last bytes that the kernel took, and a fifth when a moment is left.
+		// This one takes nothing out of its socket for a longer time, and the kernel says that they have confirmed a lot. A machine that is too busy to look for 200 ms ends
+		// that as well, so it has more than one try.
+		sync.atomic_store(&running.more, 1 << 30)
+		looks: int
+		for _ in 0 ..< 10 {
+			slow := ask(way)
+			is_over := false
+			for looks = 0; looks < 12 && !is_over; looks = sync.atomic_load(&running.looks) {
+				is_over = sync.wait_with_timeout(&running.is_over, 10 * time.Millisecond)
+			}
+			if is_over {
+				net.close(slow)
+				continue
+			}
+			_, _, body := strings.partition(rest_of(slow), "\r\n\r\n")
+			testing.expectf(t, body == string(running.body), "%s: %d bytes have come, and they are not those that were sent", way, len(body))
+			sync.wait(&running.is_over)
+			break
+		}
+		testing.expectf(t, looks >= 12, "%s: the server has looked %d times, and then its patience was over", way, looks)
+
+		sync.atomic_store(&running.more, 0)
+		gone := ask(way)
+		testing.expectf(t, sync.wait_with_timeout(&running.is_over, 20 * time.Second), "%s: somebody who takes nothing is still served", way)
+		net.close(gone)
+	}
+}
+
 // Whoever waits for a socket and closes it leaves something for the event loop to take back. On macOS a server ended when
 // there was much of that at once, as when many clients run out of time together.
 @(test)

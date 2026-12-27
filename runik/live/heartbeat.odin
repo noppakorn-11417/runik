@@ -46,10 +46,17 @@ visit :: proc(c: ^Connection) {
 	}
 	waits := c.writing != nil
 	is_alive := time.Duration(now() - c.heard) < worker.period / 2
+	confirmed := 0
 	if waits {
-		is_alive = time.Duration(c.taken) * time.Second / TAKES_A_SECOND >= worker.period
+		taken := int(c.taken)
+		// Linux says that there is room only when a third of its buffer is free. A slow line may need longer for that than a
+		// period, and so what the client has confirmed meanwhile counts as well.
+		if confirmed = http.confirmed_by_client(c.socket); c.confirmed > 0 {
+			taken = max(taken, confirmed - c.confirmed)
+		}
+		is_alive = time.Duration(taken) * time.Second / TAKES_A_SECOND >= worker.period
 	}
-	c.taken = 0
+	c.taken, c.confirmed = 0, confirmed
 	switch {
 	case is_alive:
 		c.flags -= {.Asked, .Slow}

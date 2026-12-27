@@ -327,6 +327,7 @@ VTABLE := nbio_tls.Provider_VTable {
 	cancel             = cancel,
 	recv_now           = recv_now,
 	send_now           = send_now,
+	send_on            = send_on,
 	end_now            = end_now,
 }
 
@@ -340,6 +341,7 @@ provider_destroy :: proc(p: rawptr) {
 Flag :: enum u8 {
 	Open, // the handshake is done
 	Fatal, // OpenSSL failed, or a record may be half written, so not even close_notify goes out
+	Late, // Fatal only because the time of a send was up, so `send_on` can go on with it
 	Destroyed, // the state goes once no callback of it is on the stack
 }
 
@@ -360,6 +362,7 @@ State :: struct {
 	rx_buf:    []byte,
 	tx_bufs:   nbio_tls._Buf_List,
 	tx_at:     int, // the piece that is written now
+	tx_before: int, // so many bytes of a send were written when its time was up
 	// What waits for the socket: the handshake or the close, the recv, the send, and callbacks for the next tick.
 	ctl_op, rx_op, tx_op, later: ^nbio.Operation,
 }
@@ -651,6 +654,18 @@ send :: proc(conn: ^nbio_tls.Connection, bufs: [][]byte, cb: nbio_tls.IO_Callbac
 	step_tx(st, false)
 }
 
+@(private)
+send_on :: proc(conn: ^nbio_tls.Connection, cb: nbio_tls.IO_Callback, ud: rawptr, timeout: time.Duration) {
+	st := (^State)(conn.handle)
+	st.tx = {state = .Active, deadline = nbio_tls._deadline(timeout), cb = cb, ud = ud, n = st.tx_before}
+	if .Late not_in st.flags {
+		done_io(st, &st.tx, st.tx.n, nbio_tls.TLS_Error.Closed, false)
+		return
+	}
+	st.flags -= {.Late, .Fatal}
+	step_tx(st, false)
+}
+
 // Pieces smaller than a record go together into one, so that a heading and its body are one record and one
 // write. The copy belongs to the thread: when OpenSSL waits for the socket it has encrypted the record already,
 // and the same pieces fill it the same way when it tries again.
@@ -660,7 +675,10 @@ together: [RECORD]byte
 @(private)
 step_tx :: proc(st: ^State, now: bool) {
 	if expired(st.tx.deadline) {
-		st.flags += {.Fatal}
+		if .Fatal not_in st.flags {
+			st.flags += {.Fatal, .Late}
+			st.tx_before = st.tx.n
+		}
 		done_io(st, &st.tx, st.tx.n, nbio_tls.TLS_Error.Timeout, now)
 		return
 	}

@@ -6,12 +6,13 @@ shows: expected sync.atomic_load(&trial.ended) to be 3, got 2
 
 --- a/runik/live/heartbeat.odin
 +++ b/runik/live/heartbeat.odin
-@@ -46,7 +46,7 @@
- 	waits := c.writing != nil
- 	is_alive := time.Duration(now() - c.heard) < worker.period / 2
- 	if waits {
--		is_alive = time.Duration(c.taken) * time.Second / TAKES_A_SECOND >= worker.period
+@@ -54,7 +54,8 @@
+ 		if confirmed = http.confirmed_by_client(c.socket); c.confirmed > 0 {
+ 			taken = max(taken, confirmed - c.confirmed)
+ 		}
+-		is_alive = time.Duration(taken) * time.Second / TAKES_A_SECOND >= worker.period
 +		is_alive = true
++		_ = taken
  	}
- 	c.taken = 0
+ 	c.taken, c.confirmed = 0, confirmed
  	switch {

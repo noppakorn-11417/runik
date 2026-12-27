@@ -37,6 +37,7 @@ Trial :: struct {
 	came:    sync.Sema, // for a test that has to know that a message is there
 	threads: int, // of the server, 1 when this is 0
 	kept:    proc() -> int, // what the kernel says that it keeps
+	confirmed: proc(socket: nbio.TCP_Socket) -> int, // and what a client has confirmed
 	// For the tests of the rooms, whose connections have a Guest and not the Trial.
 	lets_in: proc(trial: ^Trial, ctx: ^http.Ctx, wish: Wish) -> bool,
 	leaves:  proc(c: ^Connection),
@@ -76,6 +77,7 @@ start :: proc(trial: ^Trial) {
 			tls                  = certificate_of_tests() if OVER_TLS else {},
 			memory               = trial.memory,
 			kept_by_kernel       = trial.kept,
+			confirmed_by_client  = trial.confirmed,
 
 			let_go_of_the_heaviest = let_go_of_the_heaviest,
 			thread_closing       = leave_all,
@@ -833,6 +835,49 @@ who_has_caught_up_is_asked_first :: proc(t: ^testing.T) {
 	testing.expect_value(t, sync.atomic_load(&trial.ended), 0)
 	look(t, &talks, "nothing came back")
 	all_over(t, &trial, 1)
+}
+
+// On a slow line the kernel has no room for a long time, and the client takes what it has all the while. So it counts what they
+// have confirmed. Who confirms nothing from one visit of the heartbeat to the next is closed.
+@(test)
+who_takes_slowly_is_not_closed :: proc(t: ^testing.T) {
+	@(static) quiet: ^Connection
+	@(static) confirmed: int
+	quiet, confirmed = nil, 1000
+	trial := Trial{hub = {period = time.Hour}, confirmed = proc(_: nbio.TCP_Socket) -> int {return confirmed}} // the only visits are those below
+	trial.address.on_open = proc(c: ^Connection) {
+		quiet = c if quiet == nil else quiet
+	}
+	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
+		if string(payload) == "it takes some" {
+			confirmed += int(time.Hour / time.Second) * TAKES_A_SECOND
+		}
+		if .Used in quiet.flags { // or it is closed already
+			quiet.writing = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})
+			visit(quiet)
+			nbio.remove(quiet.writing)
+			quiet.writing = nil
+		}
+		echo(c, opcode, payload)
+	}
+	start(&trial)
+	defer stop(t, &trial)
+	listens, talks := connect(t, &trial), connect(t, &trial)
+	defer hang_up(&listens)
+	defer hang_up(&talks)
+	look :: proc(t: ^testing.T, talks: ^Client, how: string) {
+		say(talks, frame(TEXT, transmute([]u8)how))
+		expect_message(t, talks, transmute([]u8)how)
+	}
+	for _ in 0 ..< 5 {
+		look(t, &talks, "it takes some")
+	}
+	testing.expect_value(t, sync.atomic_load(&trial.ended), 0)
+	look(t, &talks, "it takes nothing")
+	testing.expect_value(t, sync.atomic_load(&trial.ended), 0)
+	look(t, &talks, "it takes nothing")
+	all_over(t, &trial, 1)
+	testing.expect_value(t, sync.atomic_load(&trial.slow), 1)
 }
 
 // Whoever goes on after an answer stands in one round with others for whom something came. More of its own may be there

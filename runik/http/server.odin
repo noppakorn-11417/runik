@@ -118,6 +118,8 @@ Options :: struct {
 	// Invoked on every server thread when that is too much. Whoever has taken connections over with `connection_detach` ends those
 	// here for which `kept_by_kernel_for` is more than `share`, after `let_go`.
 	let_go_of_the_heaviest: proc(share: int),
+	// For a test: what `confirmed_by_client` says in place of the kernel.
+	confirmed_by_client: proc(socket: nbio.TCP_Socket) -> int,
 
 	// Serves HTTPS through this server-side provider: on `tls_port`, or without one on `port` instead of plain
 	// HTTP. Every connection accepted there does a TLS handshake before its first request. The provider must
@@ -476,6 +478,17 @@ _let_go_of_the_heaviest :: proc(share: int) {
 	}
 }
 
+/*
+Says how many bytes the client has confirmed since it connected, or -1 where nobody can say. A client that is slow confirms
+something all the time, also while the kernel has no room for more.
+*/
+confirmed_by_client :: proc(socket: nbio.TCP_Socket) -> int {
+	if ask := _td.s.opts.confirmed_by_client; ask != nil {
+		return ask(socket)
+	}
+	return _confirmed_by(socket)
+}
+
 /* Says how much memory the kernel has in use for one socket. Zero where nobody can say. */
 kept_by_kernel_for :: proc(socket: nbio.TCP_Socket) -> int {
 	return _kept_for(socket)
@@ -694,6 +707,7 @@ Response :: struct {
 	_buf:            [dynamic]byte,
 	_deferred:       [dynamic]_Deferred,
 	_last_send:      time.Time,
+	_confirmed:      int, // what the client had confirmed at the last look, 0 before the first. See `_count_confirmed`
 	_content_length: int, // 0 = unset, otherwise length + 1
 	_sends:          i32,
 	_state:          enum u8 {
@@ -709,7 +723,7 @@ Response :: struct {
 
 #assert(len(Mime_Type) < 255)
 when size_of(int) == 8 {
-	#assert(size_of(Response) == 208)
+	#assert(size_of(Response) == 216)
 }
 
 // Overrides the limits applied to receiving the remaining request headers/body.
@@ -2199,6 +2213,9 @@ _on_tls_send :: proc(_: ^nbio_tls.Connection, n: int, err: nbio_tls.Error, c: ra
 	case nbio.TCP_Recv_Error:     serr = nbio.TCP_Send_Error.Connection_Closed
 	case runtime.Allocator_Error: serr = nbio.TCP_Send_Error.Insufficient_Resources
 	}
+	if e, is_tcp := serr.(nbio.TCP_Send_Error); is_tcp && e == .Timeout && _goes_on_over_tls(c) {
+		return
+	}
 	_on_sent(c, c._tls.on_sent, n, c._tls.sending, serr, nil)
 }
 
@@ -2212,14 +2229,25 @@ _on_sent :: proc(c: ^Connection, on_sent: Send_Callback, sent, total: int, err: 
 		c.res.sent += sent
 	}
 
-	if err == nil && sent == 0 && total > 0 {
+	// A send that has waited until a look goes on, unless the time of the client is up. Over TLS that is decided already.
+	is_looked_at := false
+	if e, is_tcp := err.(nbio.TCP_Send_Error); is_tcp && e == .Timeout && c._tls == nil && c.res._state != .Error {
+		if sent == 0 {
+			_count_confirmed(c)
+		}
+		if is_looked_at = c.res.budget.timeout != 0; is_looked_at {
+			err = nil
+		}
+	}
+
+	if err == nil && sent == 0 && total > 0 && !is_looked_at {
 		err = nbio.TCP_Send_Error.Connection_Closed
 	}
 
 	if err == nil && c.res._state != .Error {
 		if q := context_get(&c.ctx, _Send_Queue); q != nil && queue.len(q^) == int(c.res._sends) {
 			front := queue.front_ptr(q)
-			if sent > 0 && _advance_pending(front, sent) {
+			if sent == 0 && is_looked_at || sent > 0 && _advance_pending(front, sent) {
 				derr, ok := _dispatch_front(c, front)
 				if ok {
 					return

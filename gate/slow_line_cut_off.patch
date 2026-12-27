@@ -1,0 +1,18 @@
+Somebody behind a slow line is taken for somebody who does not read, because the kernel has no room for a long time. A large
+answer breaks off in the middle.
+
+expect: test FAILED
+first: runik
+shows: :who_takes_slowly_is_served()] /memory: the server has looked
+
+--- a/runik/http/respond.odin
++++ b/runik/http/respond.odin
+@@ -658,7 +658,7 @@
+ 	more := 0
+ 	if confirmed := confirmed_by_client(c.socket); confirmed >= 0 {
+ 		if c.res._confirmed > 0 {
+-			more = max(0, confirmed - c.res._confirmed)
++			more = 0
+ 		}
+ 		c.res._confirmed = max(1, confirmed) // 0 is for nobody has looked yet
+ 	}

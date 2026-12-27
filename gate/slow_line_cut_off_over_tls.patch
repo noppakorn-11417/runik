@@ -1,0 +1,17 @@
+The same over HTTPS.
+
+expect: test FAILED
+first: runik/https
+shows: :who_takes_slowly_is_served_over_tls()] the server has looked
+
+--- a/runik/http/server.odin
++++ b/runik/http/server.odin
+@@ -2213,7 +2213,7 @@
+ 	case nbio.TCP_Recv_Error:     serr = nbio.TCP_Send_Error.Connection_Closed
+ 	case runtime.Allocator_Error: serr = nbio.TCP_Send_Error.Insufficient_Resources
+ 	}
+-	if e, is_tcp := serr.(nbio.TCP_Send_Error); is_tcp && e == .Timeout && _goes_on_over_tls(c) {
++	if e, is_tcp := serr.(nbio.TCP_Send_Error); is_tcp && e == .Timeout && false && _goes_on_over_tls(c) {
+ 		return
+ 	}
+ 	_on_sent(c, c._tls.on_sent, n, c._tls.sending, serr, nil)

@@ -112,6 +112,7 @@ Connection :: struct #align (64) {
 	heard:    i64,             // when something came the last time
 	began:    i64,             // when the message began whose end is not there yet, or 0
 	opened:   i64,
+	confirmed: int,            // what the client had confirmed at the last visit of the heartbeat, 0 when nothing waited then
 }
 #assert(size_of(Connection) <= 192)
 

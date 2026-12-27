@@ -1,0 +1,17 @@
+A send over TLS that goes on after a wait says that only the rest of it has gone out, and a part goes out twice.
+
+expect: test FAILED
+first: runik/https
+shows: :who_takes_slowly_is_served_over_tls()]
+
+--- a/runik/https/https.odin
++++ b/runik/https/https.odin
+@@ -657,7 +657,7 @@
+ @(private)
+ send_on :: proc(conn: ^nbio_tls.Connection, cb: nbio_tls.IO_Callback, ud: rawptr, timeout: time.Duration) {
+ 	st := (^State)(conn.handle)
+-	st.tx = {state = .Active, deadline = nbio_tls._deadline(timeout), cb = cb, ud = ud, n = st.tx_before}
++	st.tx = {state = .Active, deadline = nbio_tls._deadline(timeout), cb = cb, ud = ud}
+ 	if .Late not_in st.flags {
+ 		done_io(st, &st.tx, st.tx.n, nbio_tls.TLS_Error.Closed, false)
+ 		return

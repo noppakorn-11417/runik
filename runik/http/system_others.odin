@@ -25,5 +25,11 @@ _kept_for :: proc(_: nbio.TCP_Socket) -> int {
 	return 0
 }
 
+// _confirmed_by is not needed here: kqueue says that there is room as soon as 2 KB are free.
+@(private)
+_confirmed_by :: proc(_: nbio.TCP_Socket) -> int {
+	return -1
+}
+
 @(private)
 _give_memory_back :: proc() {}

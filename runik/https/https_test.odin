@@ -4,6 +4,7 @@ import "core:c"
 import "core:dynlib"
 import "core:fmt"
 import http "../http"
+import "core:nbio"
 import "core:net"
 import "core:os"
 import "core:reflect"
@@ -25,6 +26,9 @@ Running :: struct {
 	dir:         string,
 	threads:     int, // 2 when this is 0
 	patience:    time.Duration, // for a handshake. A minute when this is 0, because the machine is busy with other tests
+	handlers:    []http.Handler, // or "hello"
+	limits:      http.Limits, // for an answer
+	confirmed:   proc(socket: nbio.TCP_Socket) -> int, // what the kernel says of a client
 }
 
 @(private = "file")
@@ -51,7 +55,9 @@ start :: proc(t: ^testing.T, r: ^Running) -> bool {
 		tls_port              = http.OS_ASSIGNED_PORT,
 		tls_handshake_timeout = r.patience if r.patience > 0 else time.Minute,
 		thread_count          = r.threads if r.threads > 0 else 2,
-		handlers              = hello[:],
+		handlers              = r.handlers if r.handlers != nil else hello[:],
+		response_limits       = r.limits,
+		confirmed_by_client   = r.confirmed,
 	})
 	r.thread = thread.create_and_start_with_poly_data(r, proc(r: ^Running) {
 		fmt.assertf(http.listen(&r.server) == nil, "cannot listen")
@@ -135,9 +141,9 @@ Visit :: struct {
 	answer:  string,
 }
 
-// visit connects over TLS, offering versions up to `highest` (0 for all), and asks for /.
+// visit connects over TLS, offering versions up to `highest` (0 for all), and asks for /. It reads the answer after `before_reading`.
 @(private = "file")
-visit :: proc(port: int, highest: c.long = 0) -> (v: Visit) {
+visit :: proc(port: int, highest: c.long = 0, before_reading: proc() = nil) -> (v: Visit) {
 	lib := client_ssl()
 	socket, err := net.dial_tcp(net.IP4_Loopback, port)
 	fmt.assertf(err == nil, "cannot connect: %v", err)
@@ -165,6 +171,9 @@ visit :: proc(port: int, highest: c.long = 0) -> (v: Visit) {
 	}
 	request := "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
 	lib.SSL_write(s, raw_data(request), c.int(len(request)))
+	if before_reading != nil {
+		before_reading()
+	}
 	answer: [dynamic]u8
 	answer.allocator = context.temp_allocator
 	for {
@@ -211,6 +220,73 @@ a_client_of_tls_13_gets_its_answer :: proc(t: ^testing.T) {
 }
 
 // TLS 1.2 is still taken, and 1.1 no longer, even from a client that offers nothing else.
+// The same as who_takes_slowly_is_served, over TLS: a send that has waited goes on in the middle of a record, and nothing of it is
+// lost or there twice.
+@(test)
+who_takes_slowly_is_served_over_tls :: proc(t: ^testing.T) {
+	Slow :: struct {
+		is_over:   sync.Sema, // an answer
+		body:      []byte,
+		looks:     int, // atomic: how often the server has asked
+		confirmed: int, // atomic
+		more:      int, // atomic: so many bytes of it with each look
+		waits:     int, // for so many looks
+		has_ended: bool, // an answer that nobody takes
+	}
+	@(static) slow: Slow
+	slow = {body = make([]byte, 10_000_000)} // more than the buffers of the system take
+	defer delete(slow.body)
+	for &b, i in slow.body {
+		b = u8('a' + i % 26 + i / 1000 % 2)
+	}
+	@(static) handlers := [?]http.Handler{proc(ctx: ^http.Ctx) {
+		http.response_defer(ctx, &slow, proc(_: ^http.Ctx, slow: ^Slow) {
+			sync.post(&slow.is_over)
+		})
+		http.respond_bytes(ctx, slow.body)
+	}}
+	r := Running {
+		handlers = handlers[:],
+		limits = {min = 200 * time.Millisecond, min_rate = 10_000, rate_add = time.Millisecond}, // a look each 50 ms, and pieces of 1 MB
+		confirmed = proc(_: nbio.TCP_Socket) -> int {
+			sync.atomic_add(&slow.looks, 1)
+			return sync.atomic_add(&slow.confirmed, sync.atomic_load(&slow.more)) + 1000
+		},
+	}
+	if !start(t, &r) {
+		return
+	}
+	defer stop(&r)
+
+	// A machine that is too busy to look for 200 ms ends an answer as well, so it has more than one try.
+	slow.more = 1 << 30
+	for _ in 0 ..< 10 {
+		sync.atomic_store(&slow.looks, 0)
+		v := visit(r.server.tls_endpoint.port, before_reading = proc() {
+			is_over := false
+			for slow.waits = 0; slow.waits < 12 && !is_over; slow.waits = sync.atomic_load(&slow.looks) {
+				is_over = sync.wait_with_timeout(&slow.is_over, 10 * time.Millisecond)
+			}
+			if is_over {
+				sync.post(&slow.is_over)
+			}
+		})
+		sync.wait(&slow.is_over)
+		if slow.waits >= 12 {
+			_, _, body := strings.partition(v.answer, "\r\n\r\n")
+			testing.expectf(t, body == string(slow.body), "%d bytes have come, and they are not those that were sent", len(body))
+			break
+		}
+	}
+	testing.expectf(t, slow.waits >= 12, "the server has looked %d times, and then its patience was over", slow.waits)
+
+	sync.atomic_store(&slow.more, 0)
+	visit(r.server.tls_endpoint.port, before_reading = proc() {
+		slow.has_ended = sync.wait_with_timeout(&slow.is_over, 20 * time.Second)
+	})
+	testing.expect(t, slow.has_ended, "somebody who takes nothing is still served")
+}
+
 @(test)
 tls_11_is_refused :: proc(t: ^testing.T) {
 	r: Running

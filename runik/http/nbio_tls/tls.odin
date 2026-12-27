@@ -2,8 +2,8 @@
 #+build !js
 // Altered: this is core/nbio/tls/tls.odin of pull request 8947 of Odin (https://github.com/odin-lang/Odin/pull/8947,
 // commit d9368ce), with only what core:http/server and a provider call. The rest is left out. Added are `recv_now`,
-// `send_now` and `end_now` of a provider, for WebSockets. Once Odin has core:nbio/tls with something like them, the
-// import of this folder becomes `core:nbio/tls` and the folder goes.
+// `send_now` and `end_now` of a provider, for WebSockets, and `send_on` for clients behind a slow line. Once Odin has
+// core:nbio/tls with something like them, the import of this folder becomes `core:nbio/tls` and the folder goes.
 package nbio_tls
 
 import "base:runtime"
@@ -62,6 +62,10 @@ Provider_VTable :: struct {
 	send:               proc(conn: ^Connection, bufs: [][]byte, cb: IO_Callback, user_data: rawptr, timeout: time.Duration),
 	recv:               proc(conn: ^Connection, buf: []byte, cb: IO_Callback, user_data: rawptr, timeout: time.Duration),
 	close:              proc(conn: ^Connection, cb: Callback, user_data: rawptr, timeout: time.Duration),
+
+	// Goes on with a send that ended with `TLS_Error.Timeout`, from where it was, and only from its callback. Without this the
+	// connection cannot send any more, because a record may be half written.
+	send_on:            proc(conn: ^Connection, cb: IO_Callback, user_data: rawptr, timeout: time.Duration),
 
 	// Optional (nil is a no-op): cancels all in-flight async operations on `conn`,
 	// completing their callbacks with `TLS_Error.Canceled`.
@@ -211,6 +215,12 @@ send_bufs :: proc(
 ) {
 	assert(conn != nil && conn.provider.vtable != nil && conn.provider.vtable.send != nil)
 	conn.provider.vtable.send(conn, bufs, cb, user_data, timeout)
+}
+
+// Goes on with a send that has just ended with `TLS_Error.Timeout`, see `Provider_VTable`. The buffers are still those of that send,
+// and `n` in the callback is of all of it.
+send_on :: proc(conn: ^Connection, cb: IO_Callback, user_data: rawptr, timeout: time.Duration) {
+	conn.provider.vtable.send_on(conn, cb, user_data, timeout)
 }
 
 // Receives and decrypts plaintext into `buf` asynchronously. `buf` must remain valid until `cb` fires.

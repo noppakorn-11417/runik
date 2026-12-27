@@ -81,6 +81,27 @@ _kept_for :: proc(socket: nbio.TCP_Socket) -> int {
 	return int(info.received) + int(info.to_send) + int(info.came_meanwhile)
 }
 
+// _confirmed_by says how many bytes have arrived at the other side since it connected. With them is what came there although
+// something in front of it was lost: on a slow line it can take many seconds until that comes once more.
+@(private)
+_confirmed_by :: proc(socket: nbio.TCP_Socket) -> int {
+	TCP_INFO :: posix.Sock_Option(11)
+	info: struct { // the start of struct tcp_info
+		_:           [16]u8,
+		snd_mss:     u32,
+		_:           [2]u32,
+		sacked:      u32, // packets behind a gap
+		_:           [22]u32,
+		bytes_acked: u64, // since Linux 4.1
+	}
+	#assert(offset_of(info.sacked) == 28 && offset_of(info.bytes_acked) == 120)
+	size := posix.socklen_t(size_of(info))
+	if posix.getsockopt(posix.FD(socket), posix.IPPROTO_TCP, TCP_INFO, &info, &size) != .OK || size < size_of(info) {
+		return -1
+	}
+	return int(info.bytes_acked) + int(info.sacked) * int(info.snd_mss)
+}
+
 // _give_memory_back hands what is free in malloc to the system, which malloc itself does only with the end of its heap.
 // It took 14 ms for 900 MB.
 @(private)

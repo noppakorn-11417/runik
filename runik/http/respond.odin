@@ -639,6 +639,46 @@ _reserve_send_queue :: proc(c: ^Connection, count: int) -> ^_Send_Queue {
 	return q
 }
 
+// _look_after says how long a send may wait for room until somebody looks what the client has taken meanwhile, see
+// `_count_confirmed`. A client that takes nothing is looked at four times, and then its time is up.
+@(private="file")
+_look_after :: proc(c: ^Connection, left: time.Duration) -> time.Duration {
+	l := c.res.budget.limits
+	if left == nbio.NO_TIMEOUT || l == nil || l.min <= 0 {
+		return left
+	}
+	return min(left, max(l.min / 4, time.Millisecond))
+}
+
+// _count_confirmed is for a send that has waited for room and got none. Linux says that there is room only when a third of its
+// buffer is free, which can be a megabyte. A slow line needs longer for that than a client has for the next piece. So the kernel is
+// asked how much the client has confirmed since the last look, and that gives it time as if the kernel had taken so much.
+@(private)
+_count_confirmed :: proc(c: ^Connection) {
+	more := 0
+	if confirmed := confirmed_by_client(c.socket); confirmed >= 0 {
+		if c.res._confirmed > 0 {
+			more = max(0, confirmed - c.res._confirmed)
+		}
+		c.res._confirmed = max(1, confirmed) // 0 is for nobody has looked yet
+	}
+	budget_wait(&c.res.budget, more, _since(c.res._last_send))
+}
+
+// _goes_on_over_tls has a send over TLS go on that has waited until a look, when the client has time left.
+@(private)
+_goes_on_over_tls :: proc(c: ^Connection) -> bool {
+	if c.res._state == .Error {
+		return false
+	}
+	_count_confirmed(c)
+	_, timeout, _, ok := _prepare_dispatch(c)
+	if ok {
+		nbio_tls.send_on(&c._tls.conn, _on_tls_send, c, _look_after(c, timeout))
+	}
+	return ok
+}
+
 @(private="file")
 _prepare_dispatch :: proc(c: ^Connection) -> (max: int, timeout: time.Duration, err: Send_Error, ok: bool) {
 	max     = c.res.budget.max
@@ -693,10 +733,10 @@ _dispatch_bufs :: proc(c: ^Connection, bufs: [][]byte, on_sent: Send_Callback, a
 		for buf in send_bufs {
 			t.sending += len(buf)
 		}
-		nbio_tls.send(&t.conn, send_bufs, _on_tls_send, c, timeout)
+		nbio_tls.send(&t.conn, send_bufs, _on_tls_send, c, _look_after(c, timeout))
 		return nil, true
 	}
-	nbio.send_poly2(c.socket, send_bufs, c, on_sent, _on_send, all=false, timeout=timeout)
+	nbio.send_poly2(c.socket, send_bufs, c, on_sent, _on_send, all=false, timeout=_look_after(c, timeout))
 	return nil, true
 }
 
@@ -791,9 +831,9 @@ _dispatch_front :: proc(c: ^Connection, pending: ^_Pending_Send) -> (err: Send_E
 			c.res._state = .Error
 		}
 		if c._tls != nil {
-			return _tls_send_file_piece(c, k, chunk, timeout)
+			return _tls_send_file_piece(c, k, chunk, _look_after(c, timeout))
 		}
-		nbio.sendfile_poly2(c.socket, k.file, c, pending.on_sent, _on_send, offset=k.offset, nbytes=chunk, timeout=timeout)
+		nbio.sendfile_poly2(c.socket, k.file, c, pending.on_sent, _on_send, offset=k.offset, nbytes=chunk, timeout=_look_after(c, timeout))
 		return nil, true
 	}
 	unreachable()
