@@ -1,0 +1,18 @@
+A name goes out that some browsers read as in a mail: =?utf-8?B?YS5leGU=?= is saved as a.exe, and nobody has seen that
+in the name.
+
+expect: test FAILED
+first: runik
+shows: :a_file_has_a_type_and_a_name()] "=?utf-8?B?YS5leGU=?=" is called
+
+--- a/runik/file.odin
++++ b/runik/file.odin
+@@ -85,7 +85,7 @@
+ @(private = "file")
+ disposition :: proc(name: string) -> string {
+ 	plain, exact := strings.builder_make(), strings.builder_make()
+-	is_plain := !strings.contains(name, "=?") // to some browsers =?utf-8?B?YS5leGU=?= is a.exe, as in a mail
++	is_plain := true
+ 	for r, i in name {
+ 		size := utf8.rune_size(r)
+ 		if i + size > MOST_NAME {

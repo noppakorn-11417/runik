@@ -108,6 +108,8 @@ a_file_has_a_type_and_a_name :: proc(t: ^testing.T) {
 			{"", ""}, // it is shown, and not saved
 			{"a.png", `attachment; filename="a.png"`},
 			{"my cat (2).png", `attachment; filename="my cat (2).png"`},
+			{"a=b?.png", `attachment; filename="a=b?.png"`},
+			{"=?utf-8?B?YS5leGU=?=", `attachment; filename="=?utf-8?B?YS5leGU=?="` + STAR + "%3D%3Futf-8%3FB%3FYS5leGU%3D%3F%3D"},
 			{"ภาพ 1.png", `attachment; filename="___ 1.png"` + STAR + "%E0%B8%A0%E0%B8%B2%E0%B8%9E%201.png"},
 			{`a"b%22c.png`, `attachment; filename="a_b_22c.png"` + STAR + "a%22b%2522c.png"},
 			{"../../etc/passwd", `attachment; filename=".._.._etc_passwd"`},

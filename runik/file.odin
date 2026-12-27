@@ -85,7 +85,7 @@ MOST_NAME :: 255
 @(private = "file")
 disposition :: proc(name: string) -> string {
 	plain, exact := strings.builder_make(), strings.builder_make()
-	is_plain := true
+	is_plain := !strings.contains(name, "=?") // to some browsers =?utf-8?B?YS5leGU=?= is a.exe, as in a mail
 	for r, i in name {
 		size := utf8.rune_size(r)
 		if i + size > MOST_NAME {
