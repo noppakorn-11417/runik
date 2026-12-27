@@ -283,7 +283,7 @@ count(@maxLength(2000) text?: string = "", files: File[], isLong?: boolean = fal
 | a box that is not ticked does not come at all | it is not there. So `./generate` wants to know what it is then: `isLong?: boolean = false` |
 | a line break in a text comes as `\r\n` | `\n`, so `@maxLength` counts what the browser has counted |
 | a field for a file where nobody picked one comes with an empty name and no bytes | it is not there |
-| a number comes as somebody has typed it, such as `.5`, `5.0` or `1e3` | `0.5`, `5` and `1000`. A whole number with a fraction is a 400 |
+| a number comes as somebody has typed it, such as `05`, `.5`, `5.0` or `1e3` | `5`, `0.5`, `5` and `1000`. A whole number with a fraction is a 400 |
 
 - **A time needs its zone.** `<input type="datetime-local">` sends `2026-12-26T16:23`, and nobody knows where that clock hangs. So for a `utcDateTime` it is a 400, and a page that has one needs a line of script that sends the time with its zone. Otherwise take it as a text.
 - **A `File`** is `runik.File` in Odin: `contents`, and a `content_type` and a `filename` that may be missing. Both are what the client says. The name can be anything, and nobody has looked whether the bytes are what the type says. In JSON its bytes are base64. A form needs `enctype="multipart/form-data"` for one, and without it gets a 400 that says so. It can also be [a whole body or a whole answer](#files).

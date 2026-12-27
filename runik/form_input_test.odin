@@ -146,7 +146,7 @@ a_form_gives_the_input_of_json :: proc(t: ^testing.T) {
 		}
 	}
 	// A browser sends a number as somebody has typed it.
-	for typed in ([][2]string{{"count=1e3&price=.5", `"count":1000,"price":0.5`}, {"count=5.0&price=-.5", `"count":5,"price":-0.5`}, {"count=-7&price=2", `"count":-7,"price":2.0`}}) {
+	for typed in ([][2]string{{"count=1e3&price=.5", `"count":1000,"price":0.5`}, {"count=5.0&price=-.5", `"count":5,"price":-0.5`}, {"count=05&price=00.5", `"count":5,"price":0.5`}, {"count=-007&price=000", `"count":-7,"price":0.0`}, {"count=-7&price=2", `"count":-7,"price":2.0`}}) {
 		testing.expect_value(t, send(&app, "/filled/7", URLENCODED, fmt.tprintf("title=a&%s", typed[0])), got(fmt.tprintf(`%s"title":"a",%s,"isNew":false,"tags":[],"counts":[],"more":[]`, FIRST, typed[1])))
 	}
 	// Some clients say with every text what it is written in. As long as that comes to the same, it is no problem.

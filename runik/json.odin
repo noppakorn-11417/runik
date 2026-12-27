@@ -466,8 +466,8 @@ read_number :: proc(r: ^Reader) -> (text: string, is_integer, ok: bool) {
 	return r.text[start:r.at], is_integer, true
 }
 
-// typed_number is what JSON calls a number that somebody has typed into a form. A browser sends it as it was typed, such as .5 or
-// 1e3, once it is one.
+// typed_number is what JSON calls a number that somebody has typed into a form. A browser sends it as it was typed, such as .5,
+// 1e3, or 05 for the fifth of a month, once it is one.
 @(private)
 typed_number :: proc(text: string, type: ^runtime.Type_Info) -> string {
 	_, wants_integer := runtime.type_info_base(type).variant.(^runtime.Type_Info_Integer)
@@ -475,13 +475,12 @@ typed_number :: proc(text: string, type: ^runtime.Type_Info) -> string {
 	if type.id == Time || !wants_integer && !wants_float {
 		return text
 	}
-	number := text
-	switch {
-	case strings.has_prefix(text, "."):
-		number = fmt.aprintf("0%s", text)
-	case strings.has_prefix(text, "-."):
-		number = fmt.aprintf("-0%s", text[1:])
+	sign := "-" if strings.has_prefix(text, "-") else ""
+	digits := text[len(sign):]
+	for len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
+		digits = digits[1:]
 	}
+	number := strings.concatenate({sign, "0" if strings.has_prefix(digits, ".") else "", digits})
 	if !json.is_valid_number(number, .JSON) {
 		return text
 	}

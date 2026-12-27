@@ -1,0 +1,18 @@
+Somebody types 05 for the month of May, as a form lets them, and gets a 400: a number of JSON has no zero in front.
+
+expect: test FAILED
+first: runik
+shows: "count":5,"price":0.5
+
+--- a/runik/json.odin
++++ b/runik/json.odin
+@@ -477,9 +477,6 @@
+ 	}
+ 	sign := "-" if strings.has_prefix(text, "-") else ""
+ 	digits := text[len(sign):]
+-	for len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
+-		digits = digits[1:]
+-	}
+ 	number := strings.concatenate({sign, "0" if strings.has_prefix(digits, ".") else "", digits})
+ 	if !json.is_valid_number(number, .JSON) {
+ 		return text
