@@ -394,7 +394,7 @@ The files in the folder `web/` of an app go to a browser as they are: HTML pages
 
 ## Compression
 
-`serve --compress` sends answers and files of `web/` as brotli or gzip to a client that takes that. It is off unless it is asked for, and then nothing is compressed and no request costs more.
+`serve --compress` sends answers and files of `web/` as brotli or gzip to a client that takes that. It is off unless it is asked for, and then nothing is compressed and no request costs more. We recommend it [in production](README.md#in-production), except for an app as in "Why it is off" below.
 
 - **What.** An answer of an operation that is JSON, HTML or text (`text/csv` too), and a file of `web/` that is text: HTML, CSS, JavaScript, JSON, SVG, XML, Markdown, WebAssembly, a manifest or plain text. Never `bytes`, a `File`, a picture, a font or anything else that is compressed already, and never an answer or a file of less than 1 KB, which fits into the first packet anyway. A result that would not be shorter is not sent either.
 - **Who takes what.** `Accept-Encoding` is read as RFC 9110 says: weights, `q=0` for "not this one", `*` for every coding that it does not name, `identity`, any case, spaces, and several lines of it. The coding with the highest weight wins, and brotli when gzip weighs the same, because it is smaller. The answer goes out as it is when the client weighs `identity` more, or takes neither: it never gets 406. Without `Accept-Encoding` nothing is compressed.
@@ -474,7 +474,7 @@ A handler uses `core:log` (`debugf`, `infof`, `warnf`, `errorf`) and `core:math/
 
 - The id is three characters for this run of the program, letters for the thread that took the request (a to z, then two), and a number that counts the requests of that thread, such as `4k2-a17`. An answer of 500 or 503 has it in the header `X-Request-Id` too, so whoever sees the error can say which request it was.
 - Each thread collects its lines, and writes them when a round of its event loop ends, or when there are more than 64 KB of them. So a busy server does not have to call the system for every request.
-- `serve --quiet` leaves these lines out. What handlers log, and what went wrong, still comes out.
+- `serve --quiet` leaves these lines out. What handlers log, and what went wrong, still comes out. We recommend it [in production](README.md#in-production).
 - Stories, `replay` and `caught` have neither these lines nor ids.
 
 **The log of a story** belongs to the line that made it, and is shown only below a line that got the wrong answer, so that the result does not drown in it. When `./check` runs the stories the second time and in the sandbox, every line has to log the same, to the letter.
@@ -608,7 +608,7 @@ build/notes_release serve [port] opens only the app, with the database that DATA
     --plain-cookie               gives out a cookie for logins that works without HTTPS, to try an app on this machine
     --origin <site>              lets pages of another site call the app, such as https://www.example.com
     --header <line>              adds a header to every page and every file of web, see The folder web
-    --quiet                      writes no line for each request
+    --quiet                      writes no line for each request. Recommended in production
     --compress                   sends answers and files of web as brotli or gzip to a client that takes that, see Compression
     --no-database                opens it without its database: an operation with a table answers 503, the others work
     --record <file>              tries the app in a place of its own, and writes every request as a line of a story

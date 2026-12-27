@@ -44,6 +44,23 @@ $ ./setup
 $ ./serve notes
 ```
 
+## In Production
+
+`./release notes` builds one program with everything in it. We recommend to start it like this:
+
+```console
+$ export DATABASE_URL=postgres://...
+$ build/notes_release serve 8080 --address 0.0.0.0 --quiet --compress
+```
+
+- **A proxy or a load balancer in front** speaks HTTPS, limits how many connections one client gets, and keeps the list of all requests. Without one, `--https`, `--certificate` and `--key` let the app speak HTTPS itself.
+- **`--quiet`** leaves out the line that the app writes for each request. At 10,000 requests a second these lines are 2 GB an hour, and a busy app answers a fifth fewer requests with them, or a third fewer when Docker keeps the log. What went wrong still has its line, with the id that the client got in `X-Request-Id`, and so has what your handlers log. Leave the option away while you try an app, or when you need a list of all requests and nothing in front of the app keeps one.
+- **`--compress`** sends JSON, text and pages as brotli or gzip to a client that takes that. Leave it away when an answer shows a secret next to something that a client sent ([why](SPEC.md#compression)).
+- **`--token-keys`** names the file with the keys, for an app that has [logins](SPEC.md#logins).
+- **One process** for an app with a `Live`, because what one process tells is not heard in another.
+
+[All options](SPEC.md#commands)
+
 ## Examples
 
 | App | Description |
