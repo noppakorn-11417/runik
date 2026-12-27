@@ -15,6 +15,77 @@ sqlite=3550000 # 3.55.0
 brotli=1.2.1
 libdeflate=1.27
 
+usage() {
+	echo "usage: ./setup [--check|--clean]"
+	exit 2
+}
+
+case "${1:-}" in
+"")
+	;;
+--check|--doctor)
+	ok=1
+	echo "Runik setup"
+	echo "system: $(uname -s) $(uname -m)"
+	echo "pinned Odin: $commit"
+	if [ -x .odin/odin ]; then
+		echo "Odin: $(.odin/odin version 2>&1 | head -n 1)"
+	else
+		echo "Odin: missing"
+		ok=0
+	fi
+	if [ -d .odin ] && [ -d .odin/.git ]; then
+		got=$(git -C .odin rev-parse HEAD 2>/dev/null || :)
+		[ "$got" = "$commit" ] || { echo "Odin commit: $got (expected $commit)"; ok=0; }
+	else
+		[ -x .odin/odin ] || echo "Odin source: missing"
+	fi
+	if [ -n "${LLVM_CONFIG:-}" ]; then
+		config=$LLVM_CONFIG
+	elif command -v brew >/dev/null 2>&1; then
+		config="$(brew --prefix llvm@22)/bin/llvm-config"
+	else
+		config="$(command -v llvm-config 2>/dev/null || :)"
+	fi
+	if [ -n "$config" ] && [ -x "$config" ]; then
+		echo "LLVM: $("$config" --version)"
+		echo "clang: $("$config" --bindir)/clang"
+	else
+		echo "LLVM: missing"
+		ok=0
+	fi
+	for name in wasmtime sqlite brotli libdeflate; do
+		case "$name" in
+		wasmtime) expected=$wasmtime ;;
+		sqlite) expected=$sqlite ;;
+		brotli) expected=$brotli ;;
+		libdeflate) expected=$libdeflate ;;
+		esac
+		got=$(cat ".odin/$name/version" 2>/dev/null || :)
+		case "$got" in
+		"$expected"|"$expected "*)
+			;;
+		*)
+			echo "$name: missing or not pinned ($got)"
+			ok=0
+			;;
+		esac
+	done
+	[ -x .odin/clang ] || { echo "clang link: missing"; ok=0; }
+	[ -x .odin/wasm-ld ] || { echo "wasm-ld link: missing"; ok=0; }
+	[ "$ok" -eq 1 ] && exit 0
+	exit 1
+	;;
+--clean)
+	rm -rf .odin
+	echo "removed .odin/"
+	exit 0
+	;;
+*)
+	usage
+	;;
+esac
+
 if [ -z "${LLVM_CONFIG:-}" ]; then
 	if command -v brew >/dev/null; then
 		LLVM_CONFIG="$(brew --prefix llvm@22)/bin/llvm-config"

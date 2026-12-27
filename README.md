@@ -30,7 +30,7 @@
 
 ## Quick Start
 
-Requires macOS (Apple Silicon) or Debian 13, Node 22+, and Docker (for Postgres; SQLite apps need no Docker).
+Requires macOS (Apple Silicon), Debian 13, or Debian 13 in WSL2, Node 22.18+ (or 24.11+), and Docker (for Postgres; SQLite apps need no Docker). Native Windows is not supported.
 
 ```console
 # macOS (on Debian, install llvm/lld/libpq5 via apt)
@@ -43,6 +43,65 @@ $ ./setup
 # Run an example app
 $ ./serve notes
 ```
+
+To inspect or repair the local toolchain, use:
+
+```console
+$ ./setup --check    # report missing or mismatched pinned tools
+$ ./setup --clean    # remove the local .odin toolchain; the next setup rebuilds it
+```
+
+### Windows with WSL2
+
+Use Debian 13 under WSL2; keep the checkout in Debian's Linux filesystem, not under `/mnt/c`, so Linux permissions, paths, and file watching behave consistently.
+
+In PowerShell, install WSL2 and Debian if they are not already installed:
+
+```powershell
+wsl --set-default-version 2
+wsl --install --distribution Debian
+wsl --list --verbose
+```
+
+Open the Debian shell and install Debian 13's LLVM toolchain and the build tools. `./setup` supports LLVM 17 through 22:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential clang llvm-dev lld libclang-rt-dev libpq5 curl git openssl tar
+export LLVM_CONFIG="$(command -v llvm-config)"
+```
+
+Install a pinned Node version and clone the project inside Debian:
+
+```sh
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+source ~/.bashrc
+nvm install 22.18.0
+
+mkdir -p ~/src
+cd ~/src
+git clone https://github.com/noppakorn-11417/Hetianxia.git
+cd Hetianxia
+./setup
+npm ci --no-fund --no-audit
+```
+
+To run the database-backed checks like CI, enable Docker Desktop's WSL integration for Debian, then start the same Postgres image and check all apps:
+
+```sh
+docker run --detach --rm --name runik-test-db \
+  -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=runik_test \
+  -p 127.0.0.1:5432:5432 postgres:18.7
+trap 'docker stop runik-test-db >/dev/null' EXIT
+until docker exec runik-test-db pg_isready -U ci -d runik_test; do sleep 1; done
+docker exec runik-test-db pg_isready -U ci -d runik_test || exit 1
+export RUNIK_TEST_DATABASE=postgres://ci:ci@127.0.0.1:5432/runik_test
+for app in notes shop arena hello teams; do
+  ./check --strict "$app" || { result=$?; [ "$result" -eq 2 ] || exit "$result"; }
+done
+```
+
+Exit code 2 means the checks passed but a human still needs to run `./accept`. If a check is interrupted, stop the database with `docker stop runik-test-db`.
 
 ## In Production
 
