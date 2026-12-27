@@ -1917,15 +1917,16 @@ a_slow_table_gets_small_pieces :: proc(t: ^testing.T) {
 	if url == "" {return}
 	defer pq.finish(admin.conn)
 	nbio.ensure_thread_event_loop()
-	for patience in ([]time.Duration{0, 200 * time.Millisecond}) { // 0 is the usual one
+	for patience in ([]time.Duration{0, time.Second}) { // 0 is the usual one
 		app := runik.App {
 			patience = patience,
 		}
 		testing.expect_value(t, runik.open(&app, contract_with_lines, url), "")
 		defer runik.close(&app)
 		connect_first(&app)
-		// Each row takes a millisecond, or longer when the machine is busy.
-		tell(t, &admin, "create or replace function slow() returns trigger language plpgsql as $$ declare till timestamptz := clock_timestamp() + interval '1 ms'; begin while clock_timestamp() < till loop end loop; return new; end $$; create or replace trigger slow before insert on lines for each row execute function slow(); truncate lines")
+		// Each row takes a millisecond, or longer when the machine is busy. With three of them the first piece takes too long.
+		each := 1 if patience == 0 else 3
+		tell(t, &admin, fmt.tprintf("create or replace function slow() returns trigger language plpgsql as $$ declare till timestamptz := clock_timestamp() + interval '%d ms'; begin while clock_timestamp() < till loop end loop; return new; end $$; create or replace trigger slow before insert on lines for each row execute function slow(); truncate lines", each))
 		b := strings.builder_make()
 		for i in 0 ..< 900 {
 			fmt.sbprintf(&b, "%d\n", i)
@@ -1934,8 +1935,8 @@ a_slow_table_gets_small_pieces :: proc(t: ^testing.T) {
 		testing.expectf(t, out.status == 200 && out.page == "900", "%v: %v", patience, out)
 		testing.expect_value(t, tell(t, &admin, "select count(*) || ' ' || count(distinct text) from lines"), "900 900")
 		// The first one has 500 lines. With half a second behind it, no other gets more than half as many.
-		sizes := tell(t, &admin, "select max(n) from (select count(*) n from lines where text::int >= 500 group by xmin::text) as pieces")
-		testing.expectf(t, sizes != "" && len(sizes) < 4 && sizes <= "250", "%v: a piece has %s lines", patience, sizes)
+		sizes := tell(t, &admin, "select max(n) || case when max(n) <= 250 then '' else ', and 250 are the most' end from (select count(*) n from lines where text::int >= 500 group by xmin::text) as pieces")
+		testing.expectf(t, sizes != "" && !strings.contains(sizes, "most"), "%v: a piece has %s lines", patience, sizes)
 	}
 }
 

@@ -383,7 +383,7 @@ room_after :: proc(flow: ^Flow, t: ^Turn) -> (room: int) {
 	if flow.cut != .As_It_Comes || r.pieces == .Bytes {
 		return
 	}
-	if took := time.tick_diff(t.began, tick_now()); took > A_WHILE {
+	if took := time.tick_diff(t.began, tick_now()); took > 0 {
 		room = min(room, int(i64(flow.count) * i64(A_WHILE) / i64(took)))
 	}
 	if r.stream == .Out {

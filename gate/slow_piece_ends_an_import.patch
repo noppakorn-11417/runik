@@ -2,7 +2,7 @@ An import fails for good when a piece takes Postgres longer than a question may,
 
 expect: test FAILED
 first: runik/postgres
-shows: :a_slow_table_gets_small_pieces()] 200ms
+shows: :a_slow_table_gets_small_pieces()] 1s
 
 --- a/runik/postgres/line.odin
 +++ b/runik/postgres/line.odin
