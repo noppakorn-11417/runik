@@ -30,9 +30,11 @@ adapter := runik.Adapter {
 	name     = "postgres",
 	open     = open,
 	close    = close,
+	migrate  = migrate,
 	begin    = begin,
 	ask      = ask,
 	finish   = finish,
+	publish   = publish,
 	leave    = leave,
 	describe = describe,
 	trying   = &trying,
@@ -80,6 +82,7 @@ Libpq :: struct {
 	fname:             proc "c" (result: rawptr, n: c.int) -> cstring,
 	ftype:             proc "c" (result: rawptr, n: c.int) -> u32,
 	cmdTuples:         proc "c" (result: rawptr) -> cstring,
+	notifies:          proc "c" (conn: rawptr) -> ^PGnotify,
 	flush:             proc "c" (conn: rawptr) -> c.int,
 	socket:            proc "c" (conn: rawptr) -> c.int,
 	backendPID:        proc "c" (conn: rawptr) -> c.int,
@@ -116,10 +119,18 @@ QUERY_CANCELED :: "57014"
 // that does nothing for as long, which a turn left behind. A lock is waited for this long. The owner has none of
 // these: it builds indexes.
 LOCK_PATIENCE :: 500 * time.Millisecond
+TEMP_FILE_LIMIT_KB :: 64 * 1024 // Postgres measures this limit in kilobytes.
 
 // While a program makes the tables, indexes and roles fit its contract, it holds this lock of its session.
 // Two that open at the same moment would otherwise make the same things, and one of them would fail.
 OPENING :: 7311
+
+PGnotify :: struct {
+	channel: cstring,
+	backend: c.int,
+	payload: cstring,
+	next:    ^PGnotify,
+}
 
 // A store to try things in is a schema named after the connection that made it, as runik_try_4711.
 MY_TRY :: "select 'runik_try_' || pg_backend_pid()"
@@ -150,6 +161,9 @@ Store :: struct {
 	reading:   sync.Mutex, // of the owner, while Postgres reads a query for somebody
 	read:      map[[2]u64]string, // for a role and a query: why it may not, or nothing. The text names the operation as OPERATION
 	made_up:   bool, // the tables hold the rows that plans.odin makes up, to see what a query goes through
+	live:      ^Live_Worker,
+	live_shape: ^Shape,
+	live_channel: string,
 }
 
 Statement :: struct {
@@ -290,8 +304,12 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	} else if problem = fits_version((strconv.parse_int(rows[0][0]) or_else 0) / 10000, len(app.queries) > 0); problem != "" {
 		return
 	}
-	if store.lines_each, problem = share_lines(store); problem != "" {
-		return
+	if len(app.tables) > 0 {
+		if store.lines_each, problem = share_lines(store); problem != "" {
+			return
+		}
+	} else {
+		store.lines_each = 1
 	}
 
 	caller := context.allocator
@@ -300,6 +318,9 @@ open :: proc(app: ^runik.App, address: string) -> (problem: string) {
 	context.allocator = runtime.arena_allocator(&scratch)
 	if problem = open_tables(store); problem != "" {
 		return strings.clone(problem, caller)
+	}
+	if has_live_routes(app) && !store.tries {
+		start_live(store)
 	}
 	if !store.learns {
 		// Postgres has said all it has to say. So no request waits for this connection, nor fails when it is gone.
@@ -412,8 +433,8 @@ open_tables :: proc(store: ^Store) -> (problem: string) {
 	if _, err := sql(db, store.session); err.message != "" {
 		return err.message
 	}
-	store.limits = fmt.aprintf("set statement_timeout = %d; set lock_timeout = %d; set idle_in_transaction_session_timeout = %d;",
-		i64(app.patience / time.Millisecond), i64(LOCK_PATIENCE / time.Millisecond), i64(app.patience / time.Millisecond), allocator = app.memory)
+	store.limits = fmt.aprintf("set statement_timeout = %d; set lock_timeout = %d; set idle_in_transaction_session_timeout = %d; set temp_file_limit = %d;",
+		i64(app.patience / time.Millisecond), i64(LOCK_PATIENCE / time.Millisecond), i64(app.patience / time.Millisecond), TEMP_FILE_LIMIT_KB, allocator = app.memory)
 
 	problems := make([dynamic]string)
 	for table in app.tables {
@@ -648,6 +669,14 @@ learn_shapes :: proc(store: ^Store) -> (problem: string) {
 			}
 		}
 	}
+	if has_live_routes(store.app) {
+		store.live_channel = live_channel_of(store.schema)
+		statement := statement_of("select pg_notify($1, $2)")
+		if problem = learn(store, statement); problem != "" {
+			return
+		}
+		store.live_shape = store.shapes[statement.key]
+	}
 	for w in store.words {
 		for statement in ([]Statement{w.read, w.create, w.create_many, w.update, w.drop}) {
 			if problem = learn(store, statement); problem != "" {
@@ -751,6 +780,7 @@ close :: proc(app: ^runik.App) {
 	if store == nil {
 		return
 	}
+	stop_live(store)
 	if my.store == store && nbio.backend() != .None {
 		leave(app) // the loop of this thread may end after this
 		// What still waits on the event loop of this thread is too late from now on. The loops of other
@@ -1433,6 +1463,9 @@ finish :: proc(t: ^runik.Turn, keep: bool) -> runik.Step {
 		forget(h)
 		leave_lane(h)
 		return runik.not_saved(t) if keep else .Done
+	}
+	if keep && h.line != nil && t.told > 0 {
+		publish_live_transaction(t, h)
 	}
 	if h.line == nil {
 		// It asked nothing, or one question that needed no transaction.

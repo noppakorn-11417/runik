@@ -4,10 +4,14 @@
 #
 #   ./generate [app]     default notes
 #
-# Needs Node 22 or newer. Building and running an app do not, because the result is in version control.
+# Needs Node 22.18+ or 24.11+. Building and running an app do not, because the result is in version control.
 set -eu
 cd "$(dirname "$0")"
 app=$(tools/app "${1:-notes}")
+command -v node >/dev/null 2>&1 || { echo "./generate needs Node 22.18+ or 24.11+" >&2; exit 1; }
+node_version=$(node --version)
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit((major === 22 && minor >= 18) || (major >= 24 && (major > 24 || minor >= 11)) ? 0 : 1)' ||
+	{ echo "./generate needs Node 22.18+ or 24.11+; found $node_version" >&2; exit 1; }
 [ -e node_modules/runik-tsp ] || npm ci --no-fund --no-audit
 node_modules/.bin/tsp compile "$app/contract.tsp" --emit runik-tsp --option "runik-tsp.emitter-output-dir=$PWD/$app" \
 	--option "runik-tsp.runik=$(echo "$app" | sed 's#[^/][^/]*#..#g')/runik"

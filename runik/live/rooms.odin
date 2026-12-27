@@ -153,6 +153,22 @@ tell :: proc(hub: ^Hub, tellings: []Telling) {
 	}
 }
 
+// close_all tells every local listener to reconnect because this process may have missed messages.
+close_all :: proc(hub: ^Hub, code: u16) {
+	names := make([dynamic]string, 0, context.temp_allocator)
+	{
+		sync.guard(&hub.lock)
+		for name in hub.rooms {
+			append(&names, name)
+		}
+	}
+	tellings := make([]Telling, len(names))
+	for name, i in names {
+		tellings[i] = {room = name, code = code}
+	}
+	tell(hub, tellings)
+}
+
 // make_news is nil when there is no memory for it.
 @(private)
 make_news :: proc(text: string, code: u16 = 0) -> ^News {

@@ -149,6 +149,78 @@ jobs:
           tools/fuzz/build.sh form
           tools/fuzz/go.sh form 60
 
+  postgres-17:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: runik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d runik_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
+      LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
+    steps:
+      - *checkout
+      - *llvm
+      - *pins
+      - *odin
+      - *setup
+      - *npm
+      - name: Check SQL apps on PostgreSQL 17
+        run: |
+          worst=0
+          for app in notes shop arena teams; do
+            code=0
+            ./check --strict "$app" || code=$?
+            [ "$code" = 0 ] || [ "$code" = 2 ] || worst=1
+          done
+          exit "$worst"
+
+  postgres-18:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: runik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d runik_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
+      LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
+    steps:
+      - *checkout
+      - *llvm
+      - *pins
+      - *odin
+      - *setup
+      - *npm
+      - name: Check SQL apps on PostgreSQL 18.7
+        run: |
+          worst=0
+          for app in notes shop arena teams; do
+            code=0
+            ./check --strict "$app" || code=$?
+            [ "$code" = 0 ] || [ "$code" = 2 ] || worst=1
+          done
+          exit "$worst"
+
   gate:
     needs: check
     if: needs.check.outputs.framework == 'yes'
@@ -226,3 +298,23 @@ jobs:
           wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; nvm install 22.18.0"
           wsl --distribution Debian -- bash -lc "set -euo pipefail; mkdir -p ~/src; rm -rf ~/src/runik; git clone '$repository' ~/src/runik; git -C ~/src/runik checkout '$sha'"
           wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; cd ~/src/runik; export LLVM_CONFIG=`$(command -v llvm-config); ./setup; ./setup --check; npm ci --no-fund --no-audit; ./check --strict hello"
+
+  generator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.18.0", "24.11.0"]
+    steps:
+      - *checkout
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-fund --no-audit
+      - name: Compile a contract with the pinned TypeSpec emitter
+        run: |
+          mkdir -p build/compat
+          node_modules/.bin/tsp compile apps/notes/contract.tsp --emit runik-tsp \
+            --option "runik-tsp.emitter-output-dir=$PWD/build/compat" \
+            --option "runik-tsp.runik=../../runik"

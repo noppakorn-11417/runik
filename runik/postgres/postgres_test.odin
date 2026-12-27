@@ -18,6 +18,169 @@ import "core:thread"
 import "core:time"
 
 @(test)
+sql_migrations_apply_atomically_and_check_applied_files :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "migrations", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	first := runik.Migration{
+		version = 1,
+		name = "0001_base.sql",
+		text = "create table migration_base (value text); insert into migration_base values ('base');",
+	}
+	first.checksum = "checksum-one"
+	failed := runik.Migration{
+		version = 2,
+		name = "0002_partial.sql",
+		text = "create table migration_partial (value text); select * from missing_migration_table;",
+	}
+	failed.checksum = "checksum-failed"
+	broken := [?]runik.Migration{first, failed}
+	applied, problem := migrate(nil, url, broken[:])
+	testing.expect(t, problem != "", "a failing migration was accepted")
+	testing.expect_value(t, applied, 0)
+	testing.expect_value(t, tell(t, &admin, "select to_regclass('migration_base')"), "")
+	testing.expect_value(t, tell(t, &admin, "select to_regclass('runik_migrations')"), "")
+
+	applied, problem = migrate(nil, url, []runik.Migration{first})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 1)
+	applied, problem = migrate(nil, url, []runik.Migration{first})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 0)
+
+	changed := first
+	changed.text += " "
+	changed.checksum = "checksum-changed"
+	_, problem = migrate(nil, url, []runik.Migration{changed})
+	testing.expect(t, strings.contains(problem, "applied migration"), "an edited migration was accepted")
+
+	second := runik.Migration{
+		version = 2,
+		name = "0002_partial.sql",
+		text = "create table migration_partial (value text);",
+	}
+	second.checksum = "checksum-two"
+	applied, problem = migrate(nil, url, []runik.Migration{first, second})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 1)
+	testing.expect_value(t, tell(t, &admin, "select to_regclass('migration_partial')"), "migration_partial")
+}
+
+@(test)
+live_notifications_round_trip_in_chunks :: proc(t: ^testing.T) {
+	bytes := make([]byte, 20_000, heap())
+	defer delete(bytes, heap())
+	for &byte in bytes {
+		byte = 'x'
+	}
+	room_bytes := [?]byte{0, 0xff, 'a'}
+	message := runik.Live_Message{room = string(room_bytes[:]), text = string(bytes)}
+	batch: Live_Batch
+	batch.frames = make([dynamic]string, 0, heap())
+	defer free_batch(&batch)
+	testing.expect_value(t, append_live_message(&batch, message, 7), true)
+	testing.expect(t, len(batch.frames) > 1, "the Live payload was not split")
+	for frame in batch.frames {
+		testing.expect(t, len(frame) < 8000, "a PostgreSQL notification is too large")
+	}
+	assembly: Live_Assembly
+	for frame, i in batch.frames {
+		got, complete, ok := accept_live_frame(&assembly, 123, frame)
+		testing.expect_value(t, ok, true)
+		testing.expect_value(t, complete, i == len(batch.frames)-1)
+		if complete {
+			testing.expect_value(t, got.room, message.room)
+			testing.expect_value(t, got.text, message.text)
+			testing.expect_value(t, got.code, message.code)
+		}
+	}
+}
+
+@(test)
+live_notifications_are_transactional_and_schema_scoped :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "live_channel", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	channel := live_channel_of("test_live_channel")
+	listener: Database
+	listener.url = url
+	if !testing.expect_value(t, dial(&listener, "runik Live test listener"), "") {
+		return
+	}
+	defer pq.finish(listener.conn)
+	if _, err := sql(&listener, "listen " + channel); !testing.expect_value(t, err.message, "") {
+		return
+	}
+	other: Database
+	other.url = url
+	if !testing.expect_value(t, dial(&other, "runik other Live test listener"), "") {
+		return
+	}
+	defer pq.finish(other.conn)
+	if _, err := sql(&other, "listen " + live_channel_of("another_schema")); !testing.expect_value(t, err.message, "") {
+		return
+	}
+	sender: Database
+	sender.url = url
+	if !testing.expect_value(t, dial(&sender, "runik Live test sender"), "") {
+		return
+	}
+	defer pq.finish(sender.conn)
+	testing.expect_value(t, sql(&sender, "begin").err.message, "")
+	testing.expect_value(t, sql(&sender, "select pg_notify('" + channel + "', 'committed')").err.message, "")
+	live_poll(&listener, 50 * time.Millisecond)
+	testing.expect_value(t, pq.notifies(listener.conn), (^PGnotify)(nil))
+	testing.expect_value(t, sql(&sender, "commit").err.message, "")
+	var notification: ^PGnotify
+	for _ in 0 ..< 20 {
+		if !live_poll(&listener, 100*time.Millisecond) {
+			break
+		}
+		notification = pq.notifies(listener.conn)
+		if notification != nil {
+			break
+		}
+	}
+	if testing.expect(t, notification != nil, "the committed Live notification was not delivered") {
+		testing.expect_value(t, strings.clone_from_cstring(notification.payload, context.temp_allocator), "committed")
+		pq.freemem(rawptr(notification))
+	}
+	live_poll(&other, 50*time.Millisecond)
+	testing.expect_value(t, pq.notifies(other.conn), (^PGnotify)(nil))
+}
+
+@(test)
+postgres_live_opens_without_contract_tables :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	admin: Database
+	url := schema_for(t, "live_only", &admin)
+	if url == "" {return}
+	defer pq.finish(admin.conn)
+	Team :: struct {
+		team: i64,
+	}
+	Note_Made :: struct {
+		team: i64,
+	}
+	answer :: proc(_: Team) -> string {return "ready"}
+	contract :: proc(app: ^runik.App) {
+		runik.route(app, "GET /teams/:team/live", type_of(answer), answer, hears = {Note_Made})
+	}
+	app: runik.App
+	testing.expect_value(t, runik.open(&app, contract, url), "")
+	if store := (^Store)(app.held); store != nil {
+		testing.expect(t, store.live != nil, "the PostgreSQL Live worker did not start")
+		runik.close(&app)
+	} else {
+		testing.expect(t, false, "the app did not open a PostgreSQL adapter")
+	}
+}
+
+@(test)
 the_words :: proc(t: ^testing.T) {
 	if address := test_database(); address != "" {
 		suite.words(t, address)
@@ -958,6 +1121,7 @@ BIG :: "select g::bigint as id, repeat('x', 100000) as name from generate_series
 // Counts for much longer than anybody waits.
 @(private = "file")
 SLOW :: "select count(*) from generate_series(1, 200000000)"
+SORT :: "select g::bigint as id, repeat('x', 500) as name from generate_series(1, 200000) g order by g desc"
 
 @(private = "file")
 limits_contract :: proc(app: ^runik.App) {
@@ -973,12 +1137,16 @@ limits_contract :: proc(app: ^runik.App) {
 	slow :: proc(caps: ^Look_Caps) -> []i64 {
 		return runik.query(&caps.sql, SLOW, i64)
 	}
+	sort :: proc(caps: ^Look_Caps) -> []Row {
+		return runik.query(&caps.sql, SORT, Row)
+	}
 	runik.table(app, "rows", Row)
 	runik.route(app, "POST /row", type_of(add_row), add_row)
 	runik.route(app, "GET /rows", type_of(all_rows), all_rows)
 	runik.route(app, "GET /big", type_of(big), big)
 	runik.route(app, "GET /slow", type_of(slow), slow)
-	runik.queries(app, {{name = "big.sql", data = transmute([]byte)string(BIG)}, {name = "slow.sql", data = transmute([]byte)string(SLOW)}})
+	runik.route(app, "GET /sort", type_of(sort), sort)
+	runik.queries(app, {{name = "big.sql", data = transmute([]byte)string(BIG)}, {name = "slow.sql", data = transmute([]byte)string(SLOW)}, {name = "sort.sql", data = transmute([]byte)string(SORT)}})
 }
 
 // SQL that Postgres does not take keeps the app from opening, and says where it is.
@@ -1013,6 +1181,9 @@ sql_that_goes_too_far :: proc(t: ^testing.T) {
 		app: runik.App
 		testing.expect_value(t, runik.open(&app, limits_contract, url), "")
 		defer runik.close(&app)
+		large_sort := suite.ask(&app, "GET /sort")
+		testing.expect_value(t, large_sort.status, 500)
+		testing.expect(t, strings.contains(large_sort.fault, "temporary file size exceeds temp_file_limit"), large_sort.fault)
 		big := suite.ask(&app, "GET /big")
 		testing.expect_value(t, big.status, 500)
 		testing.expect(t, strings.contains(big.fault, "queries/big.sql: the answer has more than 16777216 bytes"), big.fault)

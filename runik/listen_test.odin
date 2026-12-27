@@ -433,6 +433,11 @@ what_is_told_is_what_is_saved :: proc(t: ^testing.T) {
 			}
 			return ends if keep else .Done
 		},
+		publish = proc(app: ^App, tellings: []Live_Message) {
+			for telling in tellings {
+				receive_live(app, telling)
+			}
+		},
 	}
 	start_with_keys(t, &w, contract = contract_with_rooms)
 	defer stop_with_keys(&w)
