@@ -1,0 +1,17 @@
+A stream that breaks off frees the memory of its last turn, and then looks into it to end the turn. That only shows when the
+handler has run on another thread.
+
+expect: test FAILED
+first: runik
+shows: AddressSanitizer: use-after-poison
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -351,7 +351,6 @@
+ // one of them is enough.
+ @(private = "file")
+ give_back :: proc(p: ^Pipe) {
+-	forget_turn(p) // it lies in p.own
+ 	free_memory(&p.kept[0])
+ 	free_memory(&p.kept[1])
+ 	delete(p.rest)

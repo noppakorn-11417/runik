@@ -1,0 +1,19 @@
+When the table of the headers grows, two of one name can change places. A handler that takes the last X-Forwarded-For for that of
+its proxy then gets the one that a client has made up.
+
+expect: test FAILED
+first: runik
+shows: :a_header_that_comes_twice_keeps_its_order()]
+
+--- a/runik/http/headers.odin
++++ b/runik/http/headers.odin
+@@ -536,9 +536,6 @@
+ 	// Two values of one name have to stay in their order. Those that lie together may go over the end of the table and on at its
+ 	// beginning, so this starts behind an empty spot, and there always is one.
+ 	first := 0
+-	for first < len(m.spots) && m.spots[first].hash != 0 {
+-		first += 1
+-	}
+ 	for i in 0 ..< len(m.spots) {
+ 		if spot := m.spots[(first + i) % len(m.spots)]; spot.hash != 0 {
+ 			_headers_add_with_hash(&nm, spot)

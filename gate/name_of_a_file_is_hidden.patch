@@ -1,0 +1,17 @@
+A page of a site that --origin names gets a file, and cannot read what it is called.
+
+expect: test FAILED
+first: runik
+shows: :a_file_from_another_thread_has_its_type()]
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -509,7 +509,7 @@
+ 				add(&asks, field.name)
+ 			}
+ 		}
+-		if r.data == File {
++		if false {
+ 			add(&says, "Content-Disposition")
+ 		}
+ 		for said in r.says {

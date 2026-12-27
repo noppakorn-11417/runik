@@ -6,12 +6,12 @@ shows: :an_answer_that_goes_wrong_breaks_off()]
 
 --- a/runik/pipe.odin
 +++ b/runik/pipe.odin
-@@ -317,7 +317,7 @@
- break_off :: proc(p: ^Pipe, status: int) {
- 	p.is_over = true
+@@ -343,7 +343,7 @@
+ 	}
  	say(p, int(p.ctx.res.status), fmt.tprintf("it broke off with a %d", status))
--	http.connection_close(p.ctx)
+ 	give_back(p)
+-	http.connection_break_off(p.ctx)
 +	http.respond(p.ctx)
  }
  
- // answer_with_turn is for an answer like any other: that of the last turn, or of one that has failed.
+ // give_back frees what a stream has when nothing of it is needed any more, but for its request. Its connection takes a while to

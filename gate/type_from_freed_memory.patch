@@ -1,0 +1,16 @@
+The type of a file that a handler on another thread has made is read from the memory of that thread, after it was given back.
+
+expect: test FAILED
+shows: ERROR: AddressSanitizer: heap-use-after-free
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -353,7 +353,7 @@
+ 				header[1] = strings.clone(header[1]) // for the same reason as below
+ 			}
+ 			if t.out.is_file {
+-				t.out.content = strings.clone(t.out.content)
++				_ = t.out.content
+ 			}
+ 			set_headers(ctx, t)
+ 			// The copy is made here, on the thread of the server. It keeps the memory of a request for the next one on its

@@ -1,0 +1,21 @@
+An import into SQLite fails for good when a piece has the writer for too long and no question of it did, although a smaller one
+would do.
+
+expect: test FAILED
+first: runik/sqlite
+shows: :a_slow_table_gets_small_pieces()] slowly
+
+--- a/runik/adapter.odin
++++ b/runik/adapter.odin
+@@ -185,10 +185,7 @@
+ // say_too_slow is `say_lost` for a turn whose change is not saved because it took longer than it may. A piece of a stream is made
+ // again with less then, and nobody has to hear of it.
+ say_too_slow :: proc(t: ^Turn, why: string) {
+-	t.is_too_large = true
+-	if !is_made_again(t) {
+-		say_lost(why)
+-	}
++	say_lost(why)
+ }
+ 
+ // memory_of is where the answers of a turn go. It lasts until the turn is over.

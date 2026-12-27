@@ -1,0 +1,17 @@
+A cookie with a new login goes out with the Cache-Control of the contract, and stays in the cache of the browser.
+
+expect: test FAILED
+first: runik
+shows: :a_new_login_is_in_no_cache()] /mine/on
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -303,7 +303,7 @@
+ 			http.set_header(ctx, header[0], header[1])
+ 		}
+ 	}
+-	if t.out.is_secret {
++	if false {
+ 		http.set_header(ctx, .Cache_Control, "no-store") // whatever the contract says: a new cookie goes out with this answer
+ 	}
+ 	if r.content != "" || t.out.is_file {

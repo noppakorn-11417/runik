@@ -1,0 +1,18 @@
+An answer breaks off, and the rows that a step has made for its pieces are in no record. Whoever plays it again has others.
+
+expect: test FAILED
+first: runik
+shows: :the_rows_of_half_a_stream_are_in_the_record()] GET /fails?rows=2
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -337,9 +337,6 @@
+ @(private = "file")
+ break_off :: proc(p: ^Pipe, status: int) {
+ 	p.is_over = true
+-	if p.app.record != nil {
+-		record_stream(p, nil)
+-	}
+ 	say(p, int(p.ctx.res.status), fmt.tprintf("it broke off with a %d", status))
+ 	http.connection_break_off(p.ctx)
+ }

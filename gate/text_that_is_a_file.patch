@@ -1,0 +1,17 @@
+A part that says it is any bytes, and has no name, is a text here and a file for others.
+
+expect: test FAILED
+first: runik
+shows: title: this is a file, and the field takes none
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -285,7 +285,7 @@
+ 		return true, true
+ 	}
+ 	kind, _, _ := strings.partition(part.content_type, ";")
+-	if is_file || strings.equal_fold(strings.trim_space(kind), "application/octet-stream") { // which is a file for some, also without a name
++	if _ = kind; is_file { // which is a file for some, also without a name
+ 		return false, wrong(reader, "this is a file, and the field takes none")
+ 	}
+ 	if says_other_letters(part.content_type, part.contents) {

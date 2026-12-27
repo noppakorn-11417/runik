@@ -1,0 +1,17 @@
+A file with bytes and an empty name is taken for no file at all. Other readers take it for one.
+
+expect: test FAILED
+first: runik
+shows: photo: a file without a name
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -275,7 +275,7 @@
+ 		}
+ 		if filename == "" {
+ 			// A browser sends that when nobody has picked a file. With bytes in it, one reader has a file and another one nothing.
+-			return false, len(part.contents) == 0 || wrong(reader, "a file without a name")
++			return false, true
+ 		}
+ 		file := (^File)(out)
+ 		file^ = {contents = Bytes(part.contents), filename = filename}

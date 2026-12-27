@@ -1,0 +1,17 @@
+A piece gets larger although the last one took half a second already, and holds what it has changed for as long.
+
+expect: test FAILED
+first: runik/postgres
+shows: :a_slow_table_gets_small_pieces()] 0s: a piece has
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -383,7 +383,7 @@
+ 	if flow.cut != .As_It_Comes || r.pieces == .Bytes {
+ 		return
+ 	}
+-	if took := time.tick_diff(t.began, tick_now()); took > A_WHILE {
++	if took := time.tick_diff(t.began, tick_now()); took > 1000 * A_WHILE {
+ 		room = min(room, int(i64(flow.count) * i64(A_WHILE) / i64(took)))
+ 	}
+ 	if r.stream == .Out {

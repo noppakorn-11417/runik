@@ -1,0 +1,17 @@
+An app does not open when an operation with a form gets all headers, although ./generate has written it.
+
+expect: test FAILED
+first: runik
+shows: :bad_forms_are_named()] expected open
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -320,7 +320,7 @@
+ 		switch {
+ 		case place == "body":
+ 			return fmt.aprintf("%s: a form has fields with names, so the body cannot be one value", fields.names[i])
+-		case place == "" && type.id != File && !is_one_value(type):
++		case type.id != File && !is_one_value(type):
+ 			return fmt.aprintf("%s: a field of a form is one value, a runik.File, or a list of these", fields.names[i])
+ 		}
+ 	}

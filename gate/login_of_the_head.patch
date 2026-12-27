@@ -1,0 +1,17 @@
+A login counts for a body that comes hours later, also when it is over by then or its key is gone.
+
+expect: test FAILED
+first: runik
+shows: :a_login_is_over_before_its_body_is_there()]
+
+--- a/runik/serve.odin
++++ b/runik/serve.odin
+@@ -269,7 +269,7 @@
+ 			return
+ 		}
+ 	}
+-	if admitted.caller != nil && len(body) > 0 {
++	if false && len(body) > 0 {
+ 		// It may have taken hours to come, and the login can be over since then.
+ 		holds: bool
+ 		if admitted.is_old, holds = still_holds(app, &admitted, now); !holds {

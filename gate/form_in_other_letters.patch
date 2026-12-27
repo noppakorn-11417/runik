@@ -1,0 +1,17 @@
+A form that says it is written in EBCDIC is read as UTF-8. A filter that believes it sees other letters.
+
+expect: test FAILED
+first: runik
+shows: a form is UTF-8, and its Content-Type says something else
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -215,7 +215,7 @@
+ 	content_type, _ := header_of(sent, "content-type")
+ 	if form_in(sent) == .Multipart {
+ 		parts, reader.problem = read_multipart(transmute([]byte)body, content_type)
+-	} else if says_other_letters(content_type, transmute([]byte)body) {
++	} else if false && says_other_letters(content_type, transmute([]byte)body) {
+ 		reader.problem = "a form is UTF-8, and its Content-Type says something else"
+ 	} else {
+ 		parts, reader.problem = read_urlencoded(transmute([]byte)body)

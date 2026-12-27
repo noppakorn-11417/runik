@@ -1,0 +1,17 @@
+A stream goes on when there is no memory left for it.
+
+expect: test FAILED
+first: runik
+shows: those that are left hold
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -271,7 +271,7 @@
+ 	keeps := cap(p.rest) + size_of_memory(&p.kept[0]) + size_of_memory(&p.kept[1])
+ 	http.hold(keeps - p.counted)
+ 	p.counted = keeps
+-	return http.has_room(keeps + http.arena_size(&p.own) + http.arena_size(&p.piece), has_begun = p.is_open || p.route.stream == .In && p.turns > 0)
++	return true
+ }
+ 
+ @(private = "file")

@@ -12,6 +12,7 @@ shows: are kept for one client that reads nothing
  MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
 -MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
 +MOST_WAITING    :: 32 * mem.Megabyte // so much waits for a client that does not read, and then it is not read either
+ PONGS_WAITING   :: mem.Kilobyte      // while less waits, every ping has a pong of its own
  IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
  AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
  

@@ -1,0 +1,17 @@
+A 304 does not say that the answer depends on Accept-Encoding, and has another ETag than the answer that it stands for.
+
+expect: test FAILED
+first: runik
+shows: :a_client_that_has_it_hears_only_that()] expected says(again) to be
+
+--- a/runik/headers.odin
++++ b/runik/headers.odin
+@@ -324,7 +324,7 @@
+ 	if !t.out.is_secret && http.is_not_modified(ctx) {
+ 		if !t.out.is_file {
+ 			body, content := what_goes_out(t.out)
+-			coding_for(ctx, content, len(body)) // so that it says the same as the answer that the client has
++			_, _ = content, body // so that it says the same as the answer that the client has
+ 		}
+ 		t.out = {status = 304}
+ 	}

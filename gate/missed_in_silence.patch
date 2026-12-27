@@ -7,11 +7,11 @@ shows: expected hear(listens) to be closed 4503
 
 --- a/runik/turn.odin
 +++ b/runik/turn.odin
-@@ -528,7 +528,6 @@
- 			if t.kept {
+@@ -562,7 +562,6 @@
+ 				is_later := t.flow != nil && t.flow.turns > 0
  				if step == .Lost {
- 					unavailable(t, "the database did not answer, so the change may not be saved")
+ 					unavailable(t, "the database did not answer, so this piece may not be saved. Those before it are" if is_later else "the database did not answer, so the change may not be saved")
 -					tell_others(t, UNSURE)
  				} else {
- 					unavailable(t, "the database did not take the change, so nothing is saved")
+ 					unavailable(t, "the database did not take this piece, so it is not saved. Those before it are" if is_later else "the database did not take the change, so nothing is saved")
  				}

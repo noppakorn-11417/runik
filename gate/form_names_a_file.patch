@@ -6,13 +6,12 @@ shows: :what_does_not_fit_into_a_field_is_named()] /filled/7
 
 --- a/runik/bind.odin
 +++ b/runik/bind.odin
-@@ -244,9 +244,6 @@
- 			file.content_type = part.content_type
- 		}
+@@ -285,7 +285,7 @@
  		return true, true
--	}
--	if is_file {
--		return false, wrong(reader, "this is a file, and the field takes none")
  	}
- 	text := string(part.contents)
- 	if is_text(type) {
+ 	kind, _, _ := strings.partition(part.content_type, ";")
+-	if is_file || strings.equal_fold(strings.trim_space(kind), "application/octet-stream") { // which is a file for some, also without a name
++	if strings.equal_fold(strings.trim_space(kind), "application/octet-stream") { // which is a file for some, also without a name
+ 		return false, wrong(reader, "this is a file, and the field takes none")
+ 	}
+ 	if says_other_letters(part.content_type, part.contents) {

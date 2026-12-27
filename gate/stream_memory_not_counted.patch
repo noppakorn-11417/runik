@@ -1,0 +1,17 @@
+What a stream keeps from one piece to the next is in no count, so many slow clients fill the memory.
+
+expect: test FAILED
+first: runik
+shows: :what_a_stream_keeps_is_counted()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -269,8 +269,6 @@
+ @(private = "file")
+ has_room :: proc(p: ^Pipe) -> bool {
+ 	keeps := cap(p.rest) + size_of_memory(&p.kept[0]) + size_of_memory(&p.kept[1])
+-	http.hold(keeps - p.counted)
+-	p.counted = keeps
+ 	return http.has_room(keeps + http.arena_size(&p.own) + http.arena_size(&p.piece), has_begun = p.is_open || p.route.stream == .In && p.turns > 0)
+ }
+ 

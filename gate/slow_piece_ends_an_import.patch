@@ -1,0 +1,16 @@
+An import fails for good when a piece takes Postgres longer than a question may, although a smaller one would do.
+
+expect: test FAILED
+first: runik/postgres
+shows: :a_slow_table_gets_small_pieces()] 200ms
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -1101,7 +1101,6 @@
+ 			return .Again
+ 		}
+ 		q.problem = fmt.aprintf("it took longer than %v, and the database stopped it", h.turn.app.patience)
+-		q.is_too_large = true
+ 	}
+ 	return .Lost if is_cut(h.fault) else .Refused
+ }

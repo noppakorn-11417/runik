@@ -1,0 +1,17 @@
+Whoever has a part of their answer may hold no more than somebody new. So each one that comes in last ends one that has begun.
+
+expect: test FAILED
+first: runik
+shows: :what_a_stream_keeps_is_counted()]
+
+--- a/runik/http/server.odin
++++ b/runik/http/server.odin
+@@ -386,7 +386,7 @@
+ has_room :: proc(own: int, more := 0, has_begun := false) -> bool {
+ 	most := _td.s.opts.memory
+ 	if own + more > 2 * ARENA_SIZE {
+-		most = most / 4 * 3 if has_begun else most / 2
++		most = most / 2
+ 	}
+ 	others := _td.held - own
+ 	if others <= most {

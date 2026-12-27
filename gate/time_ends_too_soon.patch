@@ -1,0 +1,17 @@
+A header cannot have a time after the year 2262, so an answer that is good until the end of 9999 is a 500.
+
+expect: test FAILED
+first: runik
+shows: :a_time_in_a_header()] 9999-12-31T23:59:59Z
+
+--- a/runik/time.odin
++++ b/runik/time.odin
+@@ -173,7 +173,7 @@
+ 	}
+ 	day := datetime.Ordinal(days) + unix_epoch()
+ 	date, err := datetime.ordinal_to_date(day)
+-	if err != .None || date.year < 1 || date.year > 9999 {
++	if err != .None || date.year < 1 || date.year > 2262 {
+ 		return
+ 	}
+ 	seconds := rest / SECOND

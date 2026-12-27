@@ -1,0 +1,17 @@
+A browser asks whether a page of a site that --origin names may get a file of web, and hears nothing about that.
+
+expect: test FAILED
+first: runik
+shows: :a_site_that_is_named_may_call()] /login.html
+
+--- a/runik/cookie.odin
++++ b/runik/cookie.odin
+@@ -146,7 +146,7 @@
+ 		return false
+ 	}
+ 	if allow == "" {
+-		if web_file(app, ctx) == nil {
++		if true {
+ 			return false
+ 		}
+ 		allow = WHAT_A_FILE_CAN_DO

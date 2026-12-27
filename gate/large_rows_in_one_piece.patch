@@ -1,0 +1,17 @@
+The first piece of an answer has a hundred rows, also when each of them is a picture, and all of it waits for the client.
+
+expect: test FAILED
+first: runik
+shows: :a_piece_of_large_rows_gets_smaller()] a piece has
+
+--- a/runik/stream.odin
++++ b/runik/stream.odin
+@@ -263,7 +263,7 @@
+ 	if t.out.page = write_piece(t, rows); t.out.fault != "" {
+ 		return false
+ 	}
+-	if flow.cut == .As_It_Comes && r.pieces != .Bytes && len(t.out.page) > 2 * A_PIECE && rows.len > 1 && flow.count > 1 {
++	if flow.cut == .As_It_Comes && r.pieces != .Bytes && false && rows.len > 1 && flow.count > 1 {
+ 		fail_too_large(t, "its rows are large") // so nobody hears of this, and it is made again with fewer of them
+ 		return false
+ 	}

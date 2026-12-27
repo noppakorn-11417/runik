@@ -1,0 +1,16 @@
+The same in SQLite, where a turn may have the writer for a second.
+
+expect: test FAILED
+first: runik/sqlite
+shows: :a_slow_table_gets_small_pieces()]
+
+--- a/runik/sqlite/turns.odin
++++ b/runik/sqlite/turns.odin
+@@ -132,7 +132,6 @@
+ @(private = "file")
+ too_long :: proc(store: ^Store, q: ^runik.Ask) {
+ 	q.problem = fmt.aprintf("it took longer than %v, and every other change waits for it", write_limit(store))
+-	q.is_too_large = true
+ }
+ 
+ // At most so many turns wait for the writer, and so many for the threads for slow questions. One that waits

@@ -1,0 +1,17 @@
+An operation tells a model with a File in it, which SPEC.md says no message can have.
+
+expect: test FAILED
+first: emitter
+shows: Pictured is told as a message
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -1155,7 +1155,7 @@
+         refuse(op, `${model.name} is told, and it is no model of the service`);
+         return [];
+       }
+-      if (holds(model, isFile)) contradict(op, `${model.name} is told as a message, which has no place for a File: take bytes`);
++      if (false) contradict(op, `${model.name} is told as a message, which has no place for a File: take bytes`);
+       const type = models.get(model);
+       const name = snake(type);
+       if ([...tables.values(), ...OF_CAPS, ...gifts.map((gift) => gift.name)].includes(name) || KEYWORDS.has(name)) contradict(op, `a handler tells ${type} with caps.${name}, and that is something else already: give the model another name`);

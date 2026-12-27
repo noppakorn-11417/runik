@@ -1,0 +1,17 @@
+The first question of a turn gets all of its rows at once. With 16 rows of 10 MB that is all the memory of a small container,
+before the turn hears that it may not read so much.
+
+expect: test FAILED
+first: runik/postgres
+shows: :rows_come_in_pieces()] GET /lines
+
+--- a/runik/postgres/line.odin
++++ b/runik/postgres/line.odin
+@@ -733,7 +733,6 @@
+ 			if nothing += 1; nothing > 1 {
+ 				break
+ 			}
+-			ask_for_pieces(line)
+ 			continue
+ 		}
+ 		nothing = 0

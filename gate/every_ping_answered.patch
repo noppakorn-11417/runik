@@ -2,15 +2,15 @@ Every ping gets its pong. A client that sends nothing else and never reads fills
 
 expect: test FAILED
 first: runik/live
-shows: :only_the_last_ping_is_answered()] 1000 pings have
+shows: :many_pings_have_few_pongs()] 1000 pings have
 
 --- a/runik/live/connection.odin
 +++ b/runik/live/connection.odin
-@@ -238,9 +238,6 @@
+@@ -239,9 +239,6 @@
  		case .Ping:
- 			// Only the last one needs an answer when several came (RFC 6455, 5.5.3), so it takes the place of a pong that has
- 			// not gone yet. Otherwise a client that sends pings and reads nothing fills the memory.
--			if waiting(c) >= int(c.pong) {
+ 			// When much waits already, this pong takes the place of the last one, because only the last ping needs an answer
+ 			// (RFC 6455, 5.5.3). Otherwise a client that sends pings and reads nothing fills the memory.
+-			if waiting(c) >= PONGS_WAITING {
 -				c.out.end -= u32(c.pong)
 -			}
  			put(c, .Pong, event.payload)

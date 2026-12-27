@@ -1,0 +1,17 @@
+A field that comes twice is taken when the first one was empty. Whoever goes by the first one sees something else.
+
+expect: test FAILED
+first: runik
+shows: title=a&count=&count=5
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -248,7 +248,7 @@
+ 			is_there = read_form_value(reader, part, t.elem, room_for_next(list, &rooms[i], t)) or_return
+ 			pop(&reader.path)
+ 			list.len += int(is_there)
+-		} else if given[i] || came[i] {
++		} else if given[i] {
+ 			return wrong(reader, "given twice")
+ 		} else {
+ 			is_there = read_form_value(reader, part, type, out) or_return

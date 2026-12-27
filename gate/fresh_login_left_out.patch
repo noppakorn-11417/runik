@@ -6,12 +6,12 @@ shows: :a_client_that_has_it_hears_only_that()]
 
 --- a/runik/headers.odin
 +++ b/runik/headers.odin
-@@ -271,7 +271,7 @@
+@@ -321,7 +321,7 @@
  		http.set_header(ctx, .Cache_Control, "no-cache") // it is there to be asked for again
  	}
  	ctx.res.status = .OK
 -	if !t.out.is_secret && http.is_not_modified(ctx) {
 +	if http.is_not_modified(ctx) {
- 		t.out = {status = 304}
- 	}
- }
+ 		if !t.out.is_file {
+ 			body, content := what_goes_out(t.out)
+ 			coding_for(ctx, content, len(body)) // so that it says the same as the answer that the client has

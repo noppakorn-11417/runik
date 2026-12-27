@@ -1,0 +1,17 @@
+A HEAD of a stream runs a step that makes a row, and no record has it.
+
+expect: test FAILED
+first: runik
+shows: :the_rows_of_half_a_stream_are_in_the_record()] HEAD /fails?rows=2
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -326,7 +326,7 @@
+ @(private = "file")
+ end_answer :: proc(p: ^Pipe, t: ^Turn) {
+ 	p.is_over = true
+-	if p.app.record != nil {
++	if p.app.record != nil && t != nil {
+ 		record_stream(p, t)
+ 	}
+ 	say(p, int(p.ctx.res.status))

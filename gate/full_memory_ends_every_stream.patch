@@ -1,0 +1,19 @@
+What a stream has goes back only when its connection has ended. Until then it counts, so when the memory is full, all streams
+break off one after the other, where turning a new one away is enough.
+
+expect: test FAILED
+first: runik
+shows: :what_a_stream_keeps_is_counted()]
+
+--- a/runik/pipe.odin
++++ b/runik/pipe.odin
+@@ -351,6 +351,9 @@
+ // one of them is enough.
+ @(private = "file")
+ give_back :: proc(p: ^Pipe) {
++	if true {
++		return
++	}
+ 	forget_turn(p) // it lies in p.own
+ 	free_memory(&p.kept[0])
+ 	free_memory(&p.kept[1])

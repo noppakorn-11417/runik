@@ -1,0 +1,17 @@
+A browser sends .5 as somebody has typed it, and gets a 400 for it.
+
+expect: test FAILED
+first: runik
+shows: :a_form_gives_the_input_of_json()] expected send(
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -299,7 +299,7 @@
+ 	} else if _, is_box := runtime.type_info_base(type).variant.(^runtime.Type_Info_Boolean); is_box && text == "on" {
+ 		text = "true"
+ 	} else {
+-		text = typed_number(text, type)
++		text = text
+ 	}
+ 	return true, read_url_text(reader, text, type, out)
+ }

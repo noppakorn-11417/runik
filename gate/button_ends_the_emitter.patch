@@ -1,0 +1,17 @@
+./generate crashes when a form has nothing in it but a button.
+
+expect: test FAILED
+first: emitter
+shows: a contract that uses everything comes out as expected
+
+--- a/runik-tsp/src/openapi.js
++++ b/runik-tsp/src/openapi.js
+@@ -182,7 +182,7 @@
+       continue;
+     }
+     if (input.some(({ from, type }) => from === "body" && canBeEmpty(type))) operation.requestBody.required = false;
+-    if (form && operation.requestBody) describeForm(document, operation.requestBody.content, input); // one with a button alone has no body
++    if (form) describeForm(document, operation.requestBody.content, input); // one with a button alone has no body
+     if (streamsIn) {
+       describeStream(operation.requestBody.content, pieces);
+       operation.requestBody.required = false;

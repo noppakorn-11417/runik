@@ -1,9 +1,9 @@
 #!/bin/sh
 # Shows that ./check catches each kind of bad change, and at which step.
 # Every gate/*.patch is applied to a copy of the project. Its header names the steps that must
-# complain, no more and no fewer, and a text a reader of the output must see. When tests have to notice it that come
-# late, its header has `first:` with their package and the flags they need, or with the app whose stories they are, and they
-# run before the others. That saves minutes.
+# complain, no more and no fewer, and a text that must be in what they say. ./check prints the beginning of that, and
+# build/check.json has all of it. When tests have to notice it that come late, its header has `first:` with their package and
+# the flags they need, or with the app whose stories they are, and they run before the others. That saves minutes.
 #
 #   ./gate/run [gate/page.patch ...]     default all of them
 #   ./gate/run 2/4                       the second of four parts, as CI runs them next to each other
@@ -52,7 +52,7 @@ for change; do
 	want=$(sed -n 's/^expect: //p' "$change")
 	got=$(sed -nE 's/^([a-z]+) +(WAITS|FAILED).*/\1 \2/p' "$work/out" | paste -sd, - | sed 's/,/, /g')
 	shows=$(sed -n 's/^shows: //p' "$change")
-	if [ "$got" = "$want" ] && grep -qF -- "$shows" "$work/out"; then
+	if [ "$got" = "$want" ] && grep -qF -- "$shows" "$work/out" "$copy/build/check.json"; then
 		echo "ok     $change: $got"
 	else
 		echo "FAILED $change: wanted $want, got ${got:-nothing}"

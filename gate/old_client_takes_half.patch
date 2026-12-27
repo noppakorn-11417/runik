@@ -1,0 +1,16 @@
+An answer that breaks off ends in order for a client of HTTP/1.0, which takes what it has for the whole of it.
+
+expect: test FAILED
+first: runik
+shows: :an_answer_that_goes_wrong_breaks_off()]
+
+--- a/runik/http/server.odin
++++ b/runik/http/server.odin
+@@ -1224,7 +1224,6 @@
+ 	c := _connection_of_context(ctx)
+ 	if c.req.line.version == {1, 0} && c.socket != {} {
+ 		let_go(c.socket)
+-		c._breaks_off = true
+ 	}
+ 	connection_close(c)
+ }

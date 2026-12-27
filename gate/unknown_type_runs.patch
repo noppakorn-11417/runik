@@ -1,0 +1,17 @@
+Only the types that somebody has thought of go into a sandbox. Chromium shows text/xsl as XML, and runs the scripts in it.
+
+expect: test FAILED
+first: runik
+shows: :a_file_is_no_page_of_the_app()] text/xsl
+
+--- a/runik/file.odin
++++ b/runik/file.odin
+@@ -64,7 +64,7 @@
+ 	case "text/plain", "text/csv", "application/json", "application/pdf", ANY_BYTES:
+ 		return true
+ 	}
+-	return false
++	return second != "html" && !strings.has_suffix(second, "xml")
+ }
+ 
+ // MOST_NAME is how many bytes of a name go out, and of a type. No disk keeps a longer name.

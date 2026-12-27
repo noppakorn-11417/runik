@@ -1,0 +1,17 @@
+Of ten pings that come at once only the last one gets a pong. Autobahn asks for all of them.
+
+expect: test FAILED
+first: runik/live
+shows: :many_pings_have_few_pongs()] ping 1 of ten has
+
+--- a/runik/live/connection.odin
++++ b/runik/live/connection.odin
+@@ -239,7 +239,7 @@
+ 		case .Ping:
+ 			// When much waits already, this pong takes the place of the last one, because only the last ping needs an answer
+ 			// (RFC 6455, 5.5.3). Otherwise a client that sends pings and reads nothing fills the memory.
+-			if waiting(c) >= PONGS_WAITING {
++			if waiting(c) >= int(c.pong) {
+ 				c.out.end -= u32(c.pong)
+ 			}
+ 			put(c, .Pong, event.payload)

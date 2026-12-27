@@ -1,0 +1,17 @@
+A request says twice what its body is, and the app goes by one of them. A proxy in front may have gone by the other one.
+
+expect: test FAILED
+first: runik
+shows: :what_does_not_fit_into_a_field_is_named()] expected out.response to be
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -113,7 +113,7 @@
+ 	}
+ 	// The body comes first, so that a field of the query in it is named as such, and not as given twice.
+ 	if text, is_there := body.?; is_there {
+-		if _, count := header_of(sent, "content-type"); count > 1 {
++		if _, count := header_of(sent, "content-type"); count > 2 {
+ 			return wrong(reader, "the body has two types: Content-Type is there twice") // and a proxy may have gone by the other one
+ 		}
+ 		if r.form && form_in(sent) != .None {

@@ -1,0 +1,17 @@
+A contract has a path with Thai letters. A browser sends them in another form, so every request for it is a 404.
+
+expect: test FAILED
+first: emitter
+shows: a path has letters, digits and
+
+--- a/runik-tsp/src/read.js
++++ b/runik-tsp/src/read.js
+@@ -959,7 +959,7 @@
+         if (parts.indexOf(part) < i) contradict(op, `the path has ${part} twice, and a request gives it one value`);
+       } else if (part.startsWith(":")) {
+         refuse(op, `${part}: a parameter is written as {${part.slice(1) || "name"}}`);
+-      } else if (!/^([A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-F]{2})*$/.test(part)) {
++      } else if (part.includes("?")) {
+         // The path of a request is compared as it comes, and a browser sends such letters as %E0%B8%84.
+         refuse(op, `${part}: a path has letters, digits and . _ ~ ! $ & ' ( ) * + , ; = : @ -, and everything else as it is sent: ${encodeURI(part).replace(/[?#]/g, encodeURIComponent)}`);
+       }

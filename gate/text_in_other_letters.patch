@@ -1,0 +1,17 @@
+The same for one text of a form.
+
+expect: test FAILED
+first: runik
+shows: title: a text is UTF-8, and its Content-Type says something else
+
+--- a/runik/bind.odin
++++ b/runik/bind.odin
+@@ -288,7 +288,7 @@
+ 	if is_file || strings.equal_fold(strings.trim_space(kind), "application/octet-stream") { // which is a file for some, also without a name
+ 		return false, wrong(reader, "this is a file, and the field takes none")
+ 	}
+-	if says_other_letters(part.content_type, part.contents) {
++	if false && says_other_letters(part.content_type, part.contents) {
+ 		return false, wrong(reader, "a text is UTF-8, and its Content-Type says something else")
+ 	}
+ 	text := string(part.contents)
