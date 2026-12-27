@@ -1158,20 +1158,29 @@ a_thread_gives_no_more_than_it_has :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
-// Several pings that came at once have one answer, and it is for the last of them. A client that sends pings and never reads
-// would fill the memory with pongs otherwise.
+// Every ping has its pong, in their order, also when some came at once. When they are many, only the last one is sure of it: a
+// client that sends pings and never reads would fill the memory with pongs otherwise.
 @(test)
-only_the_last_ping_is_answered :: proc(t: ^testing.T) {
+many_pings_have_few_pongs :: proc(t: ^testing.T) {
 	trial: Trial
 	start(&trial)
 	defer stop(t, &trial)
 	c := connect(t, &trial)
 	defer hang_up(&c)
-	MANY_PINGS :: 1000
 	all: [dynamic]u8
 	defer delete(all)
+	for i in 1 ..= 10 {
+		append(&all, ..frame(PING, transmute([]u8)fmt.tprintf("payload-%d", i)))
+	}
+	say(&c, all[:])
+	for i in 1 ..= 10 {
+		event := hear(&c)
+		testing.expectf(t, event.kind == .Pong && string(event.payload) == fmt.tprintf("payload-%d", i), "ping %d of ten has %v with %q", i, event.kind, event.payload)
+	}
+	MANY_PINGS :: 1000
+	clear(&all)
 	for i in 1 ..= MANY_PINGS {
-		append(&all, ..frame(PING, transmute([]u8)fmt.tprint(i)))
+		append(&all, ..frame(PING, transmute([]u8)fmt.tprintf("%40d", i)))
 	}
 	append(&all, ..frame(TEXT, transmute([]u8)string("a word")))
 	say(&c, all[:])
@@ -1185,8 +1194,8 @@ only_the_last_ping_is_answered :: proc(t: ^testing.T) {
 		pongs += 1
 		last = strings.clone(string(event.payload), context.temp_allocator)
 	}
-	testing.expectf(t, pongs < MANY_PINGS / 10, "%d pings have %d answers", MANY_PINGS, pongs)
-	testing.expect_value(t, last, fmt.tprint(MANY_PINGS))
+	testing.expectf(t, pongs < MANY_PINGS / 2, "%d pings have %d answers", MANY_PINGS, pongs)
+	testing.expect_value(t, last, fmt.tprintf("%40d", MANY_PINGS))
 	// One that comes alone has its own.
 	for word in ([]string{"one", "two", ""}) {
 		say(&c, frame(PING, transmute([]u8)word))

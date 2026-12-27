@@ -63,6 +63,7 @@ Address :: struct {
 // A longer message ends the connection with 1009. Autobahn sends up to 16 MB, so it needs a build with another limit.
 MOST_IN_MESSAGE :: #config(LIVE_MOST_IN_MESSAGE, mem.Megabyte)
 MOST_WAITING    :: mem.Megabyte      // so much waits for a client that does not read, and then it is not read either
+PONGS_WAITING   :: mem.Kilobyte      // while less waits, every ping has a pong of its own
 IN_A_ROW        :: 16                // so many messages of one connection, and then the others have their turn
 AT_ONCE         :: 64 * mem.Kilobyte // what waits goes out when it is so much, although more is on its way
 BYTES_A_SECOND  :: 500               // so slowly may a message come at least, as the body of a request
@@ -236,9 +237,9 @@ answer_all :: proc(c: ^Connection) {
 			c.flags += {.Busy}
 			c.address.on_message(c, event.opcode, event.payload)
 		case .Ping:
-			// Only the last one needs an answer when several came (RFC 6455, 5.5.3), so it takes the place of a pong that has
-			// not gone yet. Otherwise a client that sends pings and reads nothing fills the memory.
-			if waiting(c) >= int(c.pong) {
+			// When much waits already, this pong takes the place of the last one, because only the last ping needs an answer
+			// (RFC 6455, 5.5.3). Otherwise a client that sends pings and reads nothing fills the memory.
+			if waiting(c) >= PONGS_WAITING {
 				c.out.end -= u32(c.pong)
 			}
 			put(c, .Pong, event.payload)
