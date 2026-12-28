@@ -29,9 +29,9 @@ migrate_command :: proc(contract: proc(app: ^App), directory: string) -> int {
 		fmt.eprintln("set DATABASE_URL to the database to migrate")
 		return 1
 	}
-	applied, problem := the_adapter.migrate(&app, address, migrations)
-	if problem != "" {
-		fmt.eprintln(problem)
+	applied, migration_problem := the_adapter.migrate(&app, address, migrations)
+	if migration_problem != "" {
+		fmt.eprintln(migration_problem)
 		return 1
 	}
 	fmt.printfln("applied %d of %d migrations", applied, len(migrations))
@@ -80,7 +80,7 @@ read_migrations :: proc(directory: string) -> (migrations: []Migration, problem:
 			return nil, fmt.aprintf("%s is empty", file.name)
 		}
 		append(&found, Migration{
-			version  = version,
+			version  = i64(version),
 			name     = file.name,
 			checksum = migration_checksum(text),
 			text     = text,

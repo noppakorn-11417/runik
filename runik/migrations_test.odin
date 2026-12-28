@@ -21,7 +21,7 @@ migration_files_sort_by_version_and_reject_duplicates :: proc(t: ^testing.T) {
 		os.remove(dir)
 	}
 	for path, text in ([][2]string{{first, "select 10;"}, {second, "select 2;"}}) {
-		if write_err := os.write_entire_file(path, text); write_err != nil {
+		if write_err := os.write_entire_file_from_string(path, text); write_err != nil {
 			testing.expectf(t, false, "cannot write test migration: %v", write_err)
 			return
 		}
@@ -35,7 +35,7 @@ migration_files_sort_by_version_and_reject_duplicates :: proc(t: ^testing.T) {
 	testing.expect_value(t, migrations[1].version, i64(10))
 	testing.expect_value(t, migrations[0].checksum, "b1bd6d0bfa373a448021e0b2e8311b967e0e7ff45431b7105668662498cc2067")
 
-	if write_err := os.write_entire_file(duplicate, "select 2;"); write_err != nil {
+	if write_err := os.write_entire_file_from_string(duplicate, "select 2;"); write_err != nil {
 		testing.expectf(t, false, "cannot write duplicate test migration: %v", write_err)
 		return
 	}

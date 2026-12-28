@@ -135,7 +135,7 @@ live_notifications_are_transactional_and_schema_scoped :: proc(t: ^testing.T) {
 	live_poll(&listener, 50 * time.Millisecond)
 	testing.expect_value(t, pq.notifies(listener.conn), (^PGnotify)(nil))
 	testing.expect_value(t, sql(&sender, "commit").err.message, "")
-	var notification: ^PGnotify
+	notification: ^PGnotify
 	for _ in 0 ..< 20 {
 		if !live_poll(&listener, 100*time.Millisecond) {
 			break
