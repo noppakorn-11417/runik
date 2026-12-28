@@ -20,8 +20,8 @@ migration_files_sort_by_version_and_reject_duplicates :: proc(t: ^testing.T) {
 		os.remove(duplicate)
 		os.remove(dir)
 	}
-	for path, text in ([][2]string{{first, "select 10;"}, {second, "select 2;"}}) {
-		if write_err := os.write_entire_file_from_string(path, text); write_err != nil {
+	for migration in ([][2]string{{first, "select 10;"}, {second, "select 2;"}}) {
+		if write_err := os.write_entire_file_from_string(migration[0], migration[1]); write_err != nil {
 			testing.expectf(t, false, "cannot write test migration: %v", write_err)
 			return
 		}
