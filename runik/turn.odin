@@ -104,6 +104,7 @@ Turn :: struct {
 	judge:    proc(t: ^Turn) -> (keep: bool), // decides whether what the handler changed stays
 	writes:   []Write, // what it changed
 	kept:     bool,
+	live_sent: bool, // the adapter put its Live messages in the same transaction as the change
 	attempt:  Attempt,
 	needed:   int, // bytes that the handler took in the sandbox, in its last run
 	// Its log and its random numbers, see log.odin and chance.odin. A handler that starts again keeps the seed.
@@ -192,10 +193,18 @@ open :: proc(app: ^App, contract: proc(app: ^App), address := "", module: []byte
 	if problem = read_contract(app, contract, module); problem != "" {
 		return
 	}
+	has_live := false
+	for route in app.routes {
+		if route.hears != nil {
+			has_live = true
+			break
+		}
+	}
+	needs_adapter := len(app.tables) > 0 || (has_live && the_adapter != nil && the_adapter.publish != nil)
 	switch {
 	case too_many_adapters:
 		return "an app has one database, and this program was built with two adapters"
-	case len(app.tables) == 0 || app.no_database:
+	case app.no_database || !needs_adapter:
 		return "" // nothing to keep, so nothing is opened
 	case the_adapter == nil:
 		return `the contract has tables, and the app has no database: name one in contract.tsp, as in @database("...")`
@@ -626,7 +635,7 @@ again :: proc(t: ^Turn) {
 from_nothing :: proc(t: ^Turn) {
 	clear(&t.heard)
 	clear(&t.tells)
-	t.told_size = 0
+	t.told_size, t.live_sent = 0, false
 	for &answer in t.given {
 		answer = nil // the rows it came from may be others now
 	}

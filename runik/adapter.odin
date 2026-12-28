@@ -35,9 +35,13 @@ Adapter :: struct {
 	// learned when it is first asked, there and when app.learns is set. Any other app refuses it.
 	open:   proc(app: ^App, address: string) -> (problem: string),
 	close:  proc(app: ^App),
+	// migrate applies explicit SQL migrations. It may be nil for an adapter without migration support.
+	migrate: proc(app: ^App, address: string, migrations: []Migration) -> (applied: int, problem: string),
 	begin:  proc(t: ^Turn) -> Step,
 	ask:    proc(t: ^Turn, q: ^Ask) -> Step,
 	finish: proc(t: ^Turn, keep: bool) -> Step,
+	// publish distributes committed Live messages when the adapter owns delivery.
+	publish: proc(app: ^App, tellings: []Live_Message),
 	// leave is for a thread that had turns and may end now, with its event loop. It comes back when nothing of the
 	// adapter is on its way to that loop any more. It may be nil.
 	leave:  proc(app: ^App),
@@ -46,6 +50,31 @@ Adapter :: struct {
 	describe: proc(app: ^App, route: ^Route, query: ^Query) -> Description,
 	// Without this no story, replay or record can run on the database.
 	trying: ^Trying,
+}
+
+// Migration is one ordered, user-supplied SQL change.
+Migration :: struct {
+	version:  i64,
+	name:     string,
+	checksum: string,
+	text:     string,
+}
+
+// Live_Message is a committed message for a room, or a close code for listeners that may have missed one.
+Live_Message :: struct {
+	room: string,
+	text: string,
+	code: u16,
+}
+
+// live_messages returns the messages a turn is allowed to publish after it succeeds.
+live_messages :: proc(t: ^Turn) -> []Live_Message {
+	context.allocator = t.memory
+	messages := make([]Live_Message, t.told)
+	for telling, i in t.tells[:t.told] {
+		messages[i] = {room = telling.room, text = telling.text}
+	}
+	return messages
 }
 
 // Trying is what stories, `replay`, `serve --record` and ./fuzz need besides. It is only called for a store

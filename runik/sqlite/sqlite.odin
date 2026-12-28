@@ -27,6 +27,7 @@ adapter := runik.Adapter {
 	name     = "sqlite",
 	open     = open,
 	close    = close,
+	migrate  = migrate,
 	begin    = begin,
 	ask      = ask,
 	finish   = finish,

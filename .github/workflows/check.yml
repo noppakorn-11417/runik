@@ -72,6 +72,8 @@ jobs:
           key: ${{ steps.pins.outputs.key }}
       - &setup
         run: ./setup
+      - name: Verify setup pins
+        run: ./setup --check
       - name: Keep the compiler for later runs, also when ./check fails
         if: steps.odin.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -147,6 +149,78 @@ jobs:
           tools/fuzz/build.sh form
           tools/fuzz/go.sh form 60
 
+  postgres-17:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: runik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d runik_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
+      LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
+    steps:
+      - *checkout
+      - *llvm
+      - *pins
+      - *odin
+      - *setup
+      - *npm
+      - name: Check SQL apps on PostgreSQL 17
+        run: |
+          worst=0
+          for app in notes shop arena teams; do
+            code=0
+            ./check --strict "$app" || code=$?
+            [ "$code" = 0 ] || [ "$code" = 2 ] || worst=1
+          done
+          exit "$worst"
+
+  postgres-18:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: runik_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d runik_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      RUNIK_TEST_DATABASE: postgres://ci:ci@127.0.0.1:5432/runik_test
+      LLVM_CONFIG: /usr/lib/llvm-18/bin/llvm-config
+    steps:
+      - *checkout
+      - *llvm
+      - *pins
+      - *odin
+      - *setup
+      - *npm
+      - name: Check SQL apps on PostgreSQL 18.7
+        run: |
+          worst=0
+          for app in notes shop arena teams; do
+            code=0
+            ./check --strict "$app" || code=$?
+            [ "$code" = 0 ] || [ "$code" = 2 ] || worst=1
+          done
+          exit "$worst"
+
   gate:
     needs: check
     if: needs.check.outputs.framework == 'yes'
@@ -166,3 +240,81 @@ jobs:
       - *setup
       - *npm
       - run: ./gate/run ${{ matrix.part }}/4
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install LLVM and build tools
+        run: |
+          brew install llvm@22 lld@22 libpq node@22
+          echo "$(brew --prefix llvm@22)/bin" >>"$GITHUB_PATH"
+          echo "$(brew --prefix node@22)/bin" >>"$GITHUB_PATH"
+      - name: Read setup pins
+        id: pins
+        run: |
+          LLVM_CONFIG="$(brew --prefix llvm@22)/bin/llvm-config"
+          LLVM_VERSION="$("$LLVM_CONFIG" --version)"
+          echo "key=odin-${{ hashFiles('setup') }}-llvm-$LLVM_VERSION-${{ runner.arch }}" >>"$GITHUB_OUTPUT"
+      - name: Take the setup cache of an earlier run
+        id: odin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .odin
+          key: ${{ steps.pins.outputs.key }}
+      - run: ./setup
+      - run: ./setup --check
+      - name: Keep setup for later runs
+        if: steps.odin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .odin
+          key: ${{ steps.pins.outputs.key }}
+      - run: npm ci --no-fund --no-audit
+      - name: Check the database-free example
+        run: ./check --strict hello
+
+  wsl-debian:
+    # This is a supported WSL2 developer environment test, not native Windows support.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Install Debian through WSL
+        shell: pwsh
+        run: |
+          wsl --update
+          wsl --install --distribution Debian --no-launch
+      - name: Setup Debian and check the database-free example
+        shell: pwsh
+        run: |
+          $repository = "${{ github.server_url }}/${{ github.repository }}"
+          $sha = "${{ github.sha }}"
+          wsl --distribution Debian -- apt-get update -q
+          wsl --distribution Debian -- apt-get install -yq --no-install-recommends build-essential clang llvm-dev lld libclang-rt-dev libpq5 curl git openssl tar ca-certificates
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; nvm install 22.18.0"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; mkdir -p ~/src; rm -rf ~/src/runik; git clone '$repository' ~/src/runik; git -C ~/src/runik checkout '$sha'"
+          wsl --distribution Debian -- bash -lc "set -euo pipefail; source ~/.nvm/nvm.sh; cd ~/src/runik; export LLVM_CONFIG=`$(command -v llvm-config); ./setup; ./setup --check; npm ci --no-fund --no-audit; ./check --strict hello"
+
+  generator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.18.0", "24.11.0"]
+    steps:
+      - *checkout
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-fund --no-audit
+      - name: Compile a contract with the pinned TypeSpec emitter
+        run: |
+          mkdir -p build/compat
+          node_modules/.bin/tsp compile apps/notes/contract.tsp --emit runik-tsp \
+            --option "runik-tsp.emitter-output-dir=$PWD/build/compat" \
+            --option "runik-tsp.runik=../../runik"

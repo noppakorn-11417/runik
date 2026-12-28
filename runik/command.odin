@@ -27,6 +27,7 @@ USAGE :: `usage:
   serve [port]          answer HTTP on 127.0.0.1 (default port 8080). An app with tables keeps its rows in
                         the database that DATABASE_URL names. The handlers run in the sandbox, so this
                         program has to have their module inside, as ./release builds it
+  migrate <directory>   apply ordered SQL migrations from <directory> to the database in DATABASE_URL
     --address <address> answer on another address of this machine, such as 0.0.0.0 in a container or ::1.
                         Whatever can reach the address can use every operation that needs no login
     --token-keys <file> the keys of the tokens, for an app that has logins: one in each line, as the
@@ -152,6 +153,8 @@ command :: proc(contract: proc(app: ^App), args: []string) -> (exit_code: int) {
 	switch {
 	case name == "serve":
 		problem = serve_command(contract, o)
+	case name == "migrate" && argument != "":
+		return migrate_command(contract, argument)
 	case name == "stories" && argument != "":
 		return 0 if stories(contract, argument, o.memory) == 0 else 1
 	case name == "replay" && argument != "":

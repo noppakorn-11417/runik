@@ -21,6 +21,56 @@ import "core:thread"
 import "core:time"
 
 @(test)
+sql_migrations_apply_atomically_and_check_applied_files :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path := file_for("migrations")
+	defer remove_files(path)
+	app: runik.App
+	first := runik.Migration{
+		version = 1,
+		name = "0001_base.sql",
+		text = "create table migration_base (value text); insert into migration_base values ('base');",
+	}
+	first.checksum = "checksum-one"
+	failed := runik.Migration{
+		version = 2,
+		name = "0002_partial.sql",
+		text = "create table migration_partial (value text); select * from missing_migration_table;",
+	}
+	failed.checksum = "checksum-failed"
+	broken := [?]runik.Migration{first, failed}
+	applied, problem := migrate(&app, path, broken[:])
+	testing.expect(t, problem != "", "a failing migration was accepted")
+	testing.expect_value(t, applied, 0)
+	testing.expect_value(t, look(t, path, "select name from sqlite_master where name = 'migration_base'"), "")
+	testing.expect_value(t, look(t, path, "select name from sqlite_master where name = 'runik_migrations'"), "")
+
+	applied, problem = migrate(&app, path, []runik.Migration{first})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 1)
+	applied, problem = migrate(&app, path, []runik.Migration{first})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 0)
+
+	changed := first
+	changed.text += " "
+	changed.checksum = "checksum-changed"
+	_, problem = migrate(&app, path, []runik.Migration{changed})
+	testing.expect(t, strings.contains(problem, "applied migration"), "an edited migration was accepted")
+
+	second := runik.Migration{
+		version = 2,
+		name = "0002_partial.sql",
+		text = "create table migration_partial (value text);",
+	}
+	second.checksum = "checksum-two"
+	applied, problem = migrate(&app, path, []runik.Migration{first, second})
+	testing.expect_value(t, problem, "")
+	testing.expect_value(t, applied, 1)
+	testing.expect_value(t, look(t, path, "select name from sqlite_master where name = 'migration_partial'"), "migration_partial")
+}
+
+@(test)
 the_words :: proc(t: ^testing.T) {
 	suite.words(t, "")
 }

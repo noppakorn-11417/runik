@@ -90,19 +90,50 @@ tell_when_saved :: proc(t: ^Turn, type: typeid, what: rawptr) -> (goes_on: bool)
 // whether it was saved.
 @(private)
 tell_others :: proc(t: ^Turn, code: u16 = 0) {
-	if t.told == 0 || t.app.hub == nil || !live.is_heard(t.app.hub) {
+	app := t.app
+	if t.told == 0 || (app.hub == nil || !live.is_heard(app.hub)) && (app.adapter == nil || app.adapter.publish == nil) {
 		return
 	}
 	context.allocator, context.temp_allocator = t.memory, t.memory
-	tellings := make([]live.Telling, t.told)
-	for telling, i in t.tells[:t.told] {
-		tellings[i] = {
-			room = telling.room,
-			text = telling.text if code == 0 else "",
-			code = code,
+	tellings := live_messages(t)
+	if code != 0 {
+		for &telling in tellings {
+			telling.text = ""
+			telling.code = code
 		}
 	}
-	live.tell(t.app.hub, tellings)
+	if app.adapter == nil || app.adapter.publish == nil {
+		if app.hub != nil && live.is_heard(app.hub) {
+			local := make([]live.Telling, len(tellings))
+			for telling, i in tellings {
+				local[i] = {room = telling.room, text = telling.text, code = telling.code}
+			}
+			live.tell(app.hub, local)
+		}
+	}
+	if app.adapter != nil && app.adapter.publish != nil && (!t.live_sent || code != 0) {
+		app.adapter.publish(app, tellings)
+	}
+}
+
+// receive_live passes a message from another process to this process's listeners.
+receive_live :: proc(app: ^App, message: Live_Message) {
+	if app.hub == nil {
+		return
+	}
+	arena: runtime.Arena
+	defer runtime.arena_destroy(&arena)
+	previous, previous_temp := context.allocator, context.temp_allocator
+	context.allocator = runtime.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	defer {
+		context.allocator, context.temp_allocator = previous, previous_temp
+	}
+	if message.room == "" && message.code != 0 {
+		live.close_all(app.hub, message.code)
+		return
+	}
+	live.tell(app.hub, []live.Telling{{room = message.room, text = message.text, code = message.code}})
 }
 
 // room_of is the name of the room at the address of an operation, for an input of it or for something that is told there.
