@@ -1,0 +1,16 @@
+Whoever has a WebSocket no longer counts where skadi decides which thread gets the next client. So all of them can end up on one.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.who_comes_goes_where_fewer_are
+shows: it is where four are, and not where 0 are
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -319,7 +319,6 @@
+ 		here.idle = n
+ 	}
+ 	if n := http.guest_connections(); n != here.besides {
+-		skadi.have_besides(here.loop, n)
+ 		here.besides = n
+ 	}
+ 	// A timer that goes away makes the next one later. Then this thread comes once for nothing, which costs less than to set another each time.

@@ -2,7 +2,6 @@
 package runik
 
 import "core:fmt"
-import http "http"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -95,7 +94,7 @@ contract_that_looks_again :: proc(app: ^App) {
 @(private)
 With_Keys :: struct {
 	app:     App,
-	server:  ^http.Server,
+	server:  ^Served,
 	is_open: sync.Sema,
 	thread:  ^thread.Thread,
 	dir:     string,
@@ -128,19 +127,25 @@ start_with_keys :: proc(t: ^testing.T, w: ^With_Keys, keys: ..paseto.Local_Key, 
 	w.thread = thread.create_and_start_with_poly_data(w, proc(w: ^With_Keys) {
 		@(thread_local) mine: ^With_Keys
 		mine = w
-		problem := serve(&w.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&w.app, nil, 0, proc(server: ^Served) {
 			mine.server = server
 			sync.post(&mine.is_open)
 		}, token_keys = w.path)
 		fmt.assertf(problem == "", "%s", problem)
 	})
 	sync.wait(&w.is_open)
-	sync.one_shot_event_wait(&w.server.serve) // it is open before it has its threads, and some tests look into them
+	sync.one_shot_event_wait(&w.server.guest.serve) // it is open before it has its threads, and some tests look into them
 }
 
 @(private)
 stop_with_keys :: proc(w: ^With_Keys) {
-	http.shutdown_async(w.server)
+	end_serving(w.server)
+	is_over_with_keys(w)
+}
+
+// is_over_with_keys is for a server that somebody has ended already.
+@(private)
+is_over_with_keys :: proc(w: ^With_Keys) {
 	thread.join(w.thread)
 	thread.destroy(w.thread)
 	close(&w.app)
@@ -260,7 +265,8 @@ a_body_waits_for_the_login :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(fits, "HTTP/1.1 204 "), fits)
 }
 
-// A body can take hours to come. When the login is over by then, nothing is done with it.
+// A body can take hours to come. When the login is over by then, nothing is done with it. Somebody looks at the login of a long one
+// before it comes, and at that of a short one only then.
 @(test)
 a_login_is_over_before_its_body_is_there :: proc(t: ^testing.T) {
 	@(static) w: With_Keys
@@ -271,18 +277,20 @@ a_login_is_over_before_its_body_is_there :: proc(t: ^testing.T) {
 	defer context.allocator = lasting // before stop_with_keys, which gives back what start_with_keys took
 	context.allocator = context.temp_allocator
 	short, long := sealed_with(old, life = 2 * time.Second), sealed_with(old) // the first one ends by itself
-	sockets: [2]net.TCP_Socket
-	for token, i in ([]string{short, long}) {
+	sockets: [4]net.TCP_Socket
+	ends := [4]string{`:"a"}`, `:"a"}`, strings.concatenate({`:"a"}`, strings.repeat(" ", 20_000)}), ""}
+	ends[3] = ends[2]
+	for token, i in ([]string{short, long, short, long}) {
 		sockets[i], _ = net.dial_tcp(net.IP4_Loopback, w.server.endpoint.port)
-		net.send_tcp(sockets[i], transmute([]byte)fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: 12\r\n\r\n{{\"nick\"", token))
+		net.send_tcp(sockets[i], transmute([]byte)fmt.tprintf("POST /upload HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n{{\"nick\"", token, 7 + len(ends[i])))
 	}
-	time.sleep(100 * time.Millisecond) // until both of them are let in
+	time.sleep(100 * time.Millisecond) // until the two with a long body are let in
 	write_keys(&w, new)
 	for i := 0; i < 200 && (is_let_in(&w, short) || is_let_in(&w, long)); i += 1 {
 		time.sleep(50 * time.Millisecond)
 	}
 	for socket, i in sockets {
-		net.send_tcp(socket, transmute([]byte)string(`:"a"}`))
+		net.send_tcp(socket, transmute([]byte)ends[i])
 		answer := rest_of(socket)
 		testing.expectf(t, strings.has_prefix(answer, "HTTP/1.1 401 "), "body %d: %s", i, answer)
 	}

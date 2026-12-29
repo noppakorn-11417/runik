@@ -1,6 +1,6 @@
 #+vet explicit-allocators
 // Altered: this folder is core:http/server of Odin, release dev-2026-12a (commit 0cb00f88), without its examples
-// and main.odin, and with Odin's LICENSE. It has eleven changes, and goes once Odin has them or something like
+// and main.odin, and with Odin's LICENSE. It has twelve changes, and goes once Odin has them or something like
 // them: then runik imports core:http/server again.
 //
 //   - HTTPS: `Options.tls` and `Options.tls_port` serve a second port, or the first, through a provider of
@@ -27,6 +27,8 @@
 //   - A connection that `connection_detach` gave away goes on to count until `connection_over`, and hears from
 //     `Options.thread_closing` that its thread wants to end. `lend` in arena.odin gives it memory.
 //   - `is_not_modified` in respond.odin tells whether the client has an answer already, also for one that is no file.
+//   - Another server can have the port and the threads, and give this one requests that it has read, or whole connections:
+//     see guest.odin.
 package http_server
 
 import "base:intrinsics"
@@ -116,8 +118,10 @@ Options :: struct {
 	// Says how much memory the kernel has in use for all sockets, in bytes. nil when nobody can say. See `_watch_kernel`.
 	kept_by_kernel: proc() -> int,
 	// Invoked on every server thread when that is too much. Whoever has taken connections over with `connection_detach` ends those
-	// here for which `kept_by_kernel_for` is more than `share`, after `let_go`.
+	// here for which `kept_by_kernel_for` is more than `share`, after `let_go`. So does a host with its own.
 	let_go_of_the_heaviest: proc(share: int),
+	// How many connections a host has on all of its threads, see guest.odin.
+	connections_of_host: proc() -> int,
 	// For a test: what `confirmed_by_client` says in place of the kernel.
 	confirmed_by_client: proc(socket: nbio.TCP_Socket) -> int,
 
@@ -195,7 +199,7 @@ _limits_apply_defaults :: proc(l: ^Limits, def: Limits) {
 	}
 }
 
-@(private="file")
+@(private)
 _options_apply_defaults :: proc(opts: ^Options) {
 	_limits_apply_defaults(&opts.request_limits, DEFAULT_HEADERS_LIMITS)
 	_limits_apply_defaults(&opts.body_limits, DEFAULT_BODY_LIMITS)
@@ -263,7 +267,7 @@ _thread_count :: proc(s: ^Server) -> int {
 	return max(1, s.opts.thread_count > 0 ? s.opts.thread_count : os.get_processor_core_count())
 }
 
-@(private="file")
+@(private)
 _listen_on :: proc(s: ^Server, l: int, port: int) -> (socket: nbio.TCP_Socket, endpoint: Endpoint, err: Listen_Error) {
 	endpoint = {
 		s.opts.address != nil ? s.opts.address : DEFAULT_ADDRESS,
@@ -357,6 +361,8 @@ Thread :: struct {
 	pooled:             int, // bytes in free_arenas
 	freed:              int, // bytes of blocks that malloc has again, since the last `_give_memory_back`
 	is_full:            bool, // it said that there is no room
+	visits:             ^Visit, // one that nobody has, see guest.odin
+	visiting:           int, // so many that somebody has
 }
 
 // What a connection takes besides the memory of its request: here, in the kernel and in OpenSSL. 5 KB and 32 KB on Linux.
@@ -426,6 +432,11 @@ _most_in_kernel :: proc(s: ^Server) -> int {
 	return s.opts.memory * len(s.threads) / 2
 }
 
+@(private="file")
+_connections_in_all :: proc(s: ^Server) -> int {
+	return sync.atomic_load_explicit(&s._connections, .Relaxed) + (s.opts.connections_of_host() if s.opts.connections_of_host != nil else 0)
+}
+
 // _watch_kernel has this thread look at the kernel from now on, when there are enough connections.
 @(private="file")
 _watch_kernel :: proc() {
@@ -433,7 +444,7 @@ _watch_kernel :: proc() {
 	if _td.curr_look != nil || s.opts.kept_by_kernel == nil {
 		return
 	}
-	if sync.atomic_load_explicit(&s._connections, .Relaxed) > _most_in_kernel(s) / MOST_FOR_ONE {
+	if _connections_in_all(s) > _most_in_kernel(s) / MOST_FOR_ONE {
 		_td.curr_look = nbio.timeout(LOOKS_AGAIN, _look_at_kernel)
 	}
 }
@@ -453,7 +464,7 @@ _look_at_kernel :: proc(_: ^nbio.Operation) {
 		if !sync.atomic_exchange(&s._said_too_much, true) {
 			log.warnf("the kernel has %M in use for what clients have sent too fast or do not take, and may have %M. Those with the most of it lose their connection", kept, most)
 		}
-		_let_go_of_the_heaviest(most / max(sync.atomic_load_explicit(&s._connections, .Relaxed), 1))
+		_let_go_of_the_heaviest(most / max(_connections_in_all(s), 1))
 	} else if kept <= most / 2 {
 		sync.atomic_store(&s._said_too_much, false)
 	}
@@ -550,6 +561,8 @@ Connection :: struct {
 	_destroy_flag:     ^_Destroy_Flag,
 	_graceful_close:   bool,
 	_breaks_off:       bool, // see connection_break_off
+	_visit:            ^Visit, // when somebody else has read the request and sends the answer, see guest.odin
+	_early:            _Early, // what a host had received of it, see guest.odin
 	_tls:              ^_Tls, // nil on a plain connection
 	holds:             int, // see CONNECTION_HOLDS
 	transaction_arena: Arena,
@@ -719,6 +732,7 @@ Response :: struct {
 	},
 	_content_type:   u8, // 0 = unset, otherwise u8(Mime_Type) + 1
 	_close_announced: bool, // `Connection: close` was written in the heading, so the connection must be closed.
+	body_stays:      bool, // the body lies where it is for as long as the server runs, so a host does not have to copy it
 }
 
 #assert(len(Mime_Type) < 255)
@@ -802,11 +816,13 @@ response_defer_with_data :: proc(ctx: ^Ctx, data: $T, deferred: proc(ctx: ^Ctx, 
 @(thread_local)
 _td: ^Thread
 
-@(private="file")
-_setup_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
+// _make_threads makes what each thread has, and no thread.
+@(private)
+_make_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
 	s.threads = make([]Thread, _thread_count(s), s.allocator) or_return
 
 	for &server_thread, i in s.threads {
+		server_thread.s, server_thread.id = s, i + 1
 		xar.init(&server_thread.connections, s.allocator)
 		server_thread.doors = {s.socket, s.tls_socket}
 		for doors, l in s._doors {
@@ -815,33 +831,31 @@ _setup_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
 			}
 		}
 	}
+	return nil
+}
 
-	for &server_thread, i in s.threads[1:] {
+@(private="file")
+_setup_threads :: proc(s: ^Server) -> runtime.Allocator_Error {
+	_make_threads(s) or_return
+	for &server_thread in s.threads[1:] {
 		sync.wait_group_add(&s.running_threads, 1)
-		server_thread.thread = thread.create_and_start_with_poly_data3(s, &server_thread, i+2, _server_thread, context)
+		server_thread.thread = thread.create_and_start_with_poly_data2(s, &server_thread, _server_thread, context)
 		if server_thread.thread == nil {
 			sync.wait_group_done(&s.running_threads)
 			return .Out_Of_Memory
 		}
 	}
-
-	main_thread := &s.threads[0]
-	main_thread.id = 1
-	main_thread.s = s
-	_td = main_thread
-
+	_td = &s.threads[0]
 	return nil
 }
 
 @(private="file")
-_server_thread :: proc(s: ^Server, thread: ^Thread, id: int) {
+_server_thread :: proc(s: ^Server, thread: ^Thread) {
 	defer sync.wait_group_done(&s.running_threads)
 	defer if context.temp_allocator.procedure == runtime.default_temp_allocator_proc {
 		runtime.default_temp_allocator_destroy(auto_cast context.temp_allocator.data)
 	}
 
-	thread.s = s
-	thread.id = id
 	_td = thread
 	defer _td = nil
 
@@ -858,7 +872,7 @@ _server_thread :: proc(s: ^Server, thread: ^Thread, id: int) {
 	_server_thread_serve(thread)
 }
 
-@(private="file")
+@(private)
 _tick :: proc(timeout: time.Duration = nbio.NO_TIMEOUT) -> nbio.General_Error {
 	err := nbio.tick(timeout)
 	when ODIN_OS != .Linux && ODIN_OS != .Windows {
@@ -917,8 +931,9 @@ _connection_is_idle :: proc(c: ^Connection) -> bool {
 	return _is_scanning_request_line(c) && c.scanner.read_head == c.scanner.write_head && c.res._sends == 0
 }
 
-@(private="file")
-_server_thread_shutdown :: proc(thread: ^Thread) {
+// _thread_closes takes in nobody new, and lets go of everybody who has nothing to do.
+@(private)
+_thread_closes :: proc(thread: ^Thread) {
 	for &ops in thread.accepts {
 		for &op in ops {
 			nbio.remove(op)
@@ -942,6 +957,29 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	if thread.s.opts.thread_closing != nil {
 		thread.s.opts.thread_closing()
 	}
+}
+
+// _let_go_of_all closes the connections that are still there, whatever they are doing.
+@(private)
+_let_go_of_all :: proc(thread: ^Thread) {
+	if thread.active_connections == 0 {
+		return
+	}
+	iter := xar.freelist_iterator(&thread.connections)
+	for c, _ in xar.freelist_iterate_by_ptr(&iter) {
+		sock, t := c.socket, c._tls
+		_connection_release(c)
+		if t != nil {
+			_close_socket(sock, t)
+		} else if sock != {} {
+			net.close(sock)
+		}
+	}
+}
+
+@(private="file")
+_server_thread_shutdown :: proc(thread: ^Thread) {
+	_thread_closes(thread)
 
 	drain_err := false
 	for _connections_of(thread) > 0 {
@@ -955,18 +993,7 @@ _server_thread_shutdown :: proc(thread: ^Thread) {
 	}
 
 	if drain_err {
-		if thread.active_connections > 0 {
-			iter := xar.freelist_iterator(&thread.connections)
-			for c, _ in xar.freelist_iterate_by_ptr(&iter) {
-				sock, t := c.socket, c._tls
-				_connection_release(c)
-				if t != nil {
-					_close_socket(sock, t)
-				} else if sock != {} {
-					net.close(sock)
-				}
-			}
-		}
+		_let_go_of_all(thread)
 	} else {
 		if err := _tick(timeout = 0); err != nil {
 			_server_record_err(thread.s, err)
@@ -1047,7 +1074,7 @@ ACCEPT_RETRY_DELAY :: 50 * time.Millisecond
 // An accept gives one connection per tick, so with long ticks a single one leaves connections waiting.
 // Threads with no more connections than the average keep several in flight, the others one, which also
 // keeps the connections spread evenly over the threads.
-@(private="file")
+@(private)
 _arm_accepts :: proc(thread: ^Thread) {
 	n := 1
 	average := _average_connections(thread.s)
@@ -1135,7 +1162,7 @@ LONG_LINE :: 128
 @(private="file")
 BUSY :: 512
 
-@(private="file")
+@(private)
 _connections_of :: #force_inline proc(thread: ^Thread) -> int {
 	return thread.active_connections + thread.detached
 }
@@ -1150,12 +1177,13 @@ _is_tls :: proc(s: ^Server, l: int) -> bool {
 	return s.opts.tls.vtable != nil && (l == 1 || s.opts.tls_port == nil)
 }
 
-@(private="file")
-_take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint) {
+// _take_in counts a connection from now on, unless there is no room for one more: then it is closed, and this gives nil.
+@(private)
+_take_in :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint) -> ^Connection {
 	if thread.held > thread.s.opts.memory {
 		_say_full()
 		nbio.close(client)
-		return
+		return nil
 	}
 	_watch_kernel()
 	is_tls := _is_tls(thread.s, l)
@@ -1167,7 +1195,7 @@ _take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint
 	if err != nil {
 		log.errorf("http[t=%v][c=%v]: msg=\"failed to push connection\", err=%v", thread.id, client, err)
 		nbio.close(client)
-		return
+		return nil
 	}
 	thread.active_connections += 1
 	thread.held += c.holds
@@ -1177,11 +1205,19 @@ _take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint
 	when ODIN_OS == .Windows {
 		_ = net.set_option(c.socket, .TCP_Nodelay, b32(true))
 	}
-	if is_tls {
+	return c
+}
+
+@(private="file")
+_take :: proc(thread: ^Thread, l: int, client: nbio.TCP_Socket, remote: Endpoint) {
+	c := _take_in(thread, l, client, remote)
+	switch {
+	case c == nil:
+	case _is_tls(thread.s, l):
 		_tls_accept(c)
-		return
+	case:
+		_serve_connection(c)
 	}
-	_serve_connection(c)
 }
 
 @(private="file")
@@ -1344,7 +1380,7 @@ _connection_on_recv_canceled :: proc(c: ^Connection) {
 	}
 }
 
-@(private="file")
+@(private)
 _connection_run_deferred :: proc(c: ^Connection) {
 	if len(c.res._deferred) == 0 {
 		return
@@ -1373,6 +1409,7 @@ _connection_release :: proc(c: ^Connection) {
 	}
 	c.curr_recv = nil
 	c.scanner.scan = {}
+	_forget_early(c)
 	for flag := c._destroy_flag; flag != nil; flag = flag.prev {
 		flag.destroyed = true
 	}
@@ -1395,6 +1432,11 @@ _connection_release :: proc(c: ^Connection) {
 
 @(private)
 _connection_abort :: proc(c: ^Connection, skip_graceful := true) {
+	if c._visit != nil {
+		c.res.status = .Internal_Server_Error
+		_visit_over(c._visit, nil)
+		return
+	}
 	c.scanner.scan = {}
 	c.res._state   = .Error
 	_check_send_done(c, skip_graceful = skip_graceful)
@@ -1428,7 +1470,11 @@ _connection_destroy :: proc(c: ^Connection) {
 
 @(require_results)
 remote_endpoint :: proc(ctx: ^Ctx) -> nbio.Endpoint {
-	return _connection_of_context(ctx).remote
+	c := _connection_of_context(ctx)
+	if c.remote == {} && c._visit == nil { // it came from a host. A visit has no connection that could be asked
+		c.remote = net.peer_endpoint(c.socket) or_else {}
+	}
+	return c.remote
 }
 
 /*
@@ -1454,13 +1500,14 @@ connection_detach :: proc(ctx: ^Ctx, allocator := context.allocator) -> (socket:
 	assert(allocator.data != &c.temp_arena && allocator.data != &c.transaction_arena, "cannot allocate detached buffer from connection's arena")
 
 	unread := c.scanner.buf[c.scanner.read_head:c.scanner.write_head]
-	if len(unread) > 0 {
-		buffered, err = make([]byte, len(unread), allocator)
+	if len(unread) + len(c._early.rest) > 0 {
+		buffered, err = make([]byte, len(unread) + len(c._early.rest), allocator)
 		if err != nil {
 			_connection_destroy(c)
 			return
 		}
 		copy(buffered, unread)
+		copy(buffered[len(unread):], c._early.rest)
 	}
 
 	socket = c.socket
@@ -1923,18 +1970,7 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		_prep_shutdown_op(s)
 	}
 
-	// Accepted connections inherit it, which saves a system call for each one. Not on Windows.
-	when ODIN_OS != .Windows {
-		_ = net.set_option(s.socket, .TCP_Nodelay, b32(true))
-		if s.tls_socket != {} {
-			_ = net.set_option(s.tls_socket, .TCP_Nodelay, b32(true))
-		}
-		for doors in s._doors {
-			for door in doors {
-				_ = net.set_option(door, .TCP_Nodelay, b32(true))
-			}
-		}
-	}
+	_doors_without_delay(s)
 
 	if thread_err := _setup_threads(s); thread_err != nil {
 		return General_Error.Allocation_Failed
@@ -1950,6 +1986,24 @@ serve :: proc(s: ^Server, socket: nbio.TCP_Socket = {}) -> (err: Serve_Error) {
 		thread.yield()
 	}
 	return s._serve_err
+}
+
+// _doors_without_delay sets TCP_NODELAY where clients come in. Their connections inherit it, which saves a system call for each one.
+// Not on Windows.
+@(private)
+_doors_without_delay :: proc(s: ^Server) {
+	when ODIN_OS != .Windows {
+		for socket in ([2]nbio.TCP_Socket{s.socket, s.tls_socket}) {
+			if socket != {} {
+				_ = net.set_option(socket, .TCP_Nodelay, b32(true))
+			}
+		}
+		for doors in s._doors {
+			for door in doors {
+				_ = net.set_option(door, .TCP_Nodelay, b32(true))
+			}
+		}
+	}
 }
 
 /*
@@ -2396,7 +2450,7 @@ _response_must_close :: proc(c: ^Connection) -> bool {
 	return false
 }
 
-@(private="file")
+@(private)
 _date_update :: proc(_: ^nbio.Operation) {
 	_td.curr_date = nbio.timeout(time.Second, _date_update)
 	date_write(_td.date[:], nbio.now())

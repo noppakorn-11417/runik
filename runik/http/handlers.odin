@@ -196,6 +196,10 @@ bounded-memory streaming, use `body` directly instead.
 */
 body_parser :: proc(ctx: ^Ctx, next: []Handler) {
 	assert(len(next) > 0, "body_parser requires a non-empty next handler chain")
+	if visit_of(ctx) != nil {
+		handle(next, ctx) // it is there already
+		return
+	}
 	s, add_err := context_add(ctx, _Body_Parser_State{
 		next       = next,
 		is_chunked = _request_is_chunked(&ctx.req),
@@ -249,6 +253,9 @@ beyond the response or before mutating.
 */
 @(require_results)
 body_parser_collect :: proc(ctx: ^Ctx, allocator := context.temp_allocator, loc := #caller_location) -> ([]byte, bool) {
+	if v := visit_of(ctx); v != nil {
+		return v.body, true
+	}
 	state := context_get(ctx, _Body_Parser_State)
 	if state == nil {
 		return nil, false

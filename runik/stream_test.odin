@@ -538,7 +538,7 @@ a_piece_of_large_rows_gets_smaller :: proc(t: ^testing.T) {
 settles :: proc(w: ^With_Keys, least, most: int) -> (held: int, ok: bool) {
 	good := 0
 	for _ in 0 ..< 2000 {
-		held = sync.atomic_load(&w.server.threads[0].held)
+		held = sync.atomic_load(&w.server.guest.threads[0].held)
 		good = good + 1 if held >= least && held <= most else 0
 		if good == 30 {
 			return held, true
@@ -562,8 +562,8 @@ what_a_stream_keeps_is_counted :: proc(t: ^testing.T) {
 		return // there nobody knows how much it is
 	}
 	// Nobody is sent away for being slow, however busy this machine is, or for what the kernel of Linux keeps for them.
-	w.server.opts.body_limits.min, w.server.opts.response_limits.min = time.Hour, time.Hour
-	w.server.opts.kept_by_kernel = nil
+	w.server.guest.opts.body_limits.min, w.server.guest.opts.response_limits.min = time.Hour, time.Hour
+	w.server.guest.opts.kept_by_kernel = nil
 	clients: [40]net.TCP_Socket
 	come :: proc(w: ^With_Keys, clients: []net.TCP_Socket, text: string) {
 		for &client in clients {
@@ -598,7 +598,7 @@ what_a_stream_keeps_is_counted :: proc(t: ^testing.T) {
 	LIMIT :: 4 << 20
 	ROWS :: 1000 // of 20 KB each, which is more than the buffers of the system take
 	ASKS :: "GET /rows?sizes=20000*%d&key=12 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
-	w.server.opts.memory = LIMIT
+	w.server.guest.opts.memory = LIMIT
 	come(&w, clients[:], fmt.tprintf(ASKS, ROWS))
 	first: [len(clients)][12]byte
 	served := 0
@@ -612,7 +612,7 @@ what_a_stream_keeps_is_counted :: proc(t: ^testing.T) {
 		return
 	}
 	// Now they hold more than the half that a new one needs to be free, and less than three quarters.
-	w.server.opts.memory = held / 10 * 14
+	w.server.guest.opts.memory = held / 10 * 14
 	for &client, i in clients {
 		if string(first[i][:]) == "HTTP/1.1 200" {
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // it is 20 MB, several times
@@ -629,15 +629,15 @@ what_a_stream_keeps_is_counted :: proc(t: ^testing.T) {
 	}
 
 	// All of these have begun, and then there is less room than they hold. When they go on some have to end, and not all of them.
-	w.server.opts.memory = 1 << 30
+	w.server.guest.opts.memory = 1 << 30
 	come(&w, clients[:], fmt.tprintf(ASKS, 3 * ROWS)) // and nobody takes all of it below
 	held, is_so = settles(&w, 2 * LIMIT, max(int))
 	if !testing.expectf(t, is_so, "%d clients take nothing, and %d KB are held", len(clients), held / 1024) {
 		return
 	}
-	w.server.opts.memory = LIMIT
+	w.server.guest.opts.memory = LIMIT
 	taken := make([]byte, 64 * 1024)
-	for round := 0; round < 200 && sync.atomic_load(&w.server.threads[0].held) > LIMIT; round += 1 {
+	for round := 0; round < 200 && sync.atomic_load(&w.server.guest.threads[0].held) > LIMIT; round += 1 {
 		for client in clients {
 			net.recv_tcp(client, taken)
 		}
@@ -704,7 +704,7 @@ nothing_piles_up_for_a_slow_client :: proc(t: ^testing.T) {
 		time.sleep(100 * time.Millisecond)
 	}
 	ahead := sync.atomic_load(&made[KEY])
-	held := sync.atomic_load(&w.server.threads[0].held)
+	held := sync.atomic_load(&w.server.guest.threads[0].held)
 	testing.expectf(t, ahead < SIZE / (256 * 1024) / 2, "%d pieces were made for a client that takes none", ahead)
 	testing.expectf(t, held < 1 << 20, "%d bytes are kept for it", held)
 	body, is_whole := body_of(rest_of(socket))
@@ -760,7 +760,7 @@ a_client_waits_until_a_piece_is_saved :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, sync.atomic_load(&sent) < SIZE >> 21, "%d MB were taken while the first piece was not saved", sent)
 	testing.expect_value(t, sync.atomic_load(&gate.seen), 1)
-	testing.expect(t, sync.atomic_load(&w.server.threads[0].held) < 1 << 20)
+	testing.expect(t, sync.atomic_load(&w.server.guest.threads[0].held) < 1 << 20)
 	sync.post(&gate.open, SIZE) // more than there are pieces
 	answer := rest_of(socket)
 	thread.join(sender)
@@ -818,7 +818,7 @@ a_stream_leaves_nothing_behind :: proc(t: ^testing.T) {
 	// ten seconds it says how much it is.
 	comes_down :: proc(most: int) -> (held: int) {
 		for _ in 0 ..< 1000 {
-			if held = sync.atomic_load(&w.server.threads[0].held); held <= most {
+			if held = sync.atomic_load(&w.server.guest.threads[0].held); held <= most {
 				return
 			}
 			time.sleep(10 * time.Millisecond)

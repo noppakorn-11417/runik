@@ -745,7 +745,7 @@ many_clients_over_http :: proc(t: ^testing.T) {
 	CLIENTS, EACH :: 12, 50
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 		wrong:   int,
 	}
@@ -753,7 +753,7 @@ many_clients_over_http :: proc(t: ^testing.T) {
 	expect_open(t, &running.app)
 	running.app.quiet = true // a line for each of 600 requests would hide what a failing test says
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -791,7 +791,7 @@ many_clients_over_http :: proc(t: ^testing.T) {
 		thread.join(client)
 		thread.destroy(client)
 	}
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	testing.expect_value(t, running.wrong, 0)
@@ -803,13 +803,13 @@ many_clients_over_http :: proc(t: ^testing.T) {
 another_address :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
 	expect_open(t, &running.app)
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, net.IP6_Loopback, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, net.IP6_Loopback, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -831,7 +831,7 @@ another_address :: proc(t: ^testing.T) {
 	}
 	net.close(socket)
 	testing.expectf(t, strings.has_prefix(string(answer[:got]), "HTTP/1.1 200"), "on ::1 it answers %q", answer[:got])
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -848,13 +848,13 @@ another_address :: proc(t: ^testing.T) {
 what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
 	expect_open(t, &running.app)
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -878,7 +878,7 @@ what_the_standard_refuses_is_refused :: proc(t: ^testing.T) {
 		answer := exchange(running.server.endpoint.port, fmt.tprintf("%sConnection: close\r\n\r\n", c[0]))
 		testing.expectf(t, strings.has_prefix(answer, fmt.tprintf("HTTP/1.1 %s ", c[1])), "%q has to give %s, and gives %q", c[0], c[1], answer[:min(len(answer), 40)])
 	}
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -1302,7 +1302,7 @@ closed_sockets_do_not_end_the_server :: proc(t: ^testing.T) {
 https_next_to_http :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 		https:   Https,
 	}
@@ -1319,7 +1319,7 @@ https_next_to_http :: proc(t: ^testing.T) {
 	expect_open(t, &running.app)
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		}, running.https)
@@ -1346,7 +1346,7 @@ https_next_to_http :: proc(t: ^testing.T) {
 		time.sleep(100 * time.Millisecond)
 	}
 	testing.expectf(t, strings.contains(subject, "renewed"), "the new certificate is not taken over: %q", subject)
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -1395,7 +1395,7 @@ rest_of :: proc(socket: net.TCP_Socket) -> string {
 @(private)
 header :: proc(answer, name: string) -> string {
 	head, _, _ := strings.partition(answer, "\r\n\r\n")
-	at := strings.index(head, fmt.tprintf("\r\n%s: ", name))
+	at := strings.index(strings.to_lower(head, context.temp_allocator), strings.to_lower(fmt.tprintf("\r\n%s: ", name), context.temp_allocator))
 	if at < 0 {
 		return ""
 	}
@@ -1408,7 +1408,7 @@ header :: proc(answer, name: string) -> string {
 files_of_web :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
@@ -1419,7 +1419,7 @@ files_of_web :: proc(t: ^testing.T) {
 		route(app, "GET /many", type_of(many_tags), many_tags)
 	})
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -1456,7 +1456,7 @@ files_of_web :: proc(t: ^testing.T) {
 		testing.expectf(t, header(answer, "Content-Encoding") == "" && header(answer, "Vary") == "", "%s answers %q", path, answer)
 	}
 
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -1868,14 +1868,14 @@ a_record_keeps_the_seed :: proc(t: ^testing.T) {
 a_failure_names_its_request :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
 	expect_open(t, &running.app)
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -1900,7 +1900,7 @@ a_failure_names_its_request :: proc(t: ^testing.T) {
 		return string(answer[:])
 	}
 	failed, fine := ask("/dangling"), ask("/items/1")
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -1975,7 +1975,7 @@ decoded :: proc(coding: string, data: string) -> string {
 answers_go_out_as_the_client_takes_them :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
@@ -1986,7 +1986,7 @@ answers_go_out_as_the_client_takes_them :: proc(t: ^testing.T) {
 	})
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -2038,7 +2038,7 @@ answers_go_out_as_the_client_takes_them :: proc(t: ^testing.T) {
 	short := ask_on(port, "GET /search/fixed\r\nAccept-Encoding: br")
 	testing.expectf(t, strings.has_suffix(short, `{"text":"fixed"}`) && header(short, "Content-Encoding") == "" && header(short, "Vary") == "", "%s", short)
 
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)
@@ -2051,7 +2051,7 @@ answers_go_out_as_the_client_takes_them :: proc(t: ^testing.T) {
 files_of_web_go_out_compressed :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
@@ -2061,7 +2061,7 @@ files_of_web_go_out_compressed :: proc(t: ^testing.T) {
 	})
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -2102,7 +2102,7 @@ files_of_web_go_out_compressed :: proc(t: ^testing.T) {
 		testing.expectf(t, header(answer, "Content-Encoding") == "" && header(answer, "Vary") == "", "%s answers %q", path, answer)
 	}
 
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)

@@ -1,0 +1,16 @@
+An address has a quote in it, as curl sends it, and the server in front finds that worse than the one behind it.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.both_servers_answer_the_same
+shows: ---- with skadi in front
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -129,7 +129,6 @@
+ 		request     = http.DEFAULT_BODY_LIMITS.min,
+ 		pace        = http.DEFAULT_BODY_LIMITS.min_rate,
+ 		write       = http.DEFAULT_SEND_LIMITS.min,
+-		loose       = true,
+ 		holds       = may_hold,
+ 		engine      = .Ready when #config(RUNIK_ON_EPOLL, false) else .Best, // the tests run with both
+ 		stop        = 10_000 * time.Hour, // there is no limit for all of them, only those that each has

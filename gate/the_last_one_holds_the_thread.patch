@@ -1,0 +1,16 @@
+The server ends, and a thread goes on to wait for a request that it has answered already.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.the_end_waits_for_the_last_answer
+shows: it does not end
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -287,7 +287,6 @@
+ @(private = "file")
+ after_all :: proc() {
+ 	if here.is_held {
+-		forget_last()
+ 		if http.guest_is_over() {
+ 			here.is_held = false
+ 			skadi.let_go(here.loop)

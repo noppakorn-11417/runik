@@ -1,0 +1,16 @@
+What skadi keeps of requests that are still coming does not count with the rest, so a thread takes in more than it may.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.half_a_body_is_counted
+shows: bytes are counted for 300,000 and 20 connections
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -347,7 +347,6 @@
+ 	if bytes > 0 && !http.has_room(0, bytes) {
+ 		return false
+ 	}
+-	http.hold(bytes)
+ 	return true
+ }
+ 

@@ -409,9 +409,10 @@ test :: proc() -> Step {
 		return exit_code == 0
 	}
 	QUIET := []string{"-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_LOG_LEVEL=error"}
-	// Linux has two ways to wait for the network. An app takes io_uring, and epoll where that is forbidden, as it is in
-	// a container with the usual settings. Of the two runs of each test, this one is on epoll.
-	PLAIN := []string{"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_NBIO_BACKEND=epoll" when ODIN_OS == .Linux else "-define:ODIN_NBIO_BACKEND=auto"}
+	// Linux has two ways to wait for the network: io_uring, and epoll where that is forbidden, as it is in a container with the
+	// usual settings. Of the two runs of each test, this one is on epoll.
+	EPOLL :: "-define:ODIN_NBIO_BACKEND=epoll" when ODIN_OS == .Linux else "-define:ODIN_NBIO_BACKEND=auto"
+	PLAIN := []string{"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", EPOLL}
 	EMITTER := []string{"node", "--test", "--test-reporter=dot", "runik-tsp/test/emitter.test.js"}
 	// stories_of plays the stories of another app than the one that this check is about, when it can be built.
 	stories_of :: proc(problems: ^[dynamic]Problem, app: string) -> (is_built: bool) {
@@ -436,14 +437,15 @@ test :: proc() -> Step {
 		}
 	case:
 		words := strings.split(first, " ", context.allocator) // its package, and the flags that these tests need
-		expect(&problems, odin({ODIN, "test", words[0]}, words[1:], QUIET, STRICT, {"-out:build/first_test"}))
+		expect(&problems, odin({ODIN, "test", words[0]}, words[1:], QUIET, STRICT, {EPOLL} if words[0] == "runik" else nil, {"-out:build/first_test"}))
 	}
 	tests := []string{ODIN, "test", "runik"}
-	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/runik_test"}))
-	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/runik_test_asan"}))
-	// ./dev listens in its own way, and counts the requests, messages and pieces of streams that are on their way.
+	// The server that is in front takes io_uring too, but the one behind it is on epoll in both runs, as ./release builds it.
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-define:RUNIK_ON_EPOLL=true", "-out:build/runik_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {EPOLL, "-out:build/runik_test_asan"}))
+	// ./dev listens in its own way, on io_uring when it can, and counts the requests, messages and pieces of streams that are on their way.
 	AS_DEV :: "-define:ODIN_TEST_NAMES=runik.many_clients_over_http,runik.every_stranger_hears_the_same,runik.a_body_waits_for_the_login,runik.keys_change_while_the_app_runs,runik.a_message_gets_the_answer_of_a_request,runik.a_login_ends_with_the_next_message,runik.an_answer_from_another_thread_comes_back,runik.a_message_leaves_nothing_behind,runik.who_listens_hears_what_is_told,runik.who_listens_is_looked_at_again,runik.a_body_comes_piece_by_piece,runik.an_answer_goes_out_piece_by_piece,runik.pieces_from_another_thread_come_back"
-	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-define:RUNIK_DEV=true", AS_DEV, "-out:build/runik_test_dev"}))
+	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:RUNIK_DEV=true", AS_DEV, "-out:build/runik_test_dev"}))
 	tests = {ODIN, "test", "runik/router_suite"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/router_suite_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/router_suite_test_asan"}))
@@ -456,6 +458,9 @@ test :: proc() -> Step {
 	tests = {ODIN, "test", "runik/ws"}
 	expect(&problems, odin(tests, QUIET, STRICT, {"-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:build/ws_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/ws_test_asan"}))
+	tests = {ODIN, "test", "runik/waits"}
+	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/waits_test"}))
+	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/waits_test_asan"}))
 	tests = {ODIN, "test", "runik/live"}
 	expect(&problems, odin(tests, QUIET, STRICT, PLAIN, {"-out:build/live_test"}))
 	expect(&problems, odin(tests, QUIET, STRICT, ASAN, {"-out:build/live_test_asan"}))

@@ -2,7 +2,7 @@ The memory of every message that has to wait stays until the WebSocket is over.
 
 expect: test FAILED
 first: runik
-shows: expected sync.atomic_load(&w.server.threads[0].held) to be
+shows: expected sync.atomic_load(&w.server.guest.threads[0].held) to be
 
 --- a/runik/messages.odin
 +++ b/runik/messages.odin

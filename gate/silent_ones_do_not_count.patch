@@ -1,0 +1,16 @@
+A connection that says nothing does not count, however many there are.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.half_a_body_is_counted
+shows: bytes are counted for 20 who say nothing
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -315,7 +315,6 @@
+ 		come_again()
+ 	}
+ 	if n := member_of(here.loop).core.live; n != here.idle {
+-		http.hold((n - here.idle) * IDLE_CONNECTION)
+ 		here.idle = n
+ 	}
+ 	if n := http.guest_connections(); n != here.besides {

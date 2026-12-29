@@ -3,7 +3,6 @@ package runik
 
 import "base:runtime"
 import "core:fmt"
-import http "http"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -126,7 +125,7 @@ threads_count_together :: proc(t: ^testing.T) {
 one_too_many_gets_a_429 :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
@@ -136,7 +135,7 @@ one_too_many_gets_a_429 :: proc(t: ^testing.T) {
 	}), "")
 	running.app.quiet = true
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -166,7 +165,7 @@ one_too_many_gets_a_429 :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, strings.has_prefix(ask_on(port, "GET /look"), "HTTP/1.1 200"))
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)

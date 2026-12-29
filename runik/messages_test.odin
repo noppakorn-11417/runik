@@ -604,14 +604,14 @@ a_message_leaves_nothing_behind :: proc(t: ^testing.T) {
 	say_over(client, "egg")
 	testing.expect_value(t, hear(client), "text egg")
 	time.sleep(20 * time.Millisecond) // an answer arrives before its memory is given back
-	before := sync.atomic_load(&w.server.threads[0].held)
+	before := sync.atomic_load(&w.server.guest.threads[0].held)
 	big := strings.repeat("egg", 10_000)
 	for _ in 0 ..< 100 {
 		say_over(client, big)
 		testing.expect(t, hear(client)[len("text "):] == big)
 	}
 	time.sleep(20 * time.Millisecond)
-	testing.expect_value(t, sync.atomic_load(&w.server.threads[0].held), before)
+	testing.expect_value(t, sync.atomic_load(&w.server.guest.threads[0].held), before)
 	when DEV {
 		// An app can change while a WebSocket is open. The requests of the other tests are over at some moment.
 		is_free := false

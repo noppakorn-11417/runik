@@ -113,6 +113,7 @@ answer_with_file :: proc(app: ^App, ctx: ^http.Ctx) -> bool {
 	// A browser asks again every time, and mostly hears 304.
 	http.set_header(ctx, .Cache_Control, "no-cache")
 	add_headers(app, ctx)
+	ctx.res.body_stays = !DEV
 	http.respond_file_content(ctx, file.path, data)
 	return true
 }

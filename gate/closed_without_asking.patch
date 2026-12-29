@@ -6,11 +6,11 @@ shows: :who_has_caught_up_is_asked_first()]
 
 --- a/runik/live/heartbeat.odin
 +++ b/runik/live/heartbeat.odin
-@@ -52,7 +52,7 @@
+@@ -60,7 +60,7 @@
  	switch {
  	case is_alive:
  		c.flags -= {.Asked, .Slow}
--	case .Asked in c.flags, .Slow in c.flags && waits:
+-	case .Asked in c.flags, .Slow in c.flags && has_to_take:
 +	case .Asked in c.flags, .Slow in c.flags:
  		if c.code == 0 {
  			c.code = TOO_SLOW // for the log. The client hears nothing any more

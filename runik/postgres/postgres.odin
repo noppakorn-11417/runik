@@ -11,6 +11,7 @@
 package postgres
 
 import runik ".."
+import "../waits"
 import "base:runtime"
 import "core:c"
 import "core:dynlib"
@@ -759,13 +760,8 @@ close :: proc(app: ^runik.App) {
 		nbio.remove(my.silence)
 		my.expiry, my.silence = nil, nil
 		for line in my.lines {
-			if line.reader != nil {
-				nbio.remove(line.reader)
-			}
-			if line.writer != nil {
-				nbio.remove(line.writer)
-			}
-			line.reader, line.writer = nil, nil
+			waits.give_up(&line.reader)
+			waits.give_up(&line.writer)
 			if line.conn != nil {
 				nbio.disassociate_socket(line.socket)
 			}

@@ -1,0 +1,16 @@
+Somebody hears from the database and asks the event loop of nbio for something. Nobody has a look at that before the thread sleeps.
+
+expect: test FAILED
+first: runik/waits
+shows: :both_loops_say_the_same()]
+
+--- a/runik/waits/waits.odin
++++ b/runik/waits/waits.odin
+@@ -40,7 +40,6 @@
+ 		return {ref = loop.wait_for(here.loop, socket, way, who, call, proc(who: ^T, call: proc(who: ^T, is_late: bool), e: loop.Event) {
+ 				context.allocator = here.memory
+ 				call(who, e == .Late)
+-				here.after()
+ 			}, limit)}
+ 	}
+ 	events := nbio.Poll_Events{.Receive} if way == .In else {.Send}

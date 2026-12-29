@@ -2,6 +2,7 @@
 package http_server
 
 import "core:c"
+import "core:container/queue"
 import "core:nbio"
 import "core:sys/linux"
 import "core:sys/linux/uring"
@@ -109,4 +110,26 @@ _give_memory_back :: proc() {
 	if malloc_trim != nil {
 		malloc_trim(0)
 	}
+}
+
+// _take_from_host makes a socket of the host one of nbio on this thread. A call may not wait for it any more, and its number may have been
+// somebody else's before.
+@(private)
+_take_from_host :: proc(socket: nbio.TCP_Socket) -> bool {
+	FIONBIO :: 0x5421
+	yes: i32 = 1
+	nbio.disassociate_socket(socket)
+	return linux.ioctl(linux.Fd(socket), FIONBIO, uintptr(&yes)) == 0
+}
+
+// guest_descriptor can be read when something has happened in the event loop of nbio on this thread. That one has to be epoll: a ring of
+// io_uring does not say everything.
+guest_descriptor :: proc() -> i32 {
+	return i32(nbio.current_thread_event_loop().epoll.epfd)
+}
+
+// guest_has_more tells whether something waits that only the next guest_round does.
+guest_has_more :: proc() -> bool {
+	l := nbio.current_thread_event_loop()
+	return l.queue.count > 0 || queue.len(l.epoll.completed) > 0 || len(l.epoll.dirty_fds) > 0
 }

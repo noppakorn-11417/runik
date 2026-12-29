@@ -20,6 +20,7 @@ import "core:time"
 
 import http "../http"
 import nbio_tls "../http/nbio_tls"
+import "../waits"
 import "../ws"
 
 // Hub is what the threads of one server share about their WebSockets. `make_hub` fills it.
@@ -105,8 +106,8 @@ Connection :: struct #align (64) {
 	tls:      ^nbio_tls.Connection, // nil without HTTPS
 	address:  ^Address,
 	data:     rawptr,          // of whoever opened it
-	reading:  ^nbio.Operation, // waits until something came
-	writing:  ^nbio.Operation, // waits until the client took something
+	reading:  waits.Wait, // until something came
+	writing:  waits.Wait, // until the client took something
 	codec:    ws.Decoder,      // what came and was not read. Without a buffer when that is nothing
 	out:      Out,             // what waits to go out
 	heard:    i64,             // when something came the last time
@@ -134,7 +135,7 @@ Worker :: struct {
 	each:         i64,                  // so many nanoseconds one of a round took the last time
 	is_due:       bool,                 // that round was asked for
 	now:          i64,                  // the time of what is received
-	tick:         time.Time,            // in which something came the last time
+	round:        i64,                  // of the loop, in which something came the last time
 	came, before: int,                  // for so many in that tick, and in the one before
 	is_closing:   bool,                 // nobody new gets in
 	last_call:    ^nbio.Operation,
@@ -310,7 +311,7 @@ send :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 
 @(private)
 can_send_now :: proc(c: ^Connection) -> bool {
-	return c.tls == nil && c.writing == nil && waiting(c) == 0 && c.flags & {.Must_Leave, .Leaving, .Over} == {}
+	return c.tls == nil && c.writing == {} && waiting(c) == 0 && c.flags & {.Must_Leave, .Leaving, .Over} == {}
 }
 
 // waiting is what the client has not taken yet, in bytes.
@@ -340,7 +341,7 @@ put :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
 // went_from_here sends the last frame of a connection for which there is no memory. So its client hears why it has to go.
 @(private)
 went_from_here :: proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) -> bool {
-	if waiting(c) > 0 || c.writing != nil {
+	if waiting(c) > 0 || c.writing != {} {
 		return false
 	}
 	frame: [ws.MAX_HEADER + 2]u8
@@ -431,9 +432,8 @@ close :: proc(c: ^Connection) {
 		return
 	}
 	c.flags += {.Over}
-	nbio.remove(c.reading)
-	nbio.remove(c.writing)
-	c.reading, c.writing = nil, nil
+	waits.give_up(&c.reading)
+	waits.give_up(&c.writing)
 	go_on_later(c)
 }
 

@@ -86,12 +86,11 @@ kept_by_kernel :: proc() -> int {
 	return pages * int(posix.sysconf(._PAGESIZE))
 }
 
-// serve puts HTTP in front of an app, until somebody shuts the server down. It calls `opened` when it can
-// be reached. Every request is a turn on the thread that brought it, and nothing there waits for anything.
-// Without an address it answers on 127.0.0.1. With `https` the same threads answer HTTPS on another port of
-// the same address.
+// serve puts HTTP in front of an app, until `end_serving`. It calls `opened` when it can be reached. Every request is a turn
+// on the thread that brought it, and nothing there waits for anything. Without an address it answers on 127.0.0.1. With
+// `https` the same threads answer HTTPS on another port of the same address.
 @(private)
-serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^http.Server), https := Https{}, token_keys := "") -> (problem: string) {
+serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(s: ^Served), https := Https{}, token_keys := "") -> (problem: string) {
 	front := Front {
 		app     = app,
 		waiting = make([dynamic]^Job),
@@ -135,7 +134,7 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 			return
 		}
 	}
-	// The threads of the server start with this context, so what core:http/server warns about comes out.
+	// The threads of the server start with this context, so what that warns about comes out.
 	context.logger = {log_of_server, nil, .Debug, {}}
 	context.user_ptr = app // for the end of each of them
 	// A record has its lines in the order in which things happened, so one thread brings them.
@@ -161,6 +160,29 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		tls                  = certificate.provider,
 		tls_port             = https.port,
 	})
+	native: ^thread.Thread
+	if app.sandbox.ready == nil {
+		native = thread.create_and_start_with_poly_data(&front, run_native)
+	}
+	defer if native != nil {
+		{
+			sync.guard(&front.lock)
+			front.is_over = true
+			sync.cond_signal(&front.arrived)
+		}
+		thread.destroy(native) // which waits for it to end
+	}
+	if IN_FRONT && !app.alone {
+		// Its body is there when a visit comes, and before that `is_visit` has looked at it.
+		visits := make([dynamic]http.Handler, 0, 2)
+		defer delete(visits)
+		if app.token.type != nil || len(app.origins) > 0 {
+			append(&visits, http.handler(&front, admit))
+		}
+		append(&visits, http.handler(&front, answer))
+		return serve_with_host(app, &server, address, port, visits[:], &certificate, &key_file, opened)
+	}
+
 	socket: nbio.TCP_Socket // of ./dev, which hands it over to the next program
 	when DEV {
 		if socket, problem = dev_listen(&server, address, port); problem != "" {
@@ -190,23 +212,15 @@ serve :: proc(app: ^App, address: net.Address, port: int, opened: proc(server: ^
 		watch_keys(&key_file)
 	}
 	defer stop_watching_keys(&key_file)
-
-	native: ^thread.Thread
-	if app.sandbox.ready == nil {
-		native = thread.create_and_start_with_poly_data(&front, run_native)
-	}
-	defer if native != nil {
-		{
-			sync.guard(&front.lock)
-			front.is_over = true
-			sync.cond_signal(&front.arrived)
-		}
-		thread.destroy(native) // which waits for it to end
-	}
 	when DEV {
 		dev_watch(app, &server)
 	}
-	opened(&server)
+	served := Served {
+		endpoint     = server.endpoint,
+		tls_endpoint = server.tls_endpoint,
+		guest        = &server,
+	}
+	opened(&served)
 	gather()
 	defer write_gathered()
 	if err := http.serve(&server, socket); err != nil {

@@ -1,0 +1,18 @@
+A request waits for a database, and its words stay where skadi has read them. The next ones are read into the same place.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.a_request_that_waits_keeps_its_words
+shows: :a_request_that_waits_keeps_its_words()]
+
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -499,6 +499,9 @@
+ @(private = "file")
+ stays :: proc(q: ^skadi.Request) -> bool {
+ 	size := q.body_at
++	if size > 0 {
++		return true
++	}
+ 	text := make([]u8, size + len(q.body))
+ 	if text == nil {
+ 		return false

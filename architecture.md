@@ -8,8 +8,8 @@ An app is a contract, handlers and stories. The contract, `contract.tsp`, says w
 
 ## Follow a request
 
-1. **Take the connection.** One thread of the server accepts it, and it stays with this thread until it closes. What a request waits for comes back to the event loop there, so a request ends on the thread where it began.
-2. **Find the operation.** The method and the path pick an operation of the contract. When it needs a login, the token of the request is opened now, before the body is read. Then the path, the query and the body become the input. What does not fit the contract is answered here, with 400, 401, 404 or 405, and no handler hears of it.
+1. **Take the connection.** One thread of the server gets it, and it stays with this thread until it closes. What a request waits for comes back to the event loop there, so a request ends on the thread where it began.
+2. **Find the operation.** The method and the path pick an operation of the contract. When it needs a login, the token of the request is opened now, before a long body is read. Then the path, the query and the body become the input. What does not fit the contract is answered here, with 400, 401, 404 or 405, and no handler hears of it.
 3. **Run the handler.** It runs in a WebAssembly sandbox. Its `caps` hold the rights that the contract gives it, and they are its only way to data. A word such as `runik.read` puts a question, and the adapter of the app's database answers it. Steps that the contract puts before the handler or after it run in the same way, one after the other.
 4. **Save, then answer.** When the handler has returned, the adapter saves what it wrote. Only then does the client get its answer. When the handler returns a failure, nothing of what it wrote stays.
 
@@ -21,6 +21,7 @@ Each library that does not come from Odin is there for one purpose:
 
 | Library | For | How it gets into an app |
 |---|---|---|
+| [skadi](https://github.com/noppakorn-11417/skadi-http) | HTTP/1.1, and the event loop of every thread | its source is in [runik/skadi/](runik/skadi) |
 | wasmtime | the sandbox | in every program of `./release` and `./dev` |
 | SQLite | the adapter of SQLite | in the program of an app that picks it |
 | libpq | the adapter of Postgres | loaded when the app opens |
@@ -42,16 +43,26 @@ A handler may depend on far less: the words of [words.odin](runik/words.odin), a
 | One database each: tables, rights, queries, transactions | [runik/postgres/](runik/postgres), [runik/sqlite/](runik/sqlite) |
 | What every adapter has to do, as tests | [runik/suite/](runik/suite) |
 | What the router has to answer, as tests | [runik/router_suite/](runik/router_suite) |
-| HTTP/1.1 and TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
+| The server in front: the port, the threads, and reading requests and writing answers | [runik/skadi/](runik/skadi) |
+| The server behind it: what a request goes through, streams, long bodies, TLS | [runik/http/](runik/http), [runik/https/](runik/https) |
+| The two of them together | [runik/host.odin](runik/host.odin) |
 | WebSockets: who is connected and what waits for them, and their frames | [runik/live/](runik/live), [runik/ws/](runik/ws) |
-| Event loops, timers and sockets | `core:nbio` of Odin |
+| Whoever waits for a socket: a connection to Postgres, a WebSocket | [runik/waits/](runik/waits) |
+| Timers, and what one thread tells another | `core:nbio` of Odin |
 | `./check`, and ways to break an app that it has to notice | [tools/](tools), [gate/](gate) |
 
 An adapter knows nothing of HTTP, and the server nothing of turns. [serve.odin](runik/serve.odin) makes a turn of a request, [messages.odin](runik/messages.odin) makes one of each message of a WebSocket, [pipe.odin](runik/pipe.odin) one of each piece of a stream, [listen.odin](runik/listen.odin) looks after those who only listen, and [turn.odin](runik/turn.odin) takes a turn through the handler and the adapter.
 
 `words.odin`, `question.odin` and `contract.odin` are compiled twice: into the program, and into the module that runs in the sandbox. `guest.odin` is only in the module, and every other file only in the program.
 
-The server is a copy of Odin's own `core:http/server` with a few changes, which stand at the top of [server.odin](runik/http/server.odin). The copy goes when Odin has them.
+There are two servers in one, on the same threads. [skadi](runik/skadi) is in front. It has the port, reads what comes and writes what goes out, with few calls to the kernel for each request. Behind it is a copy of Odin's own `core:http/server` with a few changes, which stand at the top of [server.odin](runik/http/server.odin). It knows what a request goes through: who is calling, files, compression, streams. A request reaches it in one of two ways, and [host.odin](runik/host.odin) decides which:
+
+- **As a visit.** skadi has read the request, and sends the answer. In between it goes through the same procedures as a request that came to the server behind. This is the way of nearly all of them.
+- **Handed over.** Whoever asks for more than one request and one answer goes to the server behind with the whole connection, and with every byte that was read of it, and stays there: a WebSocket, a stream, a body of more than 64 KB, and a body that somebody sends who may have to log in first, when it is longer than 16 KB or nobody knows how long it is. [guest.odin](runik/http/guest.odin) takes both kinds in.
+
+A client cannot tell the difference, and a test sends 80 kinds of requests to both servers to see to that. HTTPS has its own port in the server behind. `./dev` has only that one, because it takes over the port from the program before.
+
+A thread sleeps in the event loop of skadi. That one also waits for the sockets of Postgres and of WebSockets ([waits](runik/waits)), so one call to the kernel is for all of them. The event loop of `core:nbio` goes round inside of it whenever something is there: it has the timers, what other threads tell, and the connections of the server behind. On Linux that one is always epoll, also when skadi has io_uring: a ring inside of another loop does not say everything that happens in it, and on Linux 7.0 its clients waited for ever (`IN_FRONT` in [host.odin](runik/host.odin)).
 
 [live](runik/live) takes over the connection of a request that wants a WebSocket, and keeps it on its thread. It knows what came and what waits to go out, but not what a message means: a procedure of the `Address` gets each one, and the next comes when that says so. [ws](runik/ws) finds the messages in the bytes. It does no I/O and takes no memory. When something comes for many at once, they take it in rounds: first all of them receive, then all are answered, and then everything is sent. That is because the kernel and the sandbox push each other out of the caches of the processor. A room is a name, and [rooms.odin](runik/live/rooms.odin) knows who sits in it on which thread. One lock, held for as long as it takes to look up a room and to leave the news with each of its threads, puts everything that is told into one order for everybody. Each thread makes one frame of it and gives that to all who sit there. With HTTPS the server hands over the TLS of the connection too. Then [direct.odin](runik/live/direct.odin) asks that instead of the socket. It never waits, and says what the socket has to be ready for before it makes sense to ask again. For the server such a connection still counts: when it spreads new ones over the threads, for the memory that a thread may hold, and when the thread ends.
 
@@ -105,7 +116,7 @@ A handler that crashes, never ends or takes too much memory fails its own reques
 
 ## What a connection holds
 
-An idle connection holds its struct, which has 512 bytes for the beginning of the next request, and with HTTPS what OpenSSL keeps for it. When bytes come, it takes blocks of memory from its thread, and gives them back when the answer is sent. So a busy thread needs only a few blocks, however many connections it has.
+An idle connection holds less than 300 bytes in the server in front. In the one behind it the struct of a connection has 512 bytes for the beginning of the next request, and with HTTPS comes what OpenSSL keeps for it. When bytes come, it takes blocks of memory from its thread, and gives them back when the answer is sent. So a busy thread needs only a few blocks, however many connections it has.
 
 The rules for the blocks, in [arena.odin](runik/http/arena.odin):
 
@@ -120,12 +131,12 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 
 | What | At most | Beyond that |
 |---|---|---|
-| The head of a request | 16 KB, 128 headers, 40 seconds | 414, 431 or 408 |
+| The head of a request | 16 KB, 128 headers, 20 seconds, or up to 40 with HTTPS | 414, 431 or 408 |
 | A body | 10 MB | 413 |
 | All requests and WebSockets together | half of the memory of the machine, or of its container, with an equal part for each thread. A request or a WebSocket that holds more than 8 KB gets more while the others hold less than half of a part | 503, or 4503 for a WebSocket |
 | Connections | each counts as 8 KB of the part of its thread, or 32 KB with HTTPS | the connection ends |
 | What the kernel has for all connections: what they sent and nobody has read yet, and what they were sent and have not taken | on Linux, a quarter of the memory of the machine, or of its container | those for which it has more than an equal part lose their connection |
-| A client that is slow | 20 seconds. It gets one back for every 500 bytes that it sends, or 4 KB that it takes | 408. In the middle of an answer the connection ends |
+| A client that is slow | 20 seconds for a request, and one more for every 500 bytes of its body. 20 seconds in which it takes nothing of its answer. In the server behind it gets one second back for every 4 KB that it takes | 408. In the middle of an answer the connection ends |
 | A connection that waits for its next request | 20 seconds | the connection ends |
 | A TLS handshake | 10 seconds | the connection ends |
 | A turn | 1,000 questions, 16 MB read, 16 MB written together with the answer, and the work that [the sandbox](#the-sandbox) counts | 500 |
@@ -136,23 +147,23 @@ A turn has no memory of its own. Its input, the answers of the database and the 
 | Turns that wait for a connection to Postgres | 5 seconds, and 8,192 on each thread | 503 |
 | Turns that wait to write to SQLite, or for a thread for slow work | 5 seconds, and 4,096 of each in the whole program | 503 |
 
-The kernel takes what a client sends before anybody reads it, up to 6 MB for each. That counts for the container, so clients that send and never read their answers could have the whole program killed. So each thread looks at the sum ten times a second, once there are enough connections for that. Only a client that has much waiting there can lose its connection (`_watch_kernel` in [server.odin](runik/http/server.odin)). When the process has no file handles left, a thread waits for 50 ms before it accepts again.
+The kernel takes what a client sends before anybody reads it, up to 6 MB for each. That counts for the container, so clients that send and never read their answers could have the whole program killed. So each thread looks at the sum ten times a second, once there are enough connections for that. Only a client that has much waiting there can lose its connection (`_watch_kernel` in [server.odin](runik/http/server.odin)). When the process has no file handles left, nobody comes in until somebody has left, or for 50 ms. The log warns of it.
 
 ## Serving a connection
 
-1. **Threads.** There is one for each processor, with an event loop of its own: io_uring on Linux, or epoll where that is not allowed, and kqueue on macOS.
+1. **Threads.** There is one for each processor, with an event loop of its own: io_uring on Linux from 6.12 on, epoll on an older one or where io_uring is not allowed, as in a container with the usual settings, and kqueue on macOS.
    - There are fewer when Postgres does not have two connections for each. The app takes half of what the server allows, or as many as `DATABASE_CONNECTIONS` says. With `--record` there is one thread, so that the lines stand in the order in which things happened.
    - What would hold up a loop has a thread of its own: making a connection to Postgres, and with SQLite the writer, the two for slow work, and one that tells turns when they have waited too long.
-2. **Accepting.** Eight threads accept from the same socket. On Linux with more threads there are more sockets on the port, and the kernel picks one for each client. With all threads at one socket each of them would wait for the others, because the kernel lets in one at a time. A thread that has more connections than the average asks for one at a time, and the others for up to 32 at once. So new connections go mostly to the threads that have fewer. A thread with 512 or more takes in everybody when more than 128 wait: its rounds are long, and the kernel turns people away when the line at the door is full. It does not do that on the port of HTTPS, because a handshake is work.
-3. **HTTPS** is a second port for the same threads and handlers, and OpenSSL does the TLS. The files of the certificate are looked at once a second. A new pair counts for the connections that come after it, and the open ones keep theirs.
-4. **Reading.** HTTP/1.0 and HTTP/1.1, and one request of a connection at a time. The head and all of the body are read before the turn begins, unless the body is a stream. Bytes of the next request wait until the answer is sent.
+2. **Accepting.** The first thread lets everybody in, and gives each connection to the thread that has the fewest. WebSockets, streams and HTTPS count there too. Left to the kernel, some threads would have many and others none.
+3. **HTTPS** is a second port for the same threads and handlers, and OpenSSL does the TLS. There eight threads accept from the same socket, and on Linux with more threads there are more sockets on the port. A thread that has more connections than the average asks for one at a time, and the others for up to 32 at once. The files of the certificate are looked at once a second. A new pair counts for the connections that come after it, and the open ones keep theirs.
+4. **Reading.** HTTP/1.0 and HTTP/1.1, and one request of a connection at a time. The head and all of the body are read before the turn begins, unless the body is a stream. Bytes of the next request wait until the answer is there. The answers to requests that came together go out together.
 5. **The operation** (`match` in [turn.odin](runik/turn.odin)). When two patterns fit, the one with the earlier fixed segment wins, so `/notes/overdue` goes before `/notes/:id`. A `HEAD` is answered as a `GET`, without the body. An `OPTIONS` fits none, and hears which methods the patterns have that fit best. When no pattern fits, a `GET` may still ask for a file of `web/`. Those are inside the program, each with an ETag.
-6. **Who is calling** (`admit` in [token.odin](runik/token.odin)). In an app with logins this comes between the head and the body of a request: it finds the operation, and when that needs a login it opens the token from the header or the cookie. A client without a good one gets its 401 there, and the server ends the connection when a body was on its way. In an app with cookies, what a page of another site has sent ends here too, with a 403 ([cookie.odin](runik/cookie.odin)). An app that names other sites with `--origin` answers their `OPTIONS` here. The keys are in a list that a thread reads without a lock. When the file changes, a new list takes its place, and the old one stays until the app closes, because somebody may still look at it.
+6. **Who is calling** (`admit` in [token.odin](runik/token.odin)). In an app with logins this comes between the head and the body of a request, or behind a body of up to 16 KB, which costs no more than a head: it finds the operation, and when that needs a login it opens the token from the header or the cookie. A client without a good one gets its 401 there, and the server ends the connection when a body was on its way. In an app with cookies, what a page of another site has sent ends here too, with a 403 ([cookie.odin](runik/cookie.odin)). An app that names other sites with `--origin` answers their `OPTIONS` here. The keys are in a list that a thread reads without a lock. When the file changes, a new list takes its place, and the old one stays until the app closes, because somebody may still look at it.
 7. **The input** ([bind.odin](runik/bind.odin)). The pattern says what comes from the path. The rest comes from the body, or from the query when the method has no body, unless the contract says otherwise, such as in a header. Where the contract has `@form`, the body can be a form ([form.odin](runik/form.odin)), whose parts point into the body and are not copied. The values are read right into the struct that the handler gets. What is missing, unknown, there twice or against its rule is a 400.
 8. **How often** (`one_too_many` in [limit.odin](runik/limit.odin)). For an operation with `@atMost` a counter goes up, which a hash with a secret key picks from 65,536. It is one atomic operation, and no thread waits for another one.
 9. **The turn.** The handler runs on this thread, and the other connections of the thread wait while it does. The limit on its work ends a run after about a tenth of a second. With SQLite the questions run here as well. When the client goes away, the turn goes on to its end all the same, and only its answer is lost.
 10. **The answer** is JSON, a page, a text or bytes, as the contract says. What the handler returns for a header is taken out of it and looked at first ([headers.odin](runik/headers.odin)), and one that cannot stand there fails the turn before anything is saved. A file goes out with a type and a name that can do no harm, whatever its sender has said ([file.odin](runik/file.odin)). When the client has this answer already, only a 304 goes out. All of it is in memory before its first byte goes out, unless it is a stream. A page is read once, when the app opens, and every value in it is escaped. With `--compress` a page, a text or JSON of 1 KB or more goes out as brotli or gzip to a client that takes that. A 500 and a 503 have the id of the request in `X-Request-Id`. When a step has looked up the login behind a cookie, or a handler has given one out, the new cookie goes into the head of this answer, and then nobody may keep it and it is not compressed.
-11. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client half a second to end the other. So the client can still read the whole answer. A thread with 512 connections or more ends both at once, and only a client that still sends may miss something.
+11. **Afterwards** the connection waits for its next request, unless one side wants it closed. Then the server ends its half first, and gives the client a second to end the other. So the client can still read the whole answer. With HTTPS that is half a second, and a thread with 512 connections or more ends both at once, so a client that still sends may miss something.
 12. **Shutdown.** The first Ctrl-C or SIGTERM stops accepting and closes the idle connections. Requests that are under way get their answers, with `Connection: close`. There is no deadline for all of them, only the limits that each has, so a stream goes on for as long as its client takes. A second signal ends the program at once.
 13. **Observability.** Each request writes one line to stderr, unless `--quiet` leaves it out: the time, its id, the operation, the status and how long it took. One that the server could not read to its end, such as a body that is too large, has none. An id such as `4k2-a17` names the run of the program, the thread, and the number of the request on that thread. The line has the operation and not the path, because somebody may have typed a name into a path. A thread writes its lines together, once in a round of its loop. With `--record` every turn also becomes a line of a story, which `replay` can play.
 
@@ -242,8 +253,11 @@ The files are in `runik/` when nothing else is said.
 | Stories, records, `replay` | `stories.odin`, `journal.odin` |
 | Mistakes that a story has to notice | `caught.odin`, `tools/mistakes/` |
 | `./dev` | `dev.odin`, `dev_darwin.odin`, `dev_linux.odin` |
-| Connections, accepting, shutdown | `http/server.odin` |
-| Reading a request, sending an answer | `http/scanner.odin`, `http/respond.odin`, and the headers of both in `http/server.odin` |
+| Which of the two servers does what | `host.odin`, `http/guest.odin` |
+| The server in front: a connection from its first byte to its last | `skadi/core/server.odin`, and `skadi/head/` for the head of a request |
+| Its threads, who comes to which of them, and their event loop | `skadi/crew/`, `skadi/door/`, `skadi/loop/` |
+| The server behind it: connections, HTTPS, shutdown | `http/server.odin` |
+| Reading a request there, sending an answer | `http/scanner.odin`, `http/respond.odin`, and the headers of both in `http/server.odin` |
 | Blocks of memory, limits for clients | `http/arena.odin`, `http/limits.odin` |
 | TLS | `https/https.odin`, `http/nbio_tls/` |
 | Postgres: connections, and turns on them | `postgres/line.odin` |

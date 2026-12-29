@@ -56,6 +56,8 @@ App :: struct {
 	headers:     [][2]string, // a name and a value, for pages and files of web
 	asks_headers: string, // those that a page of another site may send, see cookie.odin
 	says_headers: string, // and those that it may read
+	host:        ^Host, // while skadi is in front, see host.odin
+	alone:       bool, // runik/http has the port itself, and there is no host: for ./dev, and for the tests of runik/http
 }
 
 Outcome :: struct {

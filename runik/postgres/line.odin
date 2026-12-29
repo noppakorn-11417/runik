@@ -14,6 +14,7 @@ package postgres
 // the socket itself, and blocks the whole thread, which only a store to try things in may do.
 
 import runik ".."
+import "../waits"
 import "base:runtime"
 import "core:c"
 import "core:container/queue"
@@ -67,8 +68,8 @@ Line :: struct {
 	socket:     net.TCP_Socket,
 	expects:    queue.Queue(Expected),
 	asked:      int, // how many have not had their end
-	reader:     ^nbio.Operation, // waits until something comes in, as long as the line is ready
-	writer:     ^nbio.Operation, // waits until the rest can be written
+	reader:     waits.Wait, // until something comes in, as long as the line is ready
+	writer:     waits.Wait, // until the rest can be written
 	flushes:    bool,
 	is_held:    bool,
 	is_single:  bool, // held for one question
@@ -430,14 +431,8 @@ down :: proc(line: ^Line, problem: string) {
 	line.connection += 1
 	delete(line.problem, heap())
 	line.problem = strings.clone(problem, heap())
-	if line.reader != nil {
-		nbio.remove(line.reader)
-		line.reader = nil
-	}
-	if line.writer != nil {
-		nbio.remove(line.writer)
-		line.writer = nil
-	}
+	waits.give_up(&line.reader)
+	waits.give_up(&line.writer)
 	if line.conn != nil {
 		nbio.disassociate_socket(line.socket)
 		pq.finish(line.conn)
@@ -539,22 +534,20 @@ send_off :: proc(line: ^Line, h: ^Held) {
 
 // flush writes what libpq has, and what does not fit into the socket goes when it can.
 flush :: proc(line: ^Line) {
-	if line.state != .Ready || line.writer != nil || pq.flush(line.conn) != 1 {
+	if line.state != .Ready || line.writer != {} || pq.flush(line.conn) != 1 {
 		return
 	}
-	line.writer = nbio.poll_poly2(line.socket, {.Send}, line, line.connection, proc(op: ^nbio.Operation, line: ^Line, connection: int) {
-		if line.connection == connection {
-			line.writer = nil
-			flush(line)
-		}
+	line.writer = waits.for_socket(line.socket, .Out, line, proc(line: ^Line, _: bool) {
+		line.writer = {}
+		flush(line)
 	})
 }
 
 // listen waits for what comes in for as long as the line is ready, also when nothing was asked: so a server
 // that goes away is noticed before a turn asks on its connection.
 listen :: proc(line: ^Line) {
-	if line.reader == nil {
-		line.reader = nbio.poll_poly2(line.socket, {.Receive}, line, line.connection, hear)
+	if line.reader == {} {
+		line.reader = waits.for_socket(line.socket, .In, line, hear)
 	}
 }
 
@@ -716,11 +709,8 @@ ask_for_pieces :: proc(line: ^Line) {
 }
 
 // hear takes what came in. Turns whose answers are all there go on after the line listens again.
-hear :: proc(_: ^nbio.Operation, line: ^Line, connection: int) {
-	if line.connection != connection {
-		return
-	}
-	line.reader = nil
+hear :: proc(line: ^Line, _: bool) {
+	line.reader = {}
 	if pq.consumeInput(line.conn) == 0 {
 		down(line, strings.trim_space(string(pq.errorMessage(line.conn))))
 		return

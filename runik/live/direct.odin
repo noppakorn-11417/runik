@@ -10,6 +10,7 @@ import "core:time"
 
 import http "../http"
 import nbio_tls "../http/nbio_tls"
+import "../waits"
 import "../ws"
 
 // This is how the bytes of a connection travel. nbio waits, and says when something came or when the client has taken
@@ -42,10 +43,10 @@ now :: proc "contextless" () -> i64 {
 // it does not wait for ever.
 @(private)
 wait :: proc(c: ^Connection) {
-	if c.reading != nil || c.flags & {.Busy, .Full, .Due, .Leaving, .Over} != {} {
+	if c.reading != {} || c.flags & {.Busy, .Full, .Due, .Leaving, .Over} != {} {
 		return
 	}
-	left := nbio.NO_TIMEOUT
+	left: time.Duration // for ever
 	if c.codec.buf != nil {
 		if c.began == 0 {
 			c.began = now()
@@ -59,21 +60,21 @@ wait :: proc(c: ^Connection) {
 			return
 		}
 	}
-	events := nbio.Poll_Events{.Receive}
+	way := waits.Way.In
 	if .Sends_First in c.flags {
-		if c.writing != nil {
+		if c.writing != {} {
 			return // that waits for the same, and comes back here
 		}
-		events = {.Send}
+		way = .Out
 	}
-	c.reading = nbio.poll_poly(c.socket, events, c, proc(op: ^nbio.Operation, c: ^Connection) {
-		c.reading = nil
+	c.reading = waits.for_socket(c.socket, way, c, proc(c: ^Connection, is_late: bool) {
+		c.reading = {}
 		switch {
 		case .Leaving in c.flags:
-		case op.poll.result == .Timeout: wait(c)
-		case:                            came(c)
+		case is_late: wait(c)
+		case:         came(c)
 		}
-	}, timeout = left)
+	}, limit = left)
 }
 
 MANY :: #config(LIVE_MANY, 4) // when something comes for so many at once, they go through it in a round
@@ -92,8 +93,8 @@ A_ROUND :: 2_000_000 // after so many nanoseconds the requests and the timers of
 @(private)
 came :: proc(c: ^Connection) {
 	w := &worker
-	if tick := nbio.now(); tick != w.tick {
-		w.tick, w.before, w.came = tick, w.came, 0
+	if round := waits.round(); round != w.round {
+		w.round, w.before, w.came = round, w.came, 0
 	}
 	w.came += 1
 	if w.before < MANY && w.came < MANY {
@@ -440,7 +441,7 @@ has_taken :: proc(c: ^Connection, n: int) {
 // flush sends what waits. What the client does not take now goes when it has taken some.
 @(private)
 flush :: proc(c: ^Connection) {
-	if c.writing != nil || .Over in c.flags {
+	if c.writing != {} || .Over in c.flags {
 		return
 	}
 	o := &c.out
@@ -459,8 +460,8 @@ flush :: proc(c: ^Connection) {
 			if .Reads_First in c.flags {
 				return // whatever comes ends in `read`, and that in here
 			}
-			c.writing = nbio.poll_poly(c.socket, {.Send}, c, proc(_: ^nbio.Operation, c: ^Connection) {
-				c.writing = nil
+			c.writing = waits.for_socket(c.socket, .Out, c, proc(c: ^Connection, _: bool) {
+				c.writing = {}
 				flush(c)
 				if .Full in c.flags && waiting(c) <= MOST_WAITING / 2 {
 					c.flags -= {.Full}
@@ -509,10 +510,10 @@ throw_away :: proc(c: ^Connection) {
 		close(c)
 		return
 	}
-	nbio.remove(c.reading)
-	c.reading = nbio.poll_poly(c.socket, {.Receive}, c, proc(op: ^nbio.Operation, c: ^Connection) {
-		c.reading = nil
-		if op.poll.result == .Ready {
+	waits.give_up(&c.reading)
+	c.reading = waits.for_socket(c.socket, .In, c, proc(c: ^Connection, is_late: bool) {
+		c.reading = {}
+		if !is_late {
 			rubbish: [16 * mem.Kilobyte]u8 = ---
 			n, err := net.recv_tcp(c.socket, rubbish[:])
 			if n > 0 || err == .Would_Block || err == .Interrupted {
@@ -521,5 +522,5 @@ throw_away :: proc(c: ^Connection) {
 			}
 		}
 		close(c)
-	}, timeout = left)
+	}, limit = left)
 }

@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "skadi"
 
 // A handler writes with core:log, as any Odin code does. The lines of a turn wait in the turn until it is
 // over, and then come out together with how it ended, also when it failed. A handler that starts again,
@@ -312,10 +313,15 @@ write_out :: proc(text: []byte) {
 		write_gathered()
 	case !gathered.waits:
 		gathered.waits = true
-		nbio.next_tick(proc(_: ^nbio.Operation) {
+		write :: proc() {
 			gathered.waits = false
 			write_gathered()
-		})
+		}
+		if l := skadi.here(); l != nil {
+			skadi.next(l, write)
+		} else {
+			nbio.next_tick(proc(_: ^nbio.Operation) {write()})
+		}
 	}
 }
 
@@ -366,7 +372,7 @@ may_say :: proc(said: ^Last_Said, now: time.Tick) -> (more: int, is_time: bool) 
 	return 0, false
 }
 
-// log_of_server is context.logger of the threads of core:http/server outside a turn. Only the server writes
+// log_of_server is context.logger of the threads of the server outside a turn. Only the server writes
 // there, when it cannot take a connection and the like.
 @(private)
 log_of_server :: proc(_: rawptr, level: runtime.Logger_Level, text: string, _: runtime.Logger_Options, location := #caller_location) {
@@ -377,7 +383,7 @@ log_of_server :: proc(_: rawptr, level: runtime.Logger_Level, text: string, _: r
 	context.allocator = context.temp_allocator
 	now, _ := time_text(time_now())
 	b := strings.builder_make()
-	fmt.sbprintf(&b, "%s core:http/server %s: ", now, level_word(level))
+	fmt.sbprintf(&b, "%s server %s: ", now, level_word(level))
 	write_one_line(&b, text)
 	if more > 0 {
 		fmt.sbprintf(&b, " (and %d more times since it said so last)", more)

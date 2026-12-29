@@ -1,0 +1,16 @@
+A client sends its first messages together with its wish for a WebSocket. Most of them get lost on the way from one server to the other.
+
+expect: test FAILED
+first: runik -define:ODIN_TEST_NAMES=runik.the_first_messages_come_with_the_handshake
+shows: :the_first_messages_come_with_the_handshake()]
+
+--- a/runik/http/server.odin
++++ b/runik/http/server.odin
+@@ -1508,7 +1508,6 @@
+ 			return
+ 		}
+ 		copy(buffered, unread)
+-		copy(buffered[len(unread):], c._early.rest)
+ 	}
+ 
+ 	socket = c.socket

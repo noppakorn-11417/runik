@@ -44,10 +44,10 @@ visit :: proc(c: ^Connection) {
 	if c.flags & {.Opening, .Busy, .Gone, .Over} != {} {
 		return // these have a time of their own
 	}
-	waits := c.writing != nil
+	has_to_take := c.writing != {}
 	is_alive := time.Duration(now() - c.heard) < worker.period / 2
 	confirmed := 0
-	if waits {
+	if has_to_take {
 		taken := int(c.taken)
 		// Linux says that there is room only when a third of its buffer is free. A slow line may need longer for that than a
 		// period, and so what the client has confirmed meanwhile counts as well.
@@ -60,12 +60,12 @@ visit :: proc(c: ^Connection) {
 	switch {
 	case is_alive:
 		c.flags -= {.Asked, .Slow}
-	case .Asked in c.flags, .Slow in c.flags && waits:
+	case .Asked in c.flags, .Slow in c.flags && has_to_take:
 		if c.code == 0 {
 			c.code = TOO_SLOW // for the log. The client hears nothing any more
 		}
 		close(c)
-	case waits:
+	case has_to_take:
 		c.flags += {.Slow} // a ping would only stand behind what it does not take
 	case:
 		c.flags += {.Asked}

@@ -2,7 +2,6 @@
 package runik
 
 import "core:fmt"
-import http "http"
 import "core:log"
 import "core:nbio"
 import "core:slice"
@@ -267,7 +266,7 @@ a_long_line_for_hashes_is_said_at_once :: proc(t: ^testing.T) {
 a_hash_keeps_no_client_waiting :: proc(t: ^testing.T) {
 	Running :: struct {
 		app:     App,
-		server:  ^http.Server,
+		server:  ^Served,
 		is_open: sync.Sema,
 	}
 	@(static) running: Running
@@ -277,7 +276,7 @@ a_hash_keeps_no_client_waiting :: proc(t: ^testing.T) {
 	}), "")
 	running.app.quiet, running.app.threads = true, 1
 	server := thread.create_and_start(proc() {
-		problem := serve(&running.app, nil, 0, proc(server: ^http.Server) {
+		problem := serve(&running.app, nil, 0, proc(server: ^Served) {
 			running.server = server
 			sync.post(&running.is_open)
 		})
@@ -305,7 +304,7 @@ a_hash_keeps_no_client_waiting :: proc(t: ^testing.T) {
 	testing.expect_value(t, slow.answer, "401")
 	thread.join(client)
 	thread.destroy(client)
-	http.shutdown_async(running.server)
+	end_serving(running.server)
 	thread.join(server)
 	thread.destroy(server)
 	close(&running.app)

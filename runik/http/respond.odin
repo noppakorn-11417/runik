@@ -1193,6 +1193,10 @@ was used, and transitions the connection to keep-alive or close once all in-flig
 */
 respond :: proc(ctx: ^Ctx) {
 	c := _connection_of_context(ctx)
+	if c._visit != nil {
+		_visit_over(c._visit, nil)
+		return
+	}
 	is_chunked := context_get(ctx, _Chunked_State) != nil
 
 	switch ctx.res._state {
@@ -1229,6 +1233,10 @@ so its backing memory must stay valid until the response finishes (do not pass s
 prematurely freed memory; use literals, globals, `transaction_allocator`, or `temp_allocator`).
 */
 respond_bytes :: proc(ctx: ^Ctx, bytes: []byte) {
+	if v := visit_of(ctx); v != nil {
+		_visit_over(v, bytes)
+		return
+	}
 	switch ctx.res._state {
 	case .Error:
 		return

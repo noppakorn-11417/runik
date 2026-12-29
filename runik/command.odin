@@ -2,7 +2,6 @@
 package runik
 
 import "core:fmt"
-import http "http"
 import "core:net"
 import "core:os"
 import "core:strconv"
@@ -342,13 +341,13 @@ serve_command :: proc(contract: proc(app: ^App), o: Options) -> (problem: string
 		return "this app has no logins, so it gives out no cookie: leave out --plain-cookie"
 	}
 	app.quiet, app.plain_cookie, app.origins, app.headers = o.quiet, o.plain_cookie, o.origins[:], headers[:]
-	return serve(&app, address, port, proc(server: ^http.Server) {
-		terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
-			return http.shutdown_async((^http.Server)(server))
-		}, server)
-		fmt.printfln("http://%s", net.endpoint_to_string(server.endpoint))
-		if server.tls_socket != {} {
-			fmt.printfln("https://%s", net.endpoint_to_string(server.tls_endpoint))
+	return serve(&app, address, port, proc(s: ^Served) {
+		terminal.set_termination_handler(proc "contextless" (s: rawptr) -> bool {
+			return end_serving((^Served)(s))
+		}, s)
+		fmt.printfln("http://%s", net.endpoint_to_string(s.endpoint))
+		if s.tls_endpoint != {} {
+			fmt.printfln("https://%s", net.endpoint_to_string(s.tls_endpoint))
 		}
 	}, https, o.token_keys)
 }

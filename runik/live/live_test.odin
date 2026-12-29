@@ -18,6 +18,7 @@ import "core:time"
 
 import http "../http"
 import nbio_tls "../http/nbio_tls"
+import "../waits"
 import "../ws"
 
 // Trial is a server with one thread, and an address whose messages all come back.
@@ -808,15 +809,14 @@ who_has_caught_up_is_asked_first :: proc(t: ^testing.T) {
 		quiet = c if quiet == nil else quiet
 	}
 	trial.address.on_message = proc(c: ^Connection, opcode: ws.Opcode, payload: []u8) {
-		waits := string(payload) == "something waits"
-		if waits {
-			quiet.writing = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})
+		is_slow := string(payload) == "something waits"
+		if is_slow {
+			quiet.writing = {op = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})}
 		}
 		quiet.heard = now() - i64(time.Hour)
 		visit(quiet)
-		if waits {
-			nbio.remove(quiet.writing)
-			quiet.writing = nil
+		if is_slow {
+			waits.give_up(&quiet.writing)
 		}
 		echo(c, opcode, payload)
 	}
@@ -853,10 +853,9 @@ who_takes_slowly_is_not_closed :: proc(t: ^testing.T) {
 			confirmed += int(time.Hour / time.Second) * TAKES_A_SECOND
 		}
 		if .Used in quiet.flags { // or it is closed already
-			quiet.writing = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})
+			quiet.writing = {op = nbio.timeout(time.Hour, proc(_: ^nbio.Operation) {})}
 			visit(quiet)
-			nbio.remove(quiet.writing)
-			quiet.writing = nil
+			waits.give_up(&quiet.writing)
 		}
 		echo(c, opcode, payload)
 	}
@@ -910,8 +909,7 @@ who_goes_on_in_a_round_misses_nothing :: proc(t: ^testing.T) {
 				leave(late, 1001)
 			}
 			go_on(late)
-			nbio.remove(other.reading)
-			other.reading = nil
+			waits.give_up(&other.reading)
 			other.flags += {.Came}
 			go_on_later(other)
 		}
@@ -988,8 +986,7 @@ a_slow_answer_keeps_no_other_waiting :: proc(t: ^testing.T) {
 		case "all at once":
 			sync.wait_with_timeout(&paced.all_said, 10 * time.Second)
 			for other in paced.others {
-				nbio.remove(other.reading)
-				other.reading = nil
+				waits.give_up(&other.reading)
 				other.flags += {.Came}
 				go_on_later(other)
 			}

@@ -2,6 +2,7 @@
 #+vet explicit-allocators
 package http_server
 
+import "core:container/queue"
 import "core:nbio"
 import "core:sys/kqueue"
 import "core:sys/posix"
@@ -26,4 +27,20 @@ _go_on :: proc(l: ^nbio.Event_Loop) -> bool {
 	}
 	defer resize(&l.pending, kept)
 	return kept < len(l.pending)
+}
+
+@(private)
+_take_from_host :: proc(socket: nbio.TCP_Socket) -> bool {
+	return nbio.associate_socket(socket) == nil
+}
+
+// guest_descriptor can be read when something has happened in the event loop of nbio on this thread.
+guest_descriptor :: proc() -> i32 {
+	return i32(nbio.current_thread_event_loop().kqueue)
+}
+
+// guest_has_more tells whether something waits that only the next guest_round does.
+guest_has_more :: proc() -> bool {
+	l := nbio.current_thread_event_loop()
+	return l.queue.count > 0 || queue.len(l.completed) > 0 || len(l.pending) > 0
 }

@@ -29,8 +29,10 @@ else
 	node_modules/.bin/tsp compile "$app/contract.tsp" --emit runik-tsp --option "runik-tsp.emitter-output-dir=$work" >/dev/null
 fi
 tools/module "$app" "$work/app.wasm"
-.odin/odin build "$app" -debug -sanitize:address -define:RUNIK_MODULE="$work/app.wasm" -out:"$work/app"
-.odin/odin build "$app" -debug -sanitize:address -out:"$work/native"
+as_released=
+[ "$(uname -s)" != Linux ] || as_released=-define:ODIN_NBIO_BACKEND=epoll
+.odin/odin build "$app" -debug -sanitize:address $as_released -define:RUNIK_MODULE="$work/app.wasm" -out:"$work/app"
+.odin/odin build "$app" -debug -sanitize:address $as_released -out:"$work/native"
 [ "$("$work/app" database)" != postgres ] || DATABASE_URL=$(tools/test_database)
 export DATABASE_URL="${DATABASE_URL:-}"
 cd "$work"

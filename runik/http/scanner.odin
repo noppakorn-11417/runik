@@ -472,43 +472,57 @@ _scanner_on_timeout :: proc(c: ^Connection) {
 }
 
 _scanner_pump :: proc(s: ^Scanner) {
-	if !_scanner_pump_buffered(s) {
-		return
-	}
-
-	// A valid `_MAX_CHUNK_SIZE_LINE`-byte line plus a trailing `'\r'` (awaiting `'\n'`) is `_MAX_CHUNK_SIZE_LINE + 1` bytes.
-	if s.scan.callback == _body_chunked_on_size && s.write_head - s.read_head > _MAX_CHUNK_SIZE_LINE + 1 {
-		_invalid_request(s.c, .Bad_Request)
-		return
-	}
-
-	max := s.c.req.budget.max
-	if max == 0 {
-		if _is_scanning_request_line(s.c) {
-			_invalid_request(s.c, .URI_Too_Long)
-		} else if _is_scanning_headers(s.c) {
-			_invalid_request(s.c, .Request_Header_Fields_Too_Large)
-		} else {
-			_invalid_request(s.c, .Payload_Too_Large)
+	dst: []byte
+	timeout: time.Duration
+	for {
+		if !_scanner_pump_buffered(s) {
+			return
 		}
-		return
-	}
 
-	timeout := s.c.req.budget.timeout
-	if timeout == 0 {
-		_scanner_on_timeout(s.c)
-		return
-	} else if timeout < 0 {
-		timeout = nbio.NO_TIMEOUT
-	}
+		// A valid `_MAX_CHUNK_SIZE_LINE`-byte line plus a trailing `'\r'` (awaiting `'\n'`) is `_MAX_CHUNK_SIZE_LINE + 1` bytes.
+		if s.scan.callback == _body_chunked_on_size && s.write_head - s.read_head > _MAX_CHUNK_SIZE_LINE + 1 {
+			_invalid_request(s.c, .Bad_Request)
+			return
+		}
 
-	if !_scanner_prepare_recv_buf(s) {
-		return
-	}
+		max := s.c.req.budget.max
+		if max == 0 {
+			if _is_scanning_request_line(s.c) {
+				_invalid_request(s.c, .URI_Too_Long)
+			} else if _is_scanning_headers(s.c) {
+				_invalid_request(s.c, .Request_Header_Fields_Too_Large)
+			} else {
+				_invalid_request(s.c, .Payload_Too_Large)
+			}
+			return
+		}
 
-	dst := s.buf[s.write_head:]
-	if max > 0 {
-		dst = dst[:min(len(dst), max)]
+		timeout = s.c.req.budget.timeout
+		if timeout == 0 {
+			_scanner_on_timeout(s.c)
+			return
+		} else if timeout < 0 {
+			timeout = nbio.NO_TIMEOUT
+		}
+
+		if !_scanner_prepare_recv_buf(s) {
+			return
+		}
+
+		dst = s.buf[s.write_head:]
+		if max > 0 {
+			dst = dst[:min(len(dst), max)]
+		}
+		if len(s.c._early.rest) == 0 {
+			break
+		}
+		received := _early_into(s.c, dst)
+		budget_update(&s.c.req.budget, received, 0)
+		s.write_head += received
+		if !_has_room(s.c) {
+			_invalid_request(s.c, .Service_Unavailable)
+			return
+		}
 	}
 
 	s.last_recv_start = _now()
