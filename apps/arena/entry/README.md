@@ -16,7 +16,7 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## How it answers
 
-- One event loop for each CPU that the container gets. Eight of them share a listening socket, and the sockets share the port with `SO_REUSEPORT`.
+- One thread with an event loop for each CPU that the container gets. [skadi](https://github.com/noppakorn-11417/skadi-http), the HTTP/1.1 server of the framework, reads the requests and writes the answers there, with io_uring where the container may use it and with epoll elsewhere. The first thread lets everybody in, and gives each connection to the thread that has the fewest.
 - A handler runs in a WebAssembly sandbox. When it asks the database or waits, it stops, and it starts again when the answer or the time is there. Its thread serves other requests meanwhile.
 - The framework reads the request, checks it against the contract and hands the handler its input as Odin structs. It writes what the handler returns as JSON, plain text, bytes or a page.
 - **`/json`:** the document is copied into the memory of the sandbox, so it holds its own copy of every key and every string. The handler turns the lists around there, and the framework writes the answer from a copy that came out of the sandbox.
@@ -24,14 +24,14 @@ These files are the app `arena` of the framework's repository, where stories say
 - **`/delay/{ms}`:** the wait is a timer of the event loop. No thread sleeps.
 - **`/ws`:** every message is an operation of the contract, like a request. It runs the handler in the sandbox, and what that returns goes back as one frame, text as text and bytes as bytes. The framework answers each upgrade itself and works out `Sec-WebSocket-Accept` from the key of the request. When messages come from many clients at once, it receives from up to 64 of them, then runs the handler for each message, and then sends. The answers to several messages of one client leave in one write. All of that happens behind the handler, and the entry cannot change it.
 - **`/spec`:** four operations of the contract like the others. The framework answers `HEAD` and `OPTIONS` by itself, for every address. `/spec/headers` gets the headers as a list, with their names in small letters.
-- **HTTPS:** OpenSSL 3 of the distribution, with TLS 1.2 and 1.3, on the same event loops as the plain port.
+- **HTTPS:** OpenSSL 3 of the distribution, with TLS 1.2 and 1.3, on the same threads as the plain port. That port, WebSockets and long bodies belong to the second server of the framework, a copy of Odin's `core:http/server` that stands behind the first one in the same program.
 - Postgres is reached through the asynchronous calls of libpq. A query is prepared once for each connection, and each request runs its own. `DATABASE_CONNECTIONS` is the framework's setting for all connections of the app together, and the image takes it from `DATABASE_MAX_CONN`.
 - Every value in the page is escaped by the framework. There is no way to switch that off.
-- **With many clients** a request is read, checked and answered as with one. What changes is who gets in: all requests together may hold half of the memory of the container, and who needs more gets 503. A thread with 512 connections or more takes in everybody who waits for it at once, and it closes the connection of a client right after it refused it.
+- **With many clients** a request is read, checked and answered as with one. What changes is who gets in: all requests together may hold half of the memory of the container, and who needs more gets 503. On the port of HTTPS a thread with 512 connections or more closes the connection of a client right after it refused it.
 
 ## Where it is not the documented way
 
-- **Mode `standard`:** the image is built from release v0.1.0 of the framework, by its commit, and with release dev-2026-12a of Odin. Neither has a patch. Two of the options below, `--quiet` and `--compress`, are not the defaults. The README of the framework [recommends both for production](https://github.com/noppakorn-11417/runik#in-production).
+- **Mode `standard`:** the image is built from release v0.1.1 of the framework, by its commit, and with release dev-2026-12a of Odin. Neither has a patch. Two of the options below, `--quiet` and `--compress`, are not the defaults. The README of the framework [recommends both for production](https://github.com/noppakorn-11417/runik#in-production).
 - **Its options**, all in `serve.sh`:
   - `--quiet`: no line for each request. The default writes one. What went wrong still has its line.
   - `--compress`: brotli or gzip for a client that takes it. This is the framework's own compression, at its own levels. The default is off, because of BREACH: an answer that shows a secret next to something that a client sent should not be compressed. No answer here has a secret.

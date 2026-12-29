@@ -2,7 +2,7 @@
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git lld llvm-dev make openssl xz-utils
 ARG SOURCE=https://github.com/noppakorn-11417/runik.git
-# This is release v0.1.0. It is written as its commit, because a tag can move.
+# This is release v0.1.1. It is written as its commit, because a tag can move.
 ARG COMMIT=put here by ./make
 WORKDIR /runik
 RUN git init -q . && git fetch -q --depth 1 "$SOURCE" "$COMMIT" && git -c advice.detachedHead=false checkout -q FETCH_HEAD

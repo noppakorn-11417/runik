@@ -1,11 +1,11 @@
 {
   "display_name": "runik",
   "language": "Odin",
-  "engine": "runik",
+  "engine": "skadi",
   "type": "experimental",
   "mode": "standard",
   "completeness": { "routing": true, "middleware": true, "request": true, "response": true },
-  "description": "A web framework for Odin. A contract in TypeSpec says what an API promises and which tables each operation may touch. Handlers run in a WebAssembly sandbox (wasmtime) on the event loops of the framework's HTTP server, one for each CPU. That server started as core:http/server of Odin, and also answers HTTPS through OpenSSL 3. SQL stands in files and goes to Postgres through the asynchronous calls of libpq, prepared once for each connection. fortunes goes into a page written in Mustache, where every value is escaped. Each message of a WebSocket runs a handler in the sandbox, as a request does. It is built from release v0.1.0 with release dev-2026-12a of Odin. It runs with the two options that its README recommends for production: no line in the log for each request, and compression.",
+  "description": "A web framework for Odin. A contract in TypeSpec says what an API promises and which tables each operation may touch. Handlers run in a WebAssembly sandbox (wasmtime) on the event loops of the framework's HTTP server, one for each CPU. In front is skadi, an HTTP/1.1 server of the same author that is part of the framework. HTTPS goes through OpenSSL 3, and WebSockets through a copy of Odin's core:http/server behind it. SQL stands in files and goes to Postgres through the asynchronous calls of libpq, prepared once for each connection. fortunes goes into a page written in Mustache, where every value is escaped. Each message of a WebSocket runs a handler in the sandbox, as a request does. It is built from release v0.1.1 with release dev-2026-12a of Odin. It runs with the two options that its README recommends for production: no line in the log for each request, and compression.",
   "repo": "https://github.com/noppakorn-11417/runik",
   "enabled": true,
   "tests": ["baseline", "limited-conn", "async", "latency-10k", "latency-1m", "connections-1m", "uneven-con", "json", "json-comp", "json-tls", "8gbit", "async-db", "fortunes", "echo-ws", "echo-ws-pipeline", "echo-ws-limited"],
