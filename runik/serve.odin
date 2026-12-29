@@ -1,6 +1,7 @@
 #+build !freestanding
 package runik
 
+import "base:runtime"
 import "core:fmt"
 import http "http"
 import "core:mem"
@@ -28,8 +29,16 @@ Https :: struct {
 // has a limit. After that `stats` is the file in which the kernel says what the group with that limit has in use.
 @(private)
 memory_of_machine :: proc() -> int {
+	@(static) once: sync.Once
+	@(static) memory: int
+	sync.once_do(&once, proc() {memory, stats = look_for_memory()}) // some tests open several servers at the same moment
+	return memory
+}
+
+@(private = "file")
+look_for_memory :: proc() -> (least: int, stats: string) {
 	total, _, _, _, ok := info.ram_stats()
-	least := int(total) if ok else mem.Gigabyte
+	least = int(total) if ok else mem.Gigabyte
 	when ODIN_OS == .Linux {
 		limit :: proc(path: ..string) -> int {
 			text, _ := os.read_entire_file(strings.concatenate(path, context.temp_allocator), context.temp_allocator)
@@ -45,8 +54,7 @@ memory_of_machine :: proc() -> int {
 			for len(group) < len(line) {
 				if most := limit("/sys/fs/cgroup", group, "/memory.max"); most < least {
 					least = most
-					delete(stats)
-					stats = strings.concatenate({"/sys/fs/cgroup", group, "/memory.stat"})
+					stats = strings.concatenate({"/sys/fs/cgroup", group, "/memory.stat"}, context.temp_allocator)
 				}
 				if group == "" {
 					break
@@ -55,7 +63,7 @@ memory_of_machine :: proc() -> int {
 			}
 		}
 	}
-	return least
+	return least, strings.clone(stats, runtime.heap_allocator())
 }
 
 @(private = "file")
