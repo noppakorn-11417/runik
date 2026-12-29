@@ -179,9 +179,8 @@ is_let_in :: proc(w: ^With_Keys, token: string) -> bool {
 // without_date takes the time out of an answer, which is all that may differ between two strangers.
 @(private = "file")
 without_date :: proc(answer: string) -> string {
-	date := fmt.tprintf("\r\nDate: %s", header(answer, "Date"))
-	without, _ := strings.replace_all(answer, date, "", context.temp_allocator)
-	return without
+	text, _ := strings.replace(answer, header(answer, "date"), "", 1, context.temp_allocator)
+	return text
 }
 
 // Whatever is wrong with a token, the client hears the same, to the byte. So nobody learns anything from it.

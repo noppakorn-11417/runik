@@ -4,15 +4,15 @@ old one, which expires.
 expect: test FAILED
 shows: the new certificate is not taken over
 
---- a/runik/serve.odin
-+++ b/runik/serve.odin
-@@ -182,9 +182,6 @@
- 		nbio.release_thread_event_loop()
- 	}
- 	defer http.server_destroy(&server)
--	if certificate.provider.vtable != nil {
--		tls.watch(&certificate)
--	}
- 	defer tls.stop_watching(&certificate) // while the event loop of this thread is there
- 	if app.token.type != nil {
- 		watch_keys(&key_file)
+--- a/runik/host.odin
++++ b/runik/host.odin
+@@ -205,9 +205,6 @@
+ 		round()
+ 	})
+ 	if here.number == 0 { // one of them looks after the files that can change
+-		if host.certificate.provider.vtable != nil {
+-			tls.watch(host.certificate)
+-		}
+ 		if host.keys.app.token.type != nil {
+ 			watch_keys(host.keys)
+ 		}
