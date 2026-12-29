@@ -1,5 +1,5 @@
 // Altered: this folder is skadi, release v0.2.0 (https://github.com/noppakorn-11417/skadi-http), with its LICENSE, and without
-// its tests, its simulation and its TLS. It has six changes, which go when a release of skadi has them:
+// its tests, its simulation and its TLS. It has seven changes, which go when a release of skadi has them:
 //
 //   - Some requests are for somebody else in the program. He gets the connection, with everything that was read of it: `takes` and
 //     `leaves` of `Config`.
@@ -9,6 +9,7 @@
 //   - `loose` takes an address with a quote in it, and a request may have 128 fields, not 100.
 //   - `wait` gives nothing back while another thread is still in `stop`.
 //   - On Linux each thread lets people in, through a socket of its own on the same port. One alone was too slow for 64 threads.
+//   - Whoever gets no buffer to receive stands in a line for one. Before, thousands asked again at the same moment, and nearly all in vain.
 //
 // package skadi is an HTTP/1.1 server in Odin, without anything else in it: no C library and no dependency.
 //

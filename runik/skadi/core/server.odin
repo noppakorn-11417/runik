@@ -8,6 +8,7 @@ package skadi_core
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:container/queue"
 import "core:strconv"
 import buf "../buf"
 import due "../due"
@@ -37,6 +38,7 @@ Bug :: enum {
 	Buffer_Given_Twice,
 	Buffer_Given_And_Used,            // what has not been looked at stays in the buffer of the kernel, and that goes back
 	No_Receive_After_No_Buffers,      // the receive ended because there was no buffer
+	Hungry_Forgotten,                 // the same, and whoever stands in the line for one is called only when something else happens
 	No_Receive_After_Its_End,         // it ended together with data, without saying why
 	No_Receive_After_A_Pause,         // too much was waiting, then it was not
 	Two_Receives,                     // a canceled receive still has data, and another one is armed already
@@ -140,6 +142,7 @@ Config :: struct {
 	leaves:      proc(fd: i32, door: int, head, rest: []u8),       // whoever goes on with it. The two texts belong together, and are gone after this
 	slots:       int,     // connections at once
 	buffers:     int,     // receive buffers, shared by all. A power of two
+	calls:       int,     // so many who have got none may ask again in a round. 0: as many as may find 4 KB each
 	buffer_size: int,
 	head_max:    int,     // at most 16 KB
 	body_max:    int,
@@ -177,6 +180,8 @@ Conn :: struct {
 	paused:  bool,
 	waiting: bool,               // the answer comes later
 	going:   bool,               // the next request is for somebody else, and he gets the connection as soon as nothing is on its way
+	hungry:  bool,               // no buffer was free, and it stands in the line for one
+	called:  bool,               // it has stood there, and has just asked again
 	stale:   bool,               // more was sent since the kernel was asked what is not taken, so its answer says nothing any more
 	headless: bool,              // only the head of the answer is wanted
 	still:   bool,               // the long body lies where it is, and is sent from there
@@ -215,6 +220,7 @@ Server :: struct {
 	soon:         due.Table,     // when each of them has to be looked at, or earlier
 	free:         [dynamic]u32,
 	pool:         []u8,
+	hungry:       [2]queue.Queue(Hungry), // the line, and in front of it those who were called and still got nothing
 	ops:          [dynamic]io.Op,
 	now:          i64,
 	date:         string,        // for the answers, when somebody keeps it up to date
@@ -232,6 +238,10 @@ Server :: struct {
 	request:      Request,       // the one that is being answered. All connections share it
 }
 
+// Hungry is a connection that has got no buffer.
+@(private)
+Hungry :: struct { slot, gen: u32 }
+
 // What we speak behind TLS, the best one first.
 @(private, rodata) PROTOCOLS := []string{"http/1.1"}
 
@@ -248,6 +258,7 @@ make_server :: proc(s: ^Server, config: Config, memory: runtime.Allocator, names
 	for i := s.slots - 1; i >= 0; i -= 1 { append(&s.free, u32(i)) }
 	s.pool = make([]u8, s.buffers * (s.buffer_size + SLACK))
 	s.ops = make([dynamic]io.Op, 0, 256)
+	for &line in s.hungry { queue.init(&line, 64) }
 	for i in 0 ..< s.buffers { append(&s.ops, io.Op{kind = .Give, buffer = u16(i)}) }
 	s.heres = make([]rawptr, len(s.sides))
 	for side, i in s.sides { if side != nil { s.heres[i] = side.begin(side, PROTOCOLS, context.allocator) or_return } }
@@ -263,6 +274,7 @@ destroy_server :: proc(s: ^Server) {
 	h1.destroy_common(&s.http)
 	destroy_scratch(&s.scratch)
 	delete(s.conns); delete(s.free); delete(s.pool); delete(s.ops)
+	for &line in s.hungry { queue.destroy(&line) }
 }
 
 // look lets TLS take what is new since the last time: certificates, and keys for tickets. Whoever knows the time calls it now and then.
@@ -292,7 +304,24 @@ step :: proc(s: ^Server, now: i64, done: []io.Completion) {
 		}
 		completed(s, conn, c)
 	}
+	call_the_hungry(s)
 	times(s)
+}
+
+// call_the_hungry lets those ask again who have got no buffer. By now all buffers are free. But so are the hands of everybody who waits for
+// one, and when thousands ask at the same time all but a few ask in vain, round after round. So they stand in a line, and only so many come
+// as may find something: with 4 KB for each.
+@(private)
+call_the_hungry :: proc(s: ^Server) {
+	for left := s.calls if s.calls > 0 else max(s.buffers * s.buffer_size / 4096, s.buffers); left > 0; {
+		x, some := queue.pop_front_safe(&s.hungry[1])
+		if !some { x = queue.pop_front_safe(&s.hungry[0]) or_break }
+		c := &s.conns[x.slot]
+		if !c.hungry || gen_of(s, c) != x.gen { continue }
+		c.hungry, c.called = false, true
+		reading(s, c)
+		left -= 1
+	}
 }
 
 // answer is for a request whose handler has said that the answer comes later. When its client has gone meanwhile, or it was answered
@@ -318,7 +347,9 @@ stop :: proc(s: ^Server) { s.stopping = true }
 is_over :: proc(s: ^Server) -> bool { return s.stopping && s.live == 0 }
 
 // next_time is when the server has to be asked again, even if nothing happens.
-next_time :: proc(s: ^Server) -> i64 { return due.next(&s.soon) }
+next_time :: proc(s: ^Server) -> i64 { return due.next(&s.soon) if hungry_ones(s) == 0 || planted(s, .Hungry_Forgotten) else 0 }
+
+hungry_ones :: proc(s: ^Server) -> int { return queue.len(s.hungry[0]) + queue.len(s.hungry[1]) }
 
 @(private)
 gen_of :: proc(s: ^Server, c: ^Conn) -> u32 { return c.gen & (1 if planted(s, .Generation_Of_One_Bit) else 0xffffff) }
@@ -368,10 +399,14 @@ completed :: proc(s: ^Server, c: ^Conn, done: io.Completion) {
 			c.unread -= int(done.res)
 			if wanted { arrive(s, c, buffer_of(s, done.buffer)[done.at:][:done.res]) }
 		case done.res == 0: c.eof = true
-		case done.res == io.NO_BUFFERS, done.res == io.CANCELED:
+		case done.res == io.NO_BUFFERS:
+			c.hungry = true
+			queue.push_back(&s.hungry[1 if c.called else 0], Hungry{done.user.slot, done.user.gen})
+		case done.res == io.CANCELED:
 		case done.res == io.INTERRUPTED: if planted(s, .Interrupted_Is_Dead) { c.dead = true }
 		case: c.dead = true
 		}
+		c.called = false
 		// The flag says whether there is a buffer, and not the result.
 		if .Buffer in done.flags {
 			if !(planted(s, .Buffer_Kept_On_Error) && !wanted || planted(s, .Buffer_By_The_Result) && done.res <= 0) { give(s, done.buffer) }
@@ -779,7 +814,7 @@ reading :: proc(s: ^Server, c: ^Conn) {
 	case .Lingering: c.paused = false
 	case: return
 	}
-	if .Recv not_in c.flying && !c.eof && !c.dead && (!c.paused || planted(s, .Armed_When_Full) && .Cancel not_in c.flying) {
+	if .Recv not_in c.flying && !c.hungry && !c.eof && !c.dead && (!c.paused || planted(s, .Armed_When_Full) && .Cancel not_in c.flying) {
 		append(&s.ops, io.Op{kind = .Recv, fd = c.fd, user = user(s, c, .Recv)})
 		c.flying += {.Recv}
 		c.armed = s.now
