@@ -518,7 +518,7 @@ a_login_ends_with_the_next_message :: proc(t: ^testing.T) {
 	short := open_socket(t, port, "/ws/me", of(sealed_with(key, claims(4), from = -time.Minute, life = time.Minute + 2 * time.Second, kind = KIND)))
 	say_over(short, "")
 	testing.expect_value(t, hear(short), `text {"user":4,"name":"ann"}`)
-	time.sleep(2 * time.Second)
+	time.sleep(2 * time.Second + 100 * time.Millisecond) // the time of day can move by some milliseconds against the clock of a sleep
 	say_over(short, "")
 	testing.expect_value(t, hear(short), "closed 4401")
 
