@@ -16,7 +16,7 @@ These files are the app `arena` of the framework's repository, where stories say
 
 ## How it answers
 
-- One thread with an event loop for each CPU that the container gets. [skadi](https://github.com/noppakorn-11417/skadi-http), the HTTP/1.1 server of the framework, reads the requests and writes the answers there, with io_uring where the container may use it and with epoll elsewhere. The first thread lets everybody in, and gives each connection to the thread that has the fewest.
+- One thread with an event loop for each CPU that the container gets. [skadi](https://github.com/noppakorn-11417/skadi-http), the HTTP/1.1 server of the framework, reads the requests and writes the answers there, with io_uring where the container may use it and with epoll elsewhere. Each thread has a socket of its own on the port, and gives a connection to another thread when that one has clearly fewer.
 - A handler runs in a WebAssembly sandbox. When it asks the database or waits, it stops, and it starts again when the answer or the time is there. Its thread serves other requests meanwhile.
 - The framework reads the request, checks it against the contract and hands the handler its input as Odin structs. It writes what the handler returns as JSON, plain text, bytes or a page.
 - **`/json`:** the document is copied into the memory of the sandbox, so it holds its own copy of every key and every string. The handler turns the lists around there, and the framework writes the answer from a copy that came out of the sandbox.

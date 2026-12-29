@@ -267,7 +267,7 @@ round :: proc() {
 		cannot_go_on(host, err)
 		return
 	}
-	if here.number == 0 {
+	if len(member_of(here.loop).doors) > 0 {
 		say_who_waits_outside()
 	}
 	after_all()

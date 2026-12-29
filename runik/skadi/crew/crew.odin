@@ -4,6 +4,9 @@
 // Each member has a loop and a server of ../core, and nothing of what one has is looked at by another. The first one also has the doors. It
 // lets everybody in, and gives each connection to the member that has the fewest: left to the kernel, some would have none. Whatever goes
 // from one to the other goes as a call through `tell` of ../loop.
+//
+// One thread lets in some 140,000 in a second, and then 64 of them wait for it. So where sockets can share a port, a door has one on each
+// member, and the kernel throws dice for whoever comes. A member keeps what comes to it unless another one has clearly fewer.
 package skadi_crew
 
 import "base:intrinsics"
@@ -28,9 +31,11 @@ Bug :: enum {
 	Newcomers_First,                  // somebody is sent away, and the next completion would have made room
 	Newcomer_Forgotten,               // the member that was to get it has come to its end, and nobody closes the connection
 	Everybody_To_The_Same,
+	Everybody_Stays,                  // with the member that has let them in, also when it is full
 	Sent_Away_And_Counted,            // a connection that was closed at once counts for ever
 	Counted_Out_Too_Early,            // it is being closed and still has its place, and the next one is sent there
 	Others_Make_No_Room,              // no descriptor was free, then another member closes one, and the first one waits for its pause to end
+	Only_The_First_Hears_Of_Room,     // the same, and the one that waits is another member with a socket
 	One_Door_For_All,                 // somebody has come in at one door, and nobody thinks of the other one, which still waits for a descriptor
 	Held_And_Ended,                   // somebody still needs this thread
 	Held_For_Ever,
@@ -50,6 +55,7 @@ Config :: struct {
 	core:        core.Config,       // for each of them
 	ring, dense: bool,              // io_uring, and whether buffers are filled bit by bit
 	doors:       []i32,             // listening sockets
+	sockets:     int,               // so many of them in a row are one door, no more than there are members. 0 is 1
 	wall:        proc() -> i64,     // the time of day in seconds. Without it the answers have no date
 	wall_us:     i64,               // so often it is asked. 0: every 100 ms
 	begins:      Hook,              // before anybody comes in: the program opens what this thread needs, such as its connections to a database
@@ -65,22 +71,23 @@ Crew :: struct {
 	members:  []Member,             // they may not move
 	names:    ^head.Names,
 	tables:   head.Tables,
-	last:     int,                  // who got the last connection
 	stopping: bool,
-	full:     bool,                 // the first one wants to know when somebody closes a connection
+	full:     int,                  // so many members want to know when somebody closes a connection
 }
 
 Member :: struct {
 	using _:    struct #align (64) {                // only this others look at:
 		load:   int,                                // connections that it has, or will get
 		others: int,                                // and that the program has there itself, see `have_besides` of ../rounds.odin
+		full:   bool,                               // one of its doors wants to know when somebody closes a connection
 	},
 	core:       core.Server,
 	loop:       loop.Loop,
 	crew:       ^Crew,
 	number:     int,
 	is_up:      bool,
-	doors:      []door.Door,        // only the first one has any
+	doors:      []door.Door,        // only a member with a socket of each has any
+	last:       int,                // who got the last connection from here
 	wishes:     [dynamic]io.Op,     // of the doors
 	stopped_at: i64,
 	date:       [h1.DATE]u8,
@@ -97,15 +104,22 @@ begin :: proc(m: ^Member, memory: runtime.Allocator) -> bool {
 	m.loop.guest = {m, wake, hand, next, hear}
 	m.loop.bug = c.loop_bug
 	m.wishes.allocator = context.allocator
-	if m.number == 0 {
-		m.doors = make([]door.Door, len(c.doors))
-		for &d, i in m.doors { d = {listener = c.doors[i], number = u32(i), bug = c.door_bug} }
+	m.last = m.number
+	n := max(c.sockets, 1)
+	for i in 0 ..< n {
+		if with_socket(c, i) != m.number { continue }
+		m.doors = make([]door.Door, len(c.doors) / n)
+		for &d, k in m.doors { d = {listener = c.doors[k * n + i], number = u32(k), bug = c.door_bug} }
 	}
 	intrinsics.atomic_store_explicit(&m.is_up, true, .Seq_Cst)
 	wake(m)
 	if c.begins != nil { c.begins(&m.loop) }
 	return true
 }
+
+// with_socket is the member that has socket i of each door.
+@(private)
+with_socket :: #force_inline proc "contextless" (c: ^Crew, i: int) -> int { return i * len(c.members) / max(c.sockets, 1) }
 
 is_over :: proc(m: ^Member) -> bool {
 	if !core.is_over(&m.core) { return false }
@@ -265,13 +279,21 @@ hear :: proc(data: rawptr, done: []io.Completion) {
 	if gone {
 		// There is a descriptor again.
 		for &d in m.doors { door.left(&d, m.loop.now) }
-		if m.number > 0 && intrinsics.atomic_load_explicit(&m.crew.full, .Relaxed) && !planted(m.crew, .Others_Make_No_Room) {
-			first := &m.crew.members[0]
-			loop.tell(&first.loop, first, proc(m: ^Member) { for &d in m.doors { door.left(&d, m.loop.now) } })
-		}
+		if intrinsics.atomic_load_explicit(&m.crew.full, .Relaxed) > int(m.full) && !planted(m.crew, .Others_Make_No_Room) { say_there_is_room(m) }
 	}
 	// Those who leave make room for those who come.
 	if !planted(m.crew, .Newcomers_First) { come_in(m, done) }
+}
+
+@(private)
+say_there_is_room :: proc(m: ^Member) {
+	for i in 0 ..< max(m.crew.sockets, 1) {
+		other := &m.crew.members[with_socket(m.crew, i)]
+		if other != m && intrinsics.atomic_load_explicit(&other.full, .Relaxed) {
+			loop.tell(&other.loop, other, proc(m: ^Member) { for &d in m.doors { door.left(&d, m.loop.now) } })
+		}
+		if planted(m.crew, .Only_The_First_Hears_Of_Room) { break }
+	}
 }
 
 @(private)
@@ -282,8 +304,11 @@ come_in :: proc(m: ^Member, done: []io.Completion) {
 		d := &m.doors[door.door_of(x.user)]
 		fd := door.heard(d, m.loop.now, x)
 		full := d.refused > 0
-		if !full && m.crew.full && !planted(m.crew, .One_Door_For_All) { for other in m.doors { full ||= other.refused > 0 } }
-		if full != m.crew.full { intrinsics.atomic_store_explicit(&m.crew.full, full, .Relaxed) }
+		if !full && m.full && !planted(m.crew, .One_Door_For_All) { for other in m.doors { full ||= other.refused > 0 } }
+		if full != m.full {
+			intrinsics.atomic_store_explicit(&m.full, full, .Relaxed)
+			intrinsics.atomic_add_explicit(&m.crew.full, 1 if full else -1, .Relaxed)
+		}
 		if fd >= 0 { place(m, {fd, i32(d.number)}) }
 	}
 }
@@ -295,14 +320,21 @@ Newcomer :: struct { fd, door: i32 }
 place :: proc(m: ^Member, x: Newcomer) {
 	c := m.crew
 	best, least := 0, max(int)
-	for i in 1 ..= len(c.members) {
-		which := (c.last + i) % len(c.members)
+	which := m.last
+	for _ in c.members {
+		which += 1
+		if which == len(c.members) { which = 0 }
 		one := &c.members[which]
 		load := intrinsics.atomic_load_explicit(&one.load, .Relaxed) + intrinsics.atomic_load_explicit(&one.others, .Relaxed)
 		if load < least { best, least = which, load }
 		if planted(c, .Everybody_To_The_Same) { best = 0; break }
 	}
-	c.last = best
+	m.last = best
+	if c.sockets > 1 && !planted(c, .Everybody_To_The_Same) {
+		// Another thread would have to wake up for it. So few more make no difference to anybody.
+		own := intrinsics.atomic_load_explicit(&m.load, .Relaxed)
+		if own < c.core.slots && own + intrinsics.atomic_load_explicit(&m.others, .Relaxed) <= least + least / 8 || planted(c, .Everybody_Stays) { best = m.number }
+	}
 	other := &c.members[best]
 	intrinsics.atomic_add_explicit(&other.load, 1, .Relaxed)
 	if other == m { receive(m, x); return }

@@ -141,19 +141,27 @@ start :: proc(s: ^Server, config: Config) -> Error {
 
 	only := [1]Door{{address = c.address, port = c.port}}
 	doors := c.doors if len(c.doors) > 0 else only[:]
-	listeners, sides := make([dynamic]i32, 0, len(doors)), make([]^tls.Side, len(doors))
+	many := c.threads if SHARES_PORTS else 1
+	for d in doors { if d.socket > 0 { many = 1 } }      // there is no second one like it
+	listeners, sides := make([dynamic]i32, 0, len(doors) * many), make([]^tls.Side, len(doors))
 	s.ports = make([]int, len(doors))
+	is_open := false
+	defer if !is_open {
+		for x in listeners { net.close(net.TCP_Socket(x)) }
+		delete(listeners); delete(sides); delete(s.ports)
+	}
 	for d, i in doors {
-		socket, err := listen(d, ring)
-		if err != .None {
-			for x in listeners { net.close(net.TCP_Socket(x)) }
-			delete(listeners); delete(sides); delete(s.ports)
-			return err
-		}
+		socket := listen(d, ring) or_return
 		append(&listeners, i32(socket))
 		sides[i] = d.tls
 		if bound, e := net.bound_endpoint(socket); e == nil { s.ports[i] = bound.port }
+		if many == 1 { continue }
+		// Another server that shares its port would share it with this one too, and nobody would hear that two of them run. So the first
+		// socket has found out that the port is free, and now it makes room for those that share it.
+		net.close(net.TCP_Socket(pop(&listeners)))
+		for _ in 0 ..< many { append(&listeners, i32(listen({address = d.address, port = s.ports[i]}, ring, shares = true) or_return)) }
 	}
+	is_open = true
 	s.port, c.doors = s.ports[0], nil        // the list belongs to whoever called us
 	us :: proc(d: time.Duration) -> i64 { return i64(d) / 1000 }
 	low, high := head.tables()
@@ -166,7 +174,7 @@ start :: proc(s: ^Server, config: Config) -> Error {
 			idle_us = us(c.idle), request_us = us(c.request), pace = i64(c.pace), write_us = us(c.write), shake_us = us(c.handshake), linger_us = 1_000_000, knock_us = 100_000, stop_us = us(c.stop),
 			tick = 16,
 		},
-		ring = ring, dense = dense, doors = listeners[:], wall = proc() -> i64 { return time.to_unix_seconds(time.now()) },
+		ring = ring, dense = dense, doors = listeners[:], sockets = many, wall = proc() -> i64 { return time.to_unix_seconds(time.now()) },
 		begins = c.begins, closes = c.closes, ends = c.ends,
 		names = &s.names, tables = {transmute(simd.u8x16)low, transmute(simd.u8x16)high},
 		members = make([]crew.Member, c.threads),
@@ -198,7 +206,8 @@ give_away :: proc(fd: i32, door: int, head, rest: []u8) {
 
 // listen opens a door.
 @(private)
-listen :: proc(d: Door, ring: bool) -> (socket: net.TCP_Socket, err: Error) {
+listen :: proc(d: Door, ring: bool, shares := false) -> (socket: net.TCP_Socket, err: Error) {
+	listen_tcp := listen_shared if shares else proc(at: net.Endpoint) -> (net.TCP_Socket, net.Network_Error) { return net.listen_tcp(at, 1024) }
 	if d.socket > 0 { socket = net.TCP_Socket(d.socket) } else {
 		at := net.Endpoint{net.IP6_Any, d.port if d.port > 0 else 0 if d.port < 0 else 8080 if d.tls == nil else 8443}
 		if d.address != "" {
@@ -207,11 +216,11 @@ listen :: proc(d: Door, ring: bool) -> (socket: net.TCP_Socket, err: Error) {
 		}
 		bad: net.Network_Error
 		for _ in 0 ..< 20 {
-			socket, bad = net.listen_tcp(at, 1024)
+			socket, bad = listen_tcp(at)
 			if bad != nil && !taken(bad) && d.address == "" {
 				// A system without IPv6.
 				at.address = net.IP4_Any
-				socket, bad = net.listen_tcp(at, 1024)
+				socket, bad = listen_tcp(at)
 			}
 			if !taken(bad) { break }
 			// The port of a server that was killed stays taken for some milliseconds, because the kernel takes its ring down later.
